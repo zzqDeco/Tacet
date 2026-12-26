@@ -1,6 +1,6 @@
 # Tacet Engineering Architecture
 
-> **"The Typora of musical scores"** — a native Rust + GPUI live WYSIWYM sheet music editor with an IME-style pluggable authoring layer.
+> **Live WYSIWYM sheet music studio** — a native Rust + GPUI score editor with an IME-style pluggable authoring layer.
 
 ---
 

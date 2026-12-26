@@ -5059,7 +5059,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "gpui",
@@ -5081,7 +5081,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-audio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -5093,7 +5093,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-authoring-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bitflags",
  "num-rational",
@@ -5103,7 +5103,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-dialects"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bitflags",
  "num-rational",
@@ -5113,7 +5113,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-engraving"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "num-rational",
  "serde",
@@ -5126,7 +5126,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-format"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "num-rational",
  "serde",
@@ -5137,7 +5137,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-ir"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bitflags",
  "num-rational",

@@ -14,12 +14,12 @@ use gpui::{
 };
 
 use crate::studio::{
-    AppendMeasureAction, AuthoringMode, CycleTheme, DeleteLastMeasureAction, DismissModalOrRibbon,
-    EditMetadataAction, NewTabAction, NextTabAction, PrevTabAction, RedoAction, SamplePreset,
-    SelectTab1, TacetStudio, ToggleFocusModeAction, ToggleLocaleAction, TogglePlayback,
-    ToggleShortcutsHelp, ToggleSidebarAction, ToggleSourceView, TransposeOctaveDown,
-    TransposeOctaveUp, TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction,
-    ZoomResetAction,
+    AppendMeasureAction, AuthoringMode, CycleMeterAction, CycleTheme, DeleteLastMeasureAction,
+    DismissModalOrRibbon, EditMetadataAction, HeaderEditField, KeyFifthsUpAction, NewTabAction,
+    NextTabAction, PrevTabAction, RedoAction, SamplePreset, SelectTab1, TacetStudio, TempoUpAction,
+    ToggleAboutManualAction, ToggleFocusModeAction, ToggleLocaleAction, TogglePlayback,
+    ToggleSidebarAction, ToggleSourceView, TransposeOctaveDown, TransposeOctaveUp,
+    TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction, ZoomResetAction,
 };
 use crate::theme::StudioTheme;
 
@@ -74,6 +74,18 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     assert_cond(
                         inp.focus_handle.is_focused(window),
                         "inline_input should be focused on startup",
+                    );
+                    assert_cond(
+                        inp.placeholder.is_empty(),
+                        "inline_input should have empty placeholder (no guide bloat)",
+                    );
+                    assert_cond(
+                        st.status_toast.is_empty(),
+                        "status_toast should be empty on startup (no guide chatter)",
+                    );
+                    assert_cond(
+                        !st.sidebar_open,
+                        "sidebar should default to closed for minimalist paper-first layout",
                     );
                     // Measure 1 event 1 is E4 (event 0 is quarter rest) in Autumn Leaves Etude.
                     let tab = st.active_tab();
@@ -136,6 +148,77 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     window.refresh();
                 })
                 .unwrap_or_else(|e| fail(format!("undo drag error: {e}")));
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+
+                // 2b. Verify direct score mouse gestures on M1 event 1:
+                //     Right-click cycles duration, Double-click toggles dot, Option+Click toggles tie.
+                cx.update(|window, cx| {
+                    let ev1 = studio.read(cx).active_tab().document.parts[0].measures[0].voices[0]
+                        .events[1];
+                    let orig_dur = studio.read(cx).active_tab().document.events[ev1].duration;
+                    let orig_dots = studio.read(cx).active_tab().document.events[ev1].dots;
+                    let orig_tie = studio.read(cx).active_tab().document.events[ev1].tie_to_next;
+
+                    // Right-click note -> cycle duration
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button: MouseButton::Right,
+                            position: note_click_pt,
+                            modifiers: Modifiers::default(),
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                    assert_cond(
+                        studio.read(cx).active_tab().document.events[ev1].duration != orig_dur,
+                        "right-clicking note should cycle its rhythmic duration",
+                    );
+
+                    // Double-click note -> toggle dot
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button: MouseButton::Left,
+                            position: note_click_pt,
+                            modifiers: Modifiers::default(),
+                            click_count: 2,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                    assert_cond(
+                        studio.read(cx).active_tab().document.events[ev1].dots != orig_dots,
+                        "double-clicking note should toggle dotted duration",
+                    );
+
+                    // Option+Click note -> toggle tie
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button: MouseButton::Left,
+                            position: note_click_pt,
+                            modifiers: Modifiers {
+                                alt: true,
+                                ..Default::default()
+                            },
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                    assert_cond(
+                        studio.read(cx).active_tab().document.events[ev1].tie_to_next != orig_tie,
+                        "Option+clicking note should toggle tie_to_next",
+                    );
+
+                    // Undo all 3 direct gestures back to clean Autumn Leaves M1.
+                    dispatch_studio_action(&studio, &UndoAction, window, cx);
+                    dispatch_studio_action(&studio, &UndoAction, window, cx);
+                    dispatch_studio_action(&studio, &UndoAction, window, cx);
+                    window.refresh();
+                })
+                .unwrap_or_else(|e| fail(format!("direct note gestures error: {e}")));
                 cx.background_executor()
                     .timer(Duration::from_millis(60))
                     .await;
@@ -620,45 +703,77 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     !studio.read(cx).focus_mode,
                     "second ToggleFocusModeAction should exit focus_mode",
                 );
+
+                // Exercise keyboard shortcuts for key signature, meter, and tempo.
+                let orig_fifths = studio.read(cx).active_tab().document.meta.initial_key.fifths;
+                let orig_time = studio.read(cx).active_tab().document.meta.initial_time;
+                let orig_bpm = studio.read(cx).active_tab().document.meta.initial_tempo_bpm;
+                dispatch_studio_action(&studio, &KeyFifthsUpAction, window, cx);
+                dispatch_studio_action(&studio, &CycleMeterAction, window, cx);
+                dispatch_studio_action(&studio, &TempoUpAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.meta.initial_key.fifths != orig_fifths
+                        && studio.read(cx).active_tab().document.meta.initial_time != orig_time
+                        && studio.read(cx).active_tab().document.meta.initial_tempo_bpm != orig_bpm,
+                    "key/meter/tempo shortcuts should mutate score metadata",
+                );
+
+                // Exercise buttonless in-place CJK header Title edit.
                 dispatch_studio_action(&studio, &EditMetadataAction, window, cx);
                 assert_cond(
-                    studio.read(cx).editing_metadata,
-                    "EditMetadataAction should open inline metadata editor",
+                    studio.read(cx).header_edit == Some(HeaderEditField::Title),
+                    "EditMetadataAction should open inline header title editor",
                 );
                 let title_inp = studio.read(cx).title_input.clone();
                 title_inp.update(cx, |inp, cx| {
                     let u16_len = inp.utf16_len();
                     inp.replace_text_in_range(Some(0..u16_len), "月光练习曲", window, cx);
                 });
-                studio.update(cx, |s, cx| s.commit_metadata_editor(window, cx));
+                studio.update(cx, |s, cx| s.commit_header_edit(window, cx));
                 assert_cond(
-                    !studio.read(cx).editing_metadata
+                    studio.read(cx).header_edit.is_none()
                         && studio.read(cx).active_tab().document.meta.title == "月光练习曲",
-                    "committing metadata editor should update CJK score title via ScoreOp::SetMetadata",
+                    "committing header edit should update CJK score title via ScoreOp::SetMetadata",
                 );
-                dispatch_studio_action(&studio, &ToggleShortcutsHelp, window, cx);
+
+                // Open About Tacet & 7-Chapter User Manual and render all 7 chapters.
+                dispatch_studio_action(&studio, &ToggleAboutManualAction, window, cx);
                 assert_cond(
-                    studio.read(cx).shortcuts_help_open,
-                    "ToggleShortcutsHelp should open shortcuts cheatsheet modal",
+                    studio.read(cx).about_manual_open,
+                    "ToggleAboutManualAction should open About & User Manual modal",
                 );
                 window.refresh();
             })
-            .unwrap_or_else(|e| fail(format!("stage 10 metadata/modal error: {e}")));
+            .unwrap_or_else(|e| fail(format!("stage 10 header/manual open error: {e}")));
             cx.background_executor()
-                .timer(Duration::from_millis(80))
+                .timer(Duration::from_millis(60))
                 .await;
+
+            for ch in 0..7 {
+                cx.update(|window, cx| {
+                    studio.update(cx, |s, cx| {
+                        s.manual_chapter_idx = ch;
+                        cx.notify();
+                    });
+                    window.refresh();
+                })
+                .unwrap_or_else(|e| fail(format!("render manual chapter {ch} error: {e}")));
+                cx.background_executor()
+                    .timer(Duration::from_millis(30))
+                    .await;
+            }
 
             cx.update(|window, cx| {
                 dispatch_studio_action(&studio, &DismissModalOrRibbon, window, cx);
                 assert_cond(
-                    !studio.read(cx).shortcuts_help_open,
-                    "DismissModalOrRibbon (Esc) should dismiss shortcuts modal",
+                    !studio.read(cx).about_manual_open,
+                    "DismissModalOrRibbon (Esc) should close About & User Manual modal",
                 );
                 dispatch_studio_action(&studio, &ToggleLocaleAction, window, cx);
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(
-                    "tacet {} ui-self-test OK: real NSWindow + NSTextInputClient (NULL actualRange, wrapped NSRange, Chinese IME) + AppKit LeftMouseDown/Drag + multi-tab dirty/save/open + i18n (zh-CN/en-US) + shortcuts modal + CJK metadata + 4 presets + 3 dialects + 3 themes + playback + exports verified",
+                    "tacet {} ui-self-test OK: real NSWindow + NSTextInputClient (NULL actualRange, wrapped NSRange, Chinese IME) + AppKit LeftMouseDown/Drag + direct score gestures (right-click duration, double-click dot, Option+click tie) + multi-tab dirty/save/open + i18n (zh-CN/en-US) + 7-chapter About User Manual + CJK header + 4 presets + 3 dialects + 3 themes + playback + exports verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();

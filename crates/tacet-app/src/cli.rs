@@ -37,7 +37,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Tacet {} — The Typora of musical scores (Rust + GPUI)\n\n\
+            "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
              USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US]\n  tacet --export-svg <INPUT.tacet|INPUT.abc> <OUTPUT.svg>\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );

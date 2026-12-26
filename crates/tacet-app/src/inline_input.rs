@@ -91,7 +91,7 @@ impl InlineTextInput {
         Self {
             focus_handle: cx.focus_handle(),
             content: SharedString::default(),
-            placeholder: "Type notes in active dialect (e.g. c4 d e f | Tab for next bar)".into(),
+            placeholder: SharedString::default(),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
