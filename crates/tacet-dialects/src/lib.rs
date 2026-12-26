@@ -3,7 +3,9 @@
 pub mod jianpu;
 pub mod lily_relative;
 pub mod vim_step;
+pub mod wasm_plugin;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use tacet_authoring_api::{ModalInputController, TextDialect};
@@ -11,11 +13,14 @@ use tacet_authoring_api::{ModalInputController, TextDialect};
 pub use jianpu::JianpuDialect;
 pub use lily_relative::LilyRelativeDialect;
 pub use vim_step::VimStepController;
+pub use wasm_plugin::{
+    default_plugin_dir, seed_default_plugins_in_dir, WasmDialectPlugin, WasmPluginManifest,
+};
 
-/// Number of built-in authoring modules shipped in v0.1.0.
+/// Number of built-in authoring modules shipped natively.
 pub const BUILTIN_AUTHORING_MODULES: usize = 3;
 
-/// Registry of pluggable text dialects and modal controllers.
+/// Registry of pluggable text dialects (native + sandboxed `wasmi` WASM plugins).
 pub struct DialectRegistry {
     text_dialects: Vec<Arc<dyn TextDialect>>,
 }
@@ -25,6 +30,59 @@ impl DialectRegistry {
         Self {
             text_dialects: vec![Arc::new(LilyRelativeDialect), Arc::new(JianpuDialect)],
         }
+    }
+
+    /// Creates a registry containing native dialects plus the bundled `fixed-do-wasm` plugin.
+    pub fn with_builtins_and_bundled_wasm() -> Self {
+        let mut reg = Self::with_builtins();
+        if let Ok(plugin) = WasmDialectPlugin::bundled_fixed_do() {
+            reg.register_or_replace(Arc::new(plugin));
+        }
+        reg
+    }
+
+    pub fn register_or_replace(&mut self, dialect: Arc<dyn TextDialect>) {
+        let id = dialect.capabilities().id;
+        if let Some(slot) = self
+            .text_dialects
+            .iter_mut()
+            .find(|d| d.capabilities().id == id)
+        {
+            *slot = dialect;
+        } else {
+            self.text_dialects.push(dialect);
+        }
+    }
+
+    /// Reloads all `.wasm` and `.wat` plugins from `dir` into the registry, keeping native dialects
+    /// and returning the number of successfully loaded external plugins.
+    pub fn reload_wasm_plugins_from_dir(&mut self, dir: &Path) -> usize {
+        self.text_dialects = vec![Arc::new(LilyRelativeDialect), Arc::new(JianpuDialect)];
+        let mut count = 0usize;
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            let mut paths: Vec<_> = entries
+                .filter_map(|e| e.ok().map(|de| de.path()))
+                .filter(|p| {
+                    matches!(
+                        p.extension().and_then(|s| s.to_str()),
+                        Some("wasm") | Some("wat")
+                    )
+                })
+                .collect();
+            paths.sort();
+            for path in paths {
+                if let Ok(plugin) = WasmDialectPlugin::from_path(&path) {
+                    self.register_or_replace(Arc::new(plugin));
+                    count += 1;
+                }
+            }
+        }
+        if self.get_text_dialect("fixed-do-wasm").is_none() {
+            if let Ok(plugin) = WasmDialectPlugin::bundled_fixed_do() {
+                self.register_or_replace(Arc::new(plugin));
+            }
+        }
+        count
     }
 
     pub fn text_dialects(&self) -> &[Arc<dyn TextDialect>] {
@@ -301,5 +359,71 @@ mod tests {
         let j_parsed = jianpu.parse_measure(&ctx, messy_jianpu);
         assert!(!j_parsed.diagnostics.is_empty());
         assert!(!j_parsed.events.is_empty());
+    }
+
+    #[test]
+    fn wasm_fixed_do_plugin_executes_in_wasmi_sandbox_and_catches_infinite_loops() {
+        let plugin = WasmDialectPlugin::bundled_fixed_do().expect("compile fixed-do.wat");
+        let g_ctx = DialectContext {
+            active_clef: Clef::Treble,
+            active_key: KeySignature::from_name("G").unwrap(),
+            active_time: TimeSignature::new(4, 4),
+            prev_ending_pitch: None,
+            downstream_compensation: false,
+        };
+        // Fixed-Do: `1` MUST stay C4 even inside G major! (1 + 0.5 + 0.5 + 2 = 4 beats)
+        let parsed = plugin.parse_measure(&g_ctx, "1 #2_ 3_ 5 -");
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        assert_eq!(
+            parsed.events[0].kind.primary_pitch(),
+            Some(Pitch::new(DiatonicStep::C, 0, 4))
+        );
+        assert_eq!(
+            parsed.events[1].kind.primary_pitch(),
+            Some(Pitch::new(DiatonicStep::D, 1, 4))
+        );
+        assert_eq!(parsed.events[3].duration, tacet_ir::half());
+
+        // Project back through the WASM plugin
+        let mut doc = ScoreDocument::sample_ode_to_joy();
+        let proj = plugin.project_measure(&g_ctx, &doc.parts[0].measures[0], &doc, 0);
+        assert_eq!(proj.text, "3 3 4 5");
+        let _ = &mut doc;
+
+        // Fuel-metering guard catches malicious infinite loop safely without panicking!
+        let infinite_wat = r#"(module (func (export "tacet_parse_host") (loop $l (br $l))))"#;
+        let bad = WasmDialectPlugin::from_bytes(
+            infinite_wat.as_bytes(),
+            WasmPluginManifest {
+                id: "evil-loop".to_owned(),
+                display_name: "Evil Loop".to_owned(),
+                short_badge: "LOOP".to_owned(),
+                chords: false,
+            },
+        )
+        .expect("compile loop wat");
+        let res = bad.parse_measure(&g_ctx, "1 2 3 4");
+        assert!(res.diagnostics.iter().any(|d| matches!(
+            d.kind,
+            tacet_authoring_api::DiagnosticKind::WasmPluginFuelExhausted { .. }
+        )));
+    }
+
+    #[test]
+    fn lily_and_jianpu_roundtrip_tuplets_and_repeats() {
+        let lily = LilyRelativeDialect;
+        let jianpu = JianpuDialect;
+        let ctx = c_major_ctx();
+        let parsed = lily.parse_measure(&ctx, "|: [1. c4 3{d8 e f} g2 :|");
+        assert!(parsed.repeat.unwrap().start);
+        assert!(parsed.repeat.unwrap().end);
+        assert_eq!(parsed.repeat.unwrap().volta, Some(1));
+        assert_eq!(parsed.events.len(), 5);
+        assert_eq!(parsed.total_duration, tacet_ir::whole());
+
+        let jp = jianpu.parse_measure(&ctx, "|: 1 3{2_ 3_ 4_} 5 - :|");
+        assert!(jp.repeat.unwrap().start && jp.repeat.unwrap().end);
+        assert_eq!(jp.events.len(), 5);
+        assert_eq!(jp.total_duration, tacet_ir::whole());
     }
 }

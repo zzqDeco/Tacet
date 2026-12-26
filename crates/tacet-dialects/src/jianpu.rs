@@ -7,8 +7,8 @@ use tacet_authoring_api::{
     TextDialect,
 };
 use tacet_ir::{
-    decompose_duration, duration_from_denom_and_dots, quarter, AnchoredChordSymbol, EventKind,
-    Measure, NoteData, ScoreDocument, SlurRole,
+    decompose_duration, decompose_tuplet, duration_from_denom_and_dots, quarter,
+    AnchoredChordSymbol, EventKind, Measure, MeasureRepeat, NoteData, ScoreDocument, SlurRole,
 };
 
 /// Movable-Do Jianpu (numbered musical notation) authoring dialect (`jianpu-movable-do`).
@@ -47,15 +47,36 @@ impl TextDialect for JianpuDialect {
         let mut token_anchors = Vec::new();
         let mut offset = Ratio::new(0, 1);
 
+        if measure.repeat.start {
+            text.push_str("|:");
+        }
+        if let Some(v) = measure.repeat.volta {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push('[');
+            text.push_str(&v.to_string());
+            text.push('.');
+        }
+
         let Some(voice) = measure.voices.get(voice_idx) else {
+            if measure.repeat.end {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(":|");
+            }
             return ProjectedText {
                 text,
                 token_anchors,
             };
         };
 
-        for &ev_id in &voice.events {
+        let mut e_cursor = 0usize;
+        while e_cursor < voice.events.len() {
+            let ev_id = voice.events[e_cursor];
             let Some(ev) = doc.events.get(ev_id) else {
+                e_cursor += 1;
                 continue;
             };
 
@@ -67,6 +88,68 @@ impl TextDialect for JianpuDialect {
                     text.push('[');
                     text.push_str(&chord.text);
                     text.push(']');
+                }
+            }
+
+            if let Some((t_denom, actual, normal)) = decompose_tuplet(ev.duration) {
+                let group_len = actual as usize;
+                let mut end = e_cursor + 1;
+                while end < voice.events.len() && end - e_cursor < group_len {
+                    if let Some(ev2) = doc.events.get(voice.events[end]) {
+                        if decompose_tuplet(ev2.duration) == Some((t_denom, actual, normal)) {
+                            end += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if end - e_cursor >= 2 {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(&actual.to_string());
+                    text.push('{');
+                    for &tid in &voice.events[e_cursor..end] {
+                        let Some(tev) = doc.events.get(tid) else {
+                            continue;
+                        };
+                        if !text.ends_with('{') {
+                            text.push(' ');
+                        }
+                        let start = text.len();
+                        let head = match &tev.kind {
+                            EventKind::Rest => "0".to_owned(),
+                            EventKind::Note(note) => {
+                                let (deg, oct_off, alter) =
+                                    ctx.active_key.movable_do_from_pitch(note.pitch);
+                                format_jianpu_pitch(deg, oct_off, alter)
+                            }
+                            EventKind::Chord(notes) => notes
+                                .first()
+                                .map(|n| {
+                                    let (deg, oct_off, alter) =
+                                        ctx.active_key.movable_do_from_pitch(n.pitch);
+                                    format_jianpu_pitch(deg, oct_off, alter)
+                                })
+                                .unwrap_or_else(|| "0".to_owned()),
+                        };
+                        text.push_str(&head);
+                        match t_denom {
+                            8 => text.push('_'),
+                            16 => text.push('='),
+                            32 => text.push_str("=="),
+                            _ => {}
+                        }
+                        if tev.tie_to_next {
+                            text.push('~');
+                        }
+                        let end_b = text.len();
+                        token_anchors.push((start..end_b, tid));
+                        offset += tev.duration;
+                    }
+                    text.push('}');
+                    e_cursor = end;
+                    continue;
                 }
             }
 
@@ -92,7 +175,9 @@ impl TextDialect for JianpuDialect {
                 }
             };
 
-            let (denom, dots) = decompose_duration(ev.duration).unwrap_or((4, ev.dots));
+            let (denom, dots) = decompose_duration(ev.duration)
+                .or_else(|| decompose_tuplet(ev.duration).map(|(d, _, _)| (d, 0)))
+                .unwrap_or((4, ev.dots));
             let is_rest = matches!(ev.kind, EventKind::Rest);
             text.push_str(&head);
             match (denom, dots) {
@@ -152,6 +237,14 @@ impl TextDialect for JianpuDialect {
             let end = text.len();
             token_anchors.push((start..end, ev_id));
             offset += ev.duration;
+            e_cursor += 1;
+        }
+
+        if measure.repeat.end {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(":|");
         }
 
         ProjectedText {
@@ -166,9 +259,30 @@ impl TextDialect for JianpuDialect {
         let mut span_map: Vec<(Range<usize>, usize)> = Vec::new();
         let mut diagnostics: Vec<DialectDiagnostic> = Vec::new();
         let mut total_duration = Ratio::new(0, 1);
+        let mut repeat_state = MeasureRepeat::default();
+        let mut saw_repeat = false;
 
         let tokens = scan_jianpu_tokens(source);
         for (span, tok) in tokens {
+            if tok == "|:" {
+                repeat_state.start = true;
+                saw_repeat = true;
+                continue;
+            }
+            if tok == ":|" {
+                repeat_state.end = true;
+                saw_repeat = true;
+                continue;
+            }
+            if tok == "[1." || tok == "[2." {
+                repeat_state.volta = tok
+                    .chars()
+                    .nth(1)
+                    .and_then(|c| c.to_digit(10))
+                    .map(|d| d as u8);
+                saw_repeat = true;
+                continue;
+            }
             if tok.starts_with('[') && tok.ends_with(']') && tok.len() >= 2 {
                 let label = tok[1..tok.len() - 1].trim();
                 if !label.is_empty() {
@@ -178,6 +292,53 @@ impl TextDialect for JianpuDialect {
                     });
                 }
                 continue;
+            }
+
+            if let Some((actual_s, rest)) = tok.split_once('{') {
+                if let Ok(actual) = actual_s.parse::<u32>() {
+                    if (2..=9).contains(&actual) {
+                        let Some(inner) = rest.strip_suffix('}') else {
+                            diagnostics.push(DialectDiagnostic::new(
+                                span,
+                                DiagnosticSeverity::Error,
+                                DiagnosticKind::UnclosedTuplet,
+                            ));
+                            continue;
+                        };
+                        let normal = if actual == 5 { 4 } else { 2 };
+                        let scale = Ratio::new(normal, actual);
+                        let inner_base = span.start + actual_s.len() + 1;
+                        let inner_tokens = scan_jianpu_tokens(inner);
+                        if inner_tokens.is_empty() {
+                            diagnostics.push(DialectDiagnostic::new(
+                                span,
+                                DiagnosticSeverity::Error,
+                                DiagnosticKind::EmptyTuplet,
+                            ));
+                            continue;
+                        }
+                        for (ispan, itok) in inner_tokens {
+                            let abs_span = (inner_base + ispan.start)..(inner_base + ispan.end);
+                            match parse_jianpu_event(itok, ctx, abs_span.clone()) {
+                                Ok(mut draft) => {
+                                    draft.duration *= scale;
+                                    let idx = events.len();
+                                    total_duration += draft.duration;
+                                    span_map.push((abs_span, idx));
+                                    events.push(draft);
+                                }
+                                Err(kind) => {
+                                    diagnostics.push(DialectDiagnostic::new(
+                                        abs_span,
+                                        DiagnosticSeverity::Error,
+                                        kind,
+                                    ));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
             }
 
             // Sustain dash `-` extends the previous note by +1 quarter beat (merging `1 -` -> half, `1 - -` -> dotted half, `1 - - -` -> whole).
@@ -229,6 +390,7 @@ impl TextDialect for JianpuDialect {
         DialectParseOutput {
             events,
             chords: Some(chords),
+            repeat: saw_repeat.then_some(repeat_state),
             span_map,
             total_duration,
             diagnostics,
@@ -268,7 +430,19 @@ fn scan_jianpu_tokens(source: &str) -> Vec<(Range<usize>, &str)> {
         }
         let start = i;
         if bytes[i] == b'[' {
-            while i < bytes.len() && bytes[i] != b']' {
+            if i + 2 < bytes.len() && matches!(bytes[i + 1], b'1'..=b'9') && bytes[i + 2] == b'.' {
+                i += 3;
+            } else {
+                while i < bytes.len() && bytes[i] != b']' {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+        } else if bytes[i].is_ascii_digit() && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'}' {
                 i += 1;
             }
             if i < bytes.len() {
@@ -384,6 +558,8 @@ fn parse_jianpu_event(
         kind,
         tie_to_next,
         slur,
+        articulations: None,
+        dynamic: None,
         source_span,
     })
 }
