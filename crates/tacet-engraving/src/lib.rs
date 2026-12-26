@@ -1,4 +1,148 @@
 //! Pure-Rust SMuFL music engraving engine, DisplayList, HitMap, and SVG renderer.
 
+pub mod fonts;
+pub mod layout;
+pub mod svg;
+pub mod types;
+
 /// Standard number of staff spaces per SMuFL em.
 pub const STAFF_SPACES_PER_EM: f32 = 4.0;
+
+pub use fonts::{smufl_metadata, EngravingMetrics};
+pub use layout::engrave_score;
+pub use svg::render_to_svg;
+pub use types::{
+    BeatAnchorSp, ColorRole, DrawPrimitive, EngravedScore, EngravedSystem, HitTarget,
+    MeasureFrameSp, MusicFontTheme, PathCmdSp, PointSp, RectSp,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smufl::Glyph;
+    use tacet_ir::ScoreDocument;
+
+    #[test]
+    fn loads_embedded_bravura_and_petaluma_smufl_metadata() {
+        let bravura = EngravingMetrics::from_theme(MusicFontTheme::Bravura);
+        assert!(bravura.staff_line_thickness > 0.05 && bravura.staff_line_thickness < 0.3);
+        assert!(bravura.notehead_black_width > 1.0);
+        assert!(bravura.stem_up_se.0 > 0.8);
+
+        let petaluma = EngravingMetrics::from_theme(MusicFontTheme::Petaluma);
+        assert!(petaluma.staff_line_thickness > 0.05);
+        assert!(petaluma.notehead_black_width > 1.0);
+    }
+
+    #[test]
+    fn engraves_ode_to_joy_across_responsive_widths() {
+        let doc = ScoreDocument::sample_ode_to_joy();
+        let wide = engrave_score(&doc, MusicFontTheme::Bravura, 110.0);
+        let narrow = engrave_score(&doc, MusicFontTheme::Bravura, 55.0);
+
+        assert!(!wide.systems.is_empty());
+        assert!(narrow.systems.len() >= wide.systems.len());
+        assert_eq!(wide.systems.last().unwrap().measure_range.end, 8);
+        assert_eq!(narrow.systems.last().unwrap().measure_range.end, 8);
+
+        // Ensure lyrics and chords are present as TextLabels.
+        let has_chord = wide.systems[0].primitives.iter().any(|p| {
+            matches!(p, DrawPrimitive::TextLabel { role: ColorRole::ChordSymbol, text, .. } if text == "C")
+        });
+        assert!(has_chord);
+    }
+
+    #[test]
+    fn autumn_leaves_emits_beams_ties_slurs_and_explicit_d_sharp() {
+        let doc = ScoreDocument::sample_autumn_leaves_etude();
+        let engraved = engrave_score(&doc, MusicFontTheme::Petaluma, 92.0);
+        assert_eq!(engraved.font_theme, MusicFontTheme::Petaluma);
+
+        let filled_paths: usize = engraved
+            .systems
+            .iter()
+            .flat_map(|s| &s.primitives)
+            .filter(|p| matches!(p, DrawPrimitive::FilledPath { .. }))
+            .count();
+        assert!(
+            filled_paths >= 4,
+            "expected beamed groups, tie, and slur paths"
+        );
+
+        // Measure 7 has D#4 outside G major key signature -> must draw AccidentalSharp.
+        let m6_sys = engraved.system_index_for_measure(6).unwrap();
+        let has_sharp_on_note = engraved.systems[m6_sys].primitives.iter().any(|p| {
+            matches!(
+                p,
+                DrawPrimitive::SmuflGlyph {
+                    glyph: Glyph::AccidentalSharp,
+                    event_id: Some(_),
+                    ..
+                }
+            )
+        });
+        assert!(has_sharp_on_note);
+    }
+
+    #[test]
+    fn two_part_minuet_engraves_grand_staff_with_treble_and_bass_clefs() {
+        let doc = ScoreDocument::sample_minuet_two_part();
+        let engraved = engrave_score(&doc, MusicFontTheme::Bravura, 95.0);
+        let sys0 = &engraved.systems[0];
+
+        let has_g_clef = sys0.primitives.iter().any(|p| {
+            matches!(
+                p,
+                DrawPrimitive::SmuflGlyph {
+                    glyph: Glyph::GClef,
+                    ..
+                }
+            )
+        });
+        let has_f_clef = sys0.primitives.iter().any(|p| {
+            matches!(
+                p,
+                DrawPrimitive::SmuflGlyph {
+                    glyph: Glyph::FClef,
+                    ..
+                }
+            )
+        });
+        assert!(has_g_clef && has_f_clef);
+        assert!(sys0.height_sp > 18.0);
+    }
+
+    #[test]
+    fn hit_testing_and_playback_cursor_interpolation_work() {
+        let doc = ScoreDocument::sample_ode_to_joy();
+        let engraved = engrave_score(&doc, MusicFontTheme::Bravura, 95.0);
+        let first_event = doc.parts[0].measures[0].voices[0].events[0];
+
+        let bounds = engraved.systems[0]
+            .event_bounds(first_event)
+            .expect("first note must have hit region");
+        let center = PointSp::new(bounds.x + bounds.w * 0.5, bounds.y + bounds.h * 0.5);
+        match engraved.systems[0].hit_test(center) {
+            Some(HitTarget::Note { event_id, .. }) => assert_eq!(event_id, first_event),
+            other => panic!("expected HitTarget::Note, got {other:?}"),
+        }
+
+        let (sys_idx, cursor_rect) = engraved
+            .cursor_for_global_quarter_beat(2.5)
+            .expect("beat 2.5 should map inside system 0");
+        assert_eq!(sys_idx, 0);
+        assert!(cursor_rect.x > 0.0 && cursor_rect.h > 4.0);
+    }
+
+    #[test]
+    fn standalone_svg_renderer_produces_valid_svg() {
+        let doc = ScoreDocument::sample_autumn_leaves_etude();
+        let engraved = engrave_score(&doc, MusicFontTheme::Bravura, 90.0);
+        let svg = render_to_svg(&engraved, 11.0);
+        assert!(svg.starts_with("<?xml"));
+        assert!(svg.contains("<svg"));
+        assert!(svg.contains("Autumn Leaves Etude"));
+        assert!(svg.contains("<path"));
+        assert!(svg.contains("</svg>"));
+    }
+}
