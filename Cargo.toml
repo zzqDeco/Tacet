@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tacet-ir",
+    "crates/tacet-format",
+    "crates/tacet-engraving",
+    "crates/tacet-authoring-api",
+    "crates/tacet-dialects",
+    "crates/tacet-audio",
+    "crates/tacet-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/zzqDeco/Tacet"
+
+[workspace.dependencies]
+anyhow = "1.0"
+bitflags = "2.13.2"
+cpal = "0.18.2"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+midir = "0.11.2"
+num-rational = "0.4.2"
+rustysynth = "1.3.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+slotmap = "1.1.1"
+smufl = "0.2.1"
+thiserror = "2.0"
+toml = "0.8"
+unicode-segmentation = "1.12"
+
+tacet-ir = { path = "crates/tacet-ir" }
+tacet-format = { path = "crates/tacet-format" }
+tacet-engraving = { path = "crates/tacet-engraving" }
+tacet-authoring-api = { path = "crates/tacet-authoring-api" }
+tacet-dialects = { path = "crates/tacet-dialects" }
+tacet-audio = { path = "crates/tacet-audio" }

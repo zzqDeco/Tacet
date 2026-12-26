@@ -1,0 +1,19 @@
+[package]
+name = "tacet-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+num-rational.workspace = true
+tacet-audio.workspace = true
+tacet-authoring-api.workspace = true
+tacet-dialects.workspace = true
+tacet-engraving.workspace = true
+tacet-format.workspace = true
+tacet-ir.workspace = true
+unicode-segmentation.workspace = true

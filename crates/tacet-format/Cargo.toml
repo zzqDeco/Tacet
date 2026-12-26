@@ -1,0 +1,13 @@
+[package]
+name = "tacet-format"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+num-rational.workspace = true
+serde.workspace = true
+tacet-ir.workspace = true
+thiserror.workspace = true
+toml.workspace = true
