@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use tacet_ir::{
     decompose_duration, format_duration_token, parse_duration_token, AnchoredChordSymbol,
     ArticulationSet, Clef, DynamicMark, EventKind, KeySignature, LyricToken, MeasureAttributes,
-    MusicalDuration, NoteData, Pitch, ScoreDocument, ScoreMetadata, SlurRole, TimeSignature,
-    TimedEvent,
+    MeasureRepeat, MusicalDuration, NoteData, Pitch, ScoreDocument, ScoreMetadata, SlurRole,
+    TimeSignature, TimedEvent,
 };
 
 use crate::FormatError;
@@ -48,6 +48,8 @@ struct MeasureSection {
     time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tempo: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repeat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chords: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -106,6 +108,22 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
                 Some(encoded.join(" "))
             };
 
+            let repeat = if measure.repeat.is_empty() {
+                None
+            } else {
+                let mut tags = Vec::new();
+                if measure.repeat.start {
+                    tags.push("start".to_owned());
+                }
+                if measure.repeat.end {
+                    tags.push("end".to_owned());
+                }
+                if let Some(v) = measure.repeat.volta {
+                    tags.push(format!("volta:{v}"));
+                }
+                Some(tags.join(","))
+            };
+
             let attrs = measure.attributes_change.unwrap_or_default();
             // Zero-pad keys to 4 digits so BTreeMap emits measures in natural ascending order.
             let key_num = format!("{:04}", measure.number);
@@ -116,6 +134,7 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
                     key: attrs.key.map(|k| k.display_name().to_owned()),
                     time: attrs.time.map(|t| t.to_string()),
                     tempo: attrs.tempo_bpm,
+                    repeat,
                     chords,
                     voices,
                     lyrics,
@@ -196,6 +215,20 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
                 || attrs.tempo_bpm.is_some()
             {
                 doc.parts[p_idx].measures[m_idx].attributes_change = Some(attrs);
+            }
+
+            if let Some(rep_str) = m_sec.repeat {
+                let mut rep = MeasureRepeat::default();
+                for tag in rep_str.split(',').map(str::trim) {
+                    if tag == "start" {
+                        rep.start = true;
+                    } else if tag == "end" {
+                        rep.end = true;
+                    } else if let Some(v_s) = tag.strip_prefix("volta:") {
+                        rep.volta = v_s.parse::<u8>().ok();
+                    }
+                }
+                doc.parts[p_idx].measures[m_idx].repeat = rep;
             }
 
             for (v_idx, voice_str) in m_sec.voices.iter().enumerate() {

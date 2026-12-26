@@ -2,6 +2,8 @@
 
 pub mod fonts;
 pub mod layout;
+pub mod pagination;
+pub mod pdf;
 pub mod svg;
 pub mod types;
 
@@ -10,6 +12,8 @@ pub const STAFF_SPACES_PER_EM: f32 = 4.0;
 
 pub use fonts::{outline_smufl_glyph, smufl_metadata, EngravingMetrics};
 pub use layout::engrave_score;
+pub use pagination::{paginate_score, EngravedPage, PageLayoutConfig, PageSize};
+pub use pdf::render_to_pdf;
 pub use svg::render_to_svg;
 pub use types::{
     BeatAnchorSp, ColorRole, DrawPrimitive, EngravedScore, EngravedSystem, HitTarget,
@@ -145,6 +149,93 @@ mod tests {
         assert!(svg.contains("<path"));
         assert!(svg.contains("fill-rule=\"nonzero\""));
         assert!(svg.contains("</svg>"));
+    }
+
+    #[test]
+    fn paginates_and_exports_multipage_vector_pdf() {
+        let doc = ScoreDocument::sample_minuet_two_part();
+        let pages = paginate_score(&doc, MusicFontTheme::Bravura, PageLayoutConfig::default());
+        assert!(!pages.is_empty());
+        assert_eq!(pages[0].page_number, 1);
+        assert_eq!(pages[0].total_pages, pages.len());
+
+        let pdf = render_to_pdf(&doc, MusicFontTheme::Bravura, PageLayoutConfig::default());
+        assert!(pdf.starts_with(b"%PDF-1.4\n"));
+        assert!(pdf.windows(5).any(|w| w == b"%%EOF"));
+        assert!(pdf.len() > 2_000, "unexpectedly small PDF: {}", pdf.len());
+    }
+
+    #[test]
+    fn engraves_alto_clef_tuplets_and_repeat_barlines() {
+        use tacet_ir::{tuplet_duration, Clef, DiatonicStep, MeasureRepeat, Pitch, TimedEvent};
+
+        let mut doc = ScoreDocument::sample_blank_lead_sheet();
+        doc.parts[0].initial_clef = Clef::Alto;
+        doc.parts[0].measures[0].repeat = MeasureRepeat {
+            start: true,
+            end: true,
+            volta: Some(1),
+        };
+        let first_m = doc.parts[0].measures[0].id;
+        doc.parts[0].measures[0].voices[0].events.clear();
+        let _ = first_m;
+        for step in [DiatonicStep::C, DiatonicStep::D, DiatonicStep::E] {
+            doc.push_event(
+                0,
+                0,
+                0,
+                TimedEvent {
+                    duration: tuplet_duration(8, 0, 3, 2),
+                    dots: 0,
+                    kind: tacet_ir::EventKind::Note(tacet_ir::NoteData::new(Pitch::new(
+                        step, 0, 4,
+                    ))),
+                    articulations: tacet_ir::ArticulationSet::empty(),
+                    dynamic: None,
+                    tie_to_next: false,
+                    slur: tacet_ir::SlurRole::None,
+                },
+            );
+        }
+        let engraved = engrave_score(&doc, MusicFontTheme::Bravura, 90.0);
+        let sys0 = &engraved.systems[0];
+        let has_c_clef = sys0.primitives.iter().any(|p| {
+            matches!(
+                p,
+                DrawPrimitive::SmuflGlyph {
+                    glyph: Glyph::CClef,
+                    ..
+                }
+            )
+        });
+        let has_tuplet3 = sys0.primitives.iter().any(|p| {
+            matches!(
+                p,
+                DrawPrimitive::SmuflGlyph {
+                    glyph: Glyph::Tuplet3,
+                    ..
+                }
+            )
+        });
+        let has_repeat_dot = sys0.primitives.iter().any(|p| {
+            matches!(
+                p,
+                DrawPrimitive::SmuflGlyph {
+                    glyph: Glyph::RepeatDot,
+                    ..
+                }
+            )
+        });
+        let has_clef_hit = sys0.hit_regions.iter().any(|(_, t)| {
+            matches!(
+                t,
+                HitTarget::Clef {
+                    clef: Clef::Alto,
+                    ..
+                }
+            )
+        });
+        assert!(has_c_clef && has_tuplet3 && has_repeat_dot && has_clef_hit);
     }
 
     #[test]

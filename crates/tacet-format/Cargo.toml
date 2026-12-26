@@ -6,7 +6,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+crc32fast.workspace = true
+flate2.workspace = true
 num-rational.workspace = true
+roxmltree.workspace = true
 serde.workspace = true
 tacet-ir.workspace = true
 thiserror.workspace = true

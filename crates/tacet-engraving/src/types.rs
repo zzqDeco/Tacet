@@ -128,6 +128,10 @@ pub enum HitTarget {
         staff_top_y_sp: f32,
         clef: Clef,
     },
+    Clef {
+        part_idx: usize,
+        clef: Clef,
+    },
     Measure {
         part_idx: usize,
         measure_id: MeasureId,
@@ -169,10 +173,12 @@ pub struct EngravedSystem {
 }
 
 impl EngravedSystem {
-    /// Performs spatial hit-testing, prioritizing notes over surrounding measure frames.
+    /// Performs spatial hit-testing, prioritizing notes and clefs over surrounding measure frames.
     pub fn hit_test(&self, pt: PointSp) -> Option<HitTarget> {
         for (rect, target) in &self.hit_regions {
-            if matches!(target, HitTarget::Note { .. }) && rect.contains(pt) {
+            if matches!(target, HitTarget::Note { .. } | HitTarget::Clef { .. })
+                && rect.contains(pt)
+            {
                 return Some(*target);
             }
         }
