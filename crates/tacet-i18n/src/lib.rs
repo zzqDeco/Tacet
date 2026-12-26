@@ -1,0 +1,587 @@
+//! Decoupled, data-driven internationalization crate for Tacet.
+//!
+//! All user-facing copy—menus, actions, dialogs, message templates, parser diagnostics,
+//! and the 7-chapter User Manual—lives in declarative external TOML resource bundles
+//! (`locales/{zh-CN,en-US,ja-JP,ko-KR,fr-FR,de-DE}.toml`) with zero GPUI or UI-code coupling.
+
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+use tacet_authoring_api::DiagnosticKind;
+
+/// Supported UI locales across East Asian and European scripts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum Locale {
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    #[default]
+    #[serde(rename = "en-US")]
+    EnUs,
+    #[serde(rename = "ja-JP")]
+    JaJp,
+    #[serde(rename = "ko-KR")]
+    KoKr,
+    #[serde(rename = "fr-FR")]
+    FrFr,
+    #[serde(rename = "de-DE")]
+    DeDe,
+}
+
+impl Locale {
+    /// Ordered list of every built-in locale (drives dynamic menus, cycling, and tests).
+    pub const ALL: &'static [Locale] = &[
+        Self::ZhCn,
+        Self::EnUs,
+        Self::JaJp,
+        Self::KoKr,
+        Self::FrFr,
+        Self::DeDe,
+    ];
+
+    /// Canonical BCP-47 locale identifier.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ZhCn => "zh-CN",
+            Self::EnUs => "en-US",
+            Self::JaJp => "ja-JP",
+            Self::KoKr => "ko-KR",
+            Self::FrFr => "fr-FR",
+            Self::DeDe => "de-DE",
+        }
+    }
+
+    /// Autonym displayed in menus (loaded from the locale's own TOML resource).
+    pub fn native_name(self) -> &'static str {
+        &bundle(self).meta.native_name
+    }
+
+    /// Parses a BCP-47 / POSIX locale tag (e.g. `"zh-CN"`, `"ja_JP.UTF-8"`, `"ko"`, `"fr-CA"`, `"de"`).
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        let lower = tag.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return None;
+        }
+        let primary = lower.split(['-', '_', '.']).next().unwrap_or("");
+        match primary {
+            "zh" => Some(Self::ZhCn),
+            "en" => Some(Self::EnUs),
+            "ja" | "jp" => Some(Self::JaJp),
+            "ko" | "kr" => Some(Self::KoKr),
+            "fr" => Some(Self::FrFr),
+            "de" => Some(Self::DeDe),
+            _ => None,
+        }
+    }
+
+    /// Detects the best initial locale from `TACET_LANG`, macOS `NSLocale.preferredLanguages`,
+    /// and POSIX locale environment variables.
+    pub fn detect_system() -> Self {
+        if let Ok(val) = std::env::var("TACET_LANG") {
+            if let Some(loc) = Self::from_tag(&val) {
+                return loc;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(loc) = detect_macos_locale() {
+                return loc;
+            }
+        }
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = std::env::var(key) {
+                if let Some(loc) = Self::from_tag(&val) {
+                    return loc;
+                }
+            }
+        }
+        Self::EnUs
+    }
+
+    /// Advances to the next locale in `Locale::ALL`.
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&l| l == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    /// Embedded raw TOML resource for this locale.
+    fn embedded_toml(self) -> &'static str {
+        match self {
+            Self::ZhCn => include_str!("../locales/zh-CN.toml"),
+            Self::EnUs => include_str!("../locales/en-US.toml"),
+            Self::JaJp => include_str!("../locales/ja-JP.toml"),
+            Self::KoKr => include_str!("../locales/ko-KR.toml"),
+            Self::FrFr => include_str!("../locales/fr-FR.toml"),
+            Self::DeDe => include_str!("../locales/de-DE.toml"),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_locale() -> Option<Locale> {
+    use objc2::rc::Retained;
+    use objc2::{class, msg_send};
+    use objc2_foundation::{NSArray, NSString};
+
+    unsafe {
+        let langs: Option<Retained<NSArray<NSString>>> =
+            msg_send![class!(NSLocale), preferredLanguages];
+        let langs = langs?;
+        for i in 0..langs.len() {
+            let tag = langs.objectAtIndex(i).to_string();
+            if let Some(loc) = Locale::from_tag(&tag) {
+                return Some(loc);
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LocaleMeta {
+    pub code: String,
+    pub native_name: String,
+    pub about_subtitle: String,
+    pub manual_toc_heading: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MenuLabels {
+    pub language: String,
+    pub theme: String,
+    pub file: String,
+    pub new_from_template: String,
+    pub edit: String,
+    pub score: String,
+    pub authoring: String,
+    pub view: String,
+    pub playback: String,
+    pub help: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ActionLabels {
+    pub about_tacet_manual: String,
+    pub new_tab: String,
+    pub open_file: String,
+    pub save: String,
+    pub save_as: String,
+    pub export_svg: String,
+    pub export_abc: String,
+    pub close_tab: String,
+    pub reveal_in_finder: String,
+    pub undo: String,
+    pub redo: String,
+    pub cut: String,
+    pub copy: String,
+    pub paste: String,
+    pub select_all: String,
+    pub edit_metadata: String,
+    pub append_measure: String,
+    pub delete_last_measure: String,
+    pub cycle_dialect: String,
+    pub transpose_step_up: String,
+    pub transpose_step_down: String,
+    pub transpose_octave_up: String,
+    pub transpose_octave_down: String,
+    pub cycle_duration: String,
+    pub toggle_dot: String,
+    pub toggle_tie: String,
+    pub key_fifths_up: String,
+    pub key_fifths_down: String,
+    pub cycle_meter: String,
+    pub tempo_up: String,
+    pub tempo_down: String,
+    pub toggle_octave_guard: String,
+    pub toggle_sidebar: String,
+    pub toggle_focus_mode: String,
+    pub toggle_source_view: String,
+    pub cycle_theme: String,
+    pub zoom_in: String,
+    pub zoom_out: String,
+    pub zoom_reset: String,
+    pub play_stop: String,
+    pub play_from_start: String,
+    pub switch_language: String,
+    pub quit: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SidebarLabels {
+    pub open_tabs: String,
+    pub recent_files: String,
+    pub no_recent: String,
+    pub templates: String,
+    pub template_autumn: String,
+    pub template_ode: String,
+    pub template_minuet: String,
+    pub untitled_composer: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModeThemeLabels {
+    pub lily: String,
+    pub jianpu: String,
+    pub vim: String,
+    pub theme_classic: String,
+    pub theme_realbook: String,
+    pub theme_midnight: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DialogLabels {
+    pub cancel: String,
+    pub dont_save: String,
+    pub unsaved_prompt_detail: String,
+    pub open_dialog_prompt: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MessageTemplates {
+    pub untitled_title: String,
+    pub measure_indicator: String,
+    pub ribbon_measure_tag: String,
+    pub key_display: String,
+    pub part_header: String,
+    pub vim_status_badge: String,
+    pub unsaved_prompt_title: String,
+    pub notice_saved: String,
+    pub notice_exported: String,
+    pub notice_error: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DiagnosticTemplates {
+    pub overfilled_measure: String,
+    pub incomplete_measure: String,
+    pub unclosed_chord: String,
+    pub empty_chord: String,
+    pub unexpected_chord_suffix: String,
+    pub empty_note_token: String,
+    pub unrecognized_note: String,
+    pub expected_octave_after_at: String,
+    pub invalid_duration: String,
+    pub unsupported_duration: String,
+    pub sustain_dash_without_note: String,
+    pub expected_jianpu_degree: String,
+    pub invalid_jianpu_degree: String,
+    pub unexpected_jianpu_suffix: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ManualSection {
+    pub heading: String,
+    #[serde(default)]
+    pub paragraphs: Vec<String>,
+    #[serde(default)]
+    pub table: Vec<[String; 2]>,
+    pub code_example: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ManualChapter {
+    pub number: String,
+    pub title: String,
+    pub subtitle: String,
+    pub sections: Vec<ManualSection>,
+}
+
+/// Complete, strongly-typed translation bundle deserialized from `locales/<code >.toml`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LocaleBundle {
+    pub meta: LocaleMeta,
+    pub menus: MenuLabels,
+    pub actions: ActionLabels,
+    pub sidebar: SidebarLabels,
+    pub modes: ModeThemeLabels,
+    pub dialogs: DialogLabels,
+    pub templates: MessageTemplates,
+    pub diagnostics: DiagnosticTemplates,
+    pub manual: Vec<ManualChapter>,
+}
+
+/// Interpolates `{key}` placeholders in `template` using `vars`.
+pub fn render_template(template: &str, vars: &[(&str, &str)]) -> String {
+    let mut out = template.to_owned();
+    for (k, v) in vars {
+        let needle = format!("{{{k}}}");
+        out = out.replace(&needle, v);
+    }
+    out
+}
+
+impl LocaleBundle {
+    /// Parses a TOML locale bundle strictly (missing keys fail immediately).
+    pub fn parse_toml(raw: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(raw)
+    }
+
+    pub fn untitled_title(&self, n: u32) -> String {
+        let n_str = n.to_string();
+        render_template(&self.templates.untitled_title, &[("n", &n_str)])
+    }
+
+    pub fn measure_indicator(&self, current_1based: usize, total: usize) -> String {
+        let c = current_1based.to_string();
+        let t = total.to_string();
+        render_template(
+            &self.templates.measure_indicator,
+            &[("current", &c), ("total", &t)],
+        )
+    }
+
+    pub fn ribbon_measure_tag(&self, bar_1based: usize) -> String {
+        let b = bar_1based.to_string();
+        render_template(&self.templates.ribbon_measure_tag, &[("bar", &b)])
+    }
+
+    pub fn key_display(&self, key_name: &str) -> String {
+        render_template(&self.templates.key_display, &[("key", key_name)])
+    }
+
+    pub fn part_header(&self, idx_1based: usize, name: &str, clef: &str) -> String {
+        let idx = idx_1based.to_string();
+        render_template(
+            &self.templates.part_header,
+            &[("index", &idx), ("name", name), ("clef", clef)],
+        )
+    }
+
+    pub fn vim_status_badge(&self, denom: u32) -> String {
+        let d = denom.to_string();
+        render_template(&self.templates.vim_status_badge, &[("denom", &d)])
+    }
+
+    pub fn unsaved_prompt_title(&self, title: &str) -> String {
+        render_template(&self.templates.unsaved_prompt_title, &[("title", title)])
+    }
+
+    pub fn notice_saved(&self, name: &str) -> String {
+        render_template(&self.templates.notice_saved, &[("name", name)])
+    }
+
+    pub fn notice_exported(&self, kind: &str, name: &str) -> String {
+        render_template(
+            &self.templates.notice_exported,
+            &[("kind", kind), ("name", name)],
+        )
+    }
+
+    pub fn notice_error(&self, action: &str, error: &str) -> String {
+        render_template(
+            &self.templates.notice_error,
+            &[("action", action), ("error", error)],
+        )
+    }
+
+    /// Formats a language-neutral `DiagnosticKind` from `tacet-authoring-api` into this locale.
+    pub fn format_diagnostic(&self, kind: &DiagnosticKind) -> String {
+        let d = &self.diagnostics;
+        match kind {
+            DiagnosticKind::OverfilledMeasure { filled, expected } => {
+                let f = format!("{filled:.2}");
+                let e = format!("{expected:.0}");
+                render_template(&d.overfilled_measure, &[("filled", &f), ("expected", &e)])
+            }
+            DiagnosticKind::IncompleteMeasure { filled, expected } => {
+                let f = format!("{filled:.2}");
+                let e = format!("{expected:.0}");
+                render_template(&d.incomplete_measure, &[("filled", &f), ("expected", &e)])
+            }
+            DiagnosticKind::UnclosedChord => d.unclosed_chord.clone(),
+            DiagnosticKind::EmptyChord => d.empty_chord.clone(),
+            DiagnosticKind::UnexpectedChordSuffix { suffix } => {
+                render_template(&d.unexpected_chord_suffix, &[("suffix", suffix)])
+            }
+            DiagnosticKind::EmptyNoteToken => d.empty_note_token.clone(),
+            DiagnosticKind::UnrecognizedNote { ch } => {
+                let c = ch.to_string();
+                render_template(&d.unrecognized_note, &[("ch", &c)])
+            }
+            DiagnosticKind::ExpectedOctaveAfterAt => d.expected_octave_after_at.clone(),
+            DiagnosticKind::InvalidDuration { token } => {
+                render_template(&d.invalid_duration, &[("token", token)])
+            }
+            DiagnosticKind::UnsupportedDuration { denom } => {
+                let dn = denom.to_string();
+                render_template(&d.unsupported_duration, &[("denom", &dn)])
+            }
+            DiagnosticKind::SustainDashWithoutNote => d.sustain_dash_without_note.clone(),
+            DiagnosticKind::ExpectedJianpuDegree { token } => {
+                render_template(&d.expected_jianpu_degree, &[("token", token)])
+            }
+            DiagnosticKind::InvalidJianpuDegree { ch } => {
+                let c = ch.to_string();
+                render_template(&d.invalid_jianpu_degree, &[("ch", &c)])
+            }
+            DiagnosticKind::UnexpectedJianpuSuffix { suffix, token } => render_template(
+                &d.unexpected_jianpu_suffix,
+                &[("suffix", suffix), ("token", token)],
+            ),
+            DiagnosticKind::Custom(msg) => msg.clone(),
+        }
+    }
+}
+
+/// Returns the cached static `LocaleBundle` for `locale` (parsed once on first access).
+pub fn bundle(locale: Locale) -> &'static LocaleBundle {
+    static ZH: OnceLock<LocaleBundle> = OnceLock::new();
+    static EN: OnceLock<LocaleBundle> = OnceLock::new();
+    static JA: OnceLock<LocaleBundle> = OnceLock::new();
+    static KO: OnceLock<LocaleBundle> = OnceLock::new();
+    static FR: OnceLock<LocaleBundle> = OnceLock::new();
+    static DE: OnceLock<LocaleBundle> = OnceLock::new();
+
+    let cell = match locale {
+        Locale::ZhCn => &ZH,
+        Locale::EnUs => &EN,
+        Locale::JaJp => &JA,
+        Locale::KoKr => &KO,
+        Locale::FrFr => &FR,
+        Locale::DeDe => &DE,
+    };
+    cell.get_or_init(|| {
+        LocaleBundle::parse_toml(locale.embedded_toml())
+            .unwrap_or_else(|e| panic!("invalid embedded locale bundle '{}': {e}", locale.code()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locale_tag_parsing_and_ring_cycling_cover_all_six_locales() {
+        assert_eq!(Locale::from_tag("zh"), Some(Locale::ZhCn));
+        assert_eq!(Locale::from_tag("zh-CN"), Some(Locale::ZhCn));
+        assert_eq!(Locale::from_tag("zh_Hans_CN"), Some(Locale::ZhCn));
+        assert_eq!(Locale::from_tag("en"), Some(Locale::EnUs));
+        assert_eq!(Locale::from_tag("en_GB.UTF-8"), Some(Locale::EnUs));
+        assert_eq!(Locale::from_tag("ja"), Some(Locale::JaJp));
+        assert_eq!(Locale::from_tag("ja-JP"), Some(Locale::JaJp));
+        assert_eq!(Locale::from_tag("ko"), Some(Locale::KoKr));
+        assert_eq!(Locale::from_tag("ko_KR.UTF-8"), Some(Locale::KoKr));
+        assert_eq!(Locale::from_tag("fr"), Some(Locale::FrFr));
+        assert_eq!(Locale::from_tag("fr-CA"), Some(Locale::FrFr));
+        assert_eq!(Locale::from_tag("de"), Some(Locale::DeDe));
+        assert_eq!(Locale::from_tag("de-AT"), Some(Locale::DeDe));
+        assert_eq!(Locale::from_tag("es-ES"), None);
+
+        let mut cur = Locale::ZhCn;
+        for expected in [
+            Locale::EnUs,
+            Locale::JaJp,
+            Locale::KoKr,
+            Locale::FrFr,
+            Locale::DeDe,
+            Locale::ZhCn,
+        ] {
+            cur = cur.next();
+            assert_eq!(cur, expected);
+        }
+    }
+
+    #[test]
+    fn all_six_locale_bundles_parse_and_validate_every_placeholder_and_chapter() {
+        let diag_samples = [
+            DiagnosticKind::OverfilledMeasure {
+                filled: 4.5,
+                expected: 4.0,
+            },
+            DiagnosticKind::IncompleteMeasure {
+                filled: 3.0,
+                expected: 4.0,
+            },
+            DiagnosticKind::UnclosedChord,
+            DiagnosticKind::EmptyChord,
+            DiagnosticKind::UnexpectedChordSuffix {
+                suffix: "xyz".to_owned(),
+            },
+            DiagnosticKind::EmptyNoteToken,
+            DiagnosticKind::UnrecognizedNote { ch: 'q' },
+            DiagnosticKind::ExpectedOctaveAfterAt,
+            DiagnosticKind::InvalidDuration {
+                token: "9x".to_owned(),
+            },
+            DiagnosticKind::UnsupportedDuration { denom: 7 },
+            DiagnosticKind::SustainDashWithoutNote,
+            DiagnosticKind::ExpectedJianpuDegree {
+                token: "#".to_owned(),
+            },
+            DiagnosticKind::InvalidJianpuDegree { ch: '9' },
+            DiagnosticKind::UnexpectedJianpuSuffix {
+                suffix: "?".to_owned(),
+                token: "1?".to_owned(),
+            },
+            DiagnosticKind::Custom("custom plugin message".to_owned()),
+        ];
+
+        for &loc in Locale::ALL {
+            let b = bundle(loc);
+            assert_eq!(b.meta.code, loc.code());
+            assert!(!b.meta.native_name.is_empty());
+            assert!(!b.meta.about_subtitle.is_empty());
+            assert!(!b.meta.manual_toc_heading.is_empty());
+            assert!(!b.menus.file.is_empty());
+            assert!(!b.actions.save.is_empty());
+            assert!(!b.sidebar.templates.is_empty());
+            assert!(!b.modes.lily.is_empty());
+            assert!(!b.dialogs.cancel.is_empty());
+
+            // Verify every parameterized template leaves zero unreplaced `{...}` braces.
+            let rendered_templates = [
+                b.untitled_title(2),
+                b.measure_indicator(3, 8),
+                b.ribbon_measure_tag(4),
+                b.key_display("G"),
+                b.part_header(1, "Piano", "treble"),
+                b.vim_status_badge(8),
+                b.unsaved_prompt_title("Etude"),
+                b.notice_saved("etude.tacet"),
+                b.notice_exported("SVG", "etude.svg"),
+                b.notice_error("Save", "disk full"),
+            ];
+            for s in rendered_templates {
+                assert!(!s.is_empty(), "empty rendered template in {}", loc.code());
+                assert!(
+                    !s.contains('{') && !s.contains('}'),
+                    "unreplaced placeholder in {}: {s}",
+                    loc.code()
+                );
+            }
+
+            // Verify every DiagnosticKind variant formats cleanly with zero leftover braces.
+            for kind in &diag_samples {
+                let s = b.format_diagnostic(kind);
+                assert!(!s.is_empty());
+                assert!(
+                    !s.contains('{') && !s.contains('}'),
+                    "unreplaced diagnostic placeholder in {}: {s}",
+                    loc.code()
+                );
+            }
+
+            // Verify all 7 User Manual chapters are populated.
+            assert_eq!(
+                b.manual.len(),
+                7,
+                "expected 7 manual chapters in {}",
+                loc.code()
+            );
+            for ch in &b.manual {
+                assert!(!ch.number.is_empty());
+                assert!(!ch.title.is_empty());
+                assert!(!ch.subtitle.is_empty());
+                assert!(!ch.sections.is_empty());
+                for sec in &ch.sections {
+                    assert!(!sec.heading.is_empty());
+                    assert!(
+                        !sec.paragraphs.is_empty() || !sec.table.is_empty(),
+                        "empty manual section '{}' in {}",
+                        sec.heading,
+                        loc.code()
+                    );
+                }
+            }
+        }
+    }
+}

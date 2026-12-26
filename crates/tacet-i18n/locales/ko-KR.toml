@@ -1,0 +1,320 @@
+[meta]
+code = "ko-KR"
+native_name = "한국어"
+about_subtitle = "WYSIWYM 실시간 정서 악보 스튜디오"
+manual_toc_heading = "사용자 매뉴얼"
+
+[menus]
+language = "언어"
+theme = "테마"
+file = "파일"
+new_from_template = "템플릿에서 새로 만들기"
+edit = "편집"
+score = "악보"
+authoring = "입력 방식"
+view = "보기"
+playback = "재생"
+help = "도움말"
+
+[actions]
+about_tacet_manual = "Tacet 정보 (사용자 매뉴얼)…"
+new_tab = "새 빈 악보"
+open_file = "파일 열기…"
+save = "저장"
+save_as = "다른 이름으로 저장…"
+export_svg = "벡터 SVG 내보내기…"
+export_abc = "ABC 악보 내보내기…"
+close_tab = "탭 닫기"
+reveal_in_finder = "Finder에서 보기"
+undo = "실행 취소"
+redo = "다시 실행"
+cut = "오려두기"
+copy = "복사하기"
+paste = "붙여넣기"
+select_all = "전체 선택"
+edit_metadata = "제목 및 템포 편집"
+append_measure = "끝에 마디 추가"
+delete_last_measure = "마지막 마디 삭제"
+cycle_dialect = "입력 모드 순환 전환"
+transpose_step_up = "온음계 한 단계 올리기"
+transpose_step_down = "온음계 한 단계 내리기"
+transpose_octave_up = "한 옥타브 올리기"
+transpose_octave_down = "한 옥타브 내리기"
+cycle_duration = "음표 박자 전환"
+toggle_dot = "점음표 전환"
+toggle_tie = "붙임줄 전환"
+key_fifths_up = "조표 올림표 방향 (+♯)"
+key_fifths_down = "조표 내림표 방향 (+♭)"
+cycle_meter = "박자표 순환 전환"
+tempo_up = "템포 빠르게 (+4 BPM)"
+tempo_down = "템포 느리게 (−4 BPM)"
+toggle_octave_guard = "후속 옥타브 자동 보정"
+toggle_sidebar = "파일 사이드바"
+toggle_focus_mode = "집중 모드"
+toggle_source_view = "전체 소스 보기"
+cycle_theme = "테마 순환 전환"
+zoom_in = "악보 확대"
+zoom_out = "악보 축소"
+zoom_reset = "실제 크기 (100%)"
+play_stop = "재생 / 정지"
+play_from_start = "첫 마디부터 재생"
+switch_language = "인터페이스 언어 전환"
+quit = "Tacet 종료"
+
+[sidebar]
+open_tabs = "열린 탭"
+recent_files = "최근 파일"
+no_recent = "최근 파일 없음"
+templates = "템플릿"
+template_autumn = "가을 낙엽 에튀드 (Autumn Leaves)"
+template_ode = "환희의 송가 (Ode to Joy)"
+template_minuet = "사장조 미뉴에트 (2성부)"
+untitled_composer = "작곡가"
+
+[modes]
+lily = "LilyPond 상대 음고"
+jianpu = "이동도 숫자보"
+vim = "Vim 스텝"
+theme_classic = "클래식 정서 (Bravura)"
+theme_realbook = "재즈 필사체 (Petaluma)"
+theme_midnight = "미드나잇 스튜디오"
+
+[dialogs]
+cancel = "취소"
+dont_save = "저장 안 함"
+unsaved_prompt_detail = "저장하지 않으면 이 탭의 저장되지 않은 변경 사항이 유실됩니다."
+open_dialog_prompt = ".tacet 또는 .abc 악보 파일 선택"
+
+[templates]
+untitled_title = "제목 없는 악보 {n}"
+measure_indicator = "{current} / {total} 마디"
+ribbon_measure_tag = "{bar}마디"
+key_display = "조: {key}"
+part_header = "파트 {index} · {name} ({clef})"
+vim_status_badge = "Vim 스텝 · 1/{denom}"
+unsaved_prompt_title = "\"{title}\"의 변경 사항을 저장하시겠습니까?"
+notice_saved = "{name} 저장 완료"
+notice_exported = "{kind} 내보내기 완료 · {name}"
+notice_error = "{action} 실패: {error}"
+
+[diagnostics]
+overfilled_measure = "마디 박자 초과: {filled} / {expected}박"
+incomplete_measure = "마디 박자 부족: {filled} / {expected}박"
+unclosed_chord = "화음이 닫히지 않았습니다: '>'가 누락되었습니다"
+empty_chord = "빈 화음: '<>' 안에 최소 하나의 음표가 필요합니다"
+unexpected_chord_suffix = "화음 뒤에 알 수 없는 기호 '{suffix}'가 있습니다"
+empty_note_token = "빈 음표 토큰입니다"
+unrecognized_note = "인식할 수 없는 음이름 '{ch}'입니다"
+expected_octave_after_at = "'@' 뒤에 옥타브 숫자가 필요합니다"
+invalid_duration = "유효하지 않은 음가 표기 '{token}'입니다"
+unsupported_duration = "지원하지 않는 음가 분모 '{denom}'입니다 (1/2/4/8/16/32만 지원)"
+sustain_dash_without_note = "연장 기호 '-' 앞에 기준 음표가 필요합니다"
+expected_jianpu_degree = "'{token}'에서 1–7 음도 숫자를 찾을 수 없습니다"
+invalid_jianpu_degree = "유효하지 않은 숫자보 음도 '{ch}'입니다 (1–7 입력)"
+unexpected_jianpu_suffix = "숫자보 토큰 '{token}'에 알 수 없는 접미사 '{suffix}'가 있습니다"
+
+[[manual]]
+number = "제1장"
+title = "설계 철학과 미니멀 워크스페이스"
+subtitle = "악보 종이 중심의 미니멀 작곡: 편집 버튼 제로, 레이아웃 흔들림 제로"
+
+[[manual.sections]]
+heading = "레이아웃 흔들림 없는 WYSIWYM 정서"
+paragraphs = [
+    "Tacet은 복잡한 툴바, 속성 버튼, 안내 배너를 모두 덜어내고 상단 멀티 문서 탭 바, 중앙 고해상도 정서 악보지, 하단 미니멀 상태줄만 남겼습니다.",
+    "어느 마디를 클릭하더라도 오선보가 원시 텍스트로 무너지지 않으며, 활성 보표 바로 아래에 한 줄짜리 인라인 입력줄이 매끄럽게 열리고 입력 즉시 120 FPS로 벡터 재정서됩니다.",
+]
+table = [
+    ["상단 탭 바", "여러 악보를 동시에 작업합니다. 저장되지 않은 수정은 ● 점으로 표시되며, 저장 시점으로 실행 취소하면 자동으로 사라집니다."],
+    ["중앙 정서 악보", "Bravura 및 Petaluma SMuFL 벡터 폰트가 내장되어 있습니다. 악보 직접 클릭·드래그와 단축키만으로 모든 편집이 가능합니다."],
+    ["집중 모드 (⇧⌘F)", "탭과 상태줄을 숨겨 오직 악보에만 몰입할 수 있습니다. Esc 또는 ⇧⌘F로 빠져나옵니다."],
+    ["전체 소스 보기 (⌘/)", "현재 입력 방언으로 전체 마디 목록을 투영합니다. 원하는 행을 클릭하면 즉시 정서 악보의 해당 마디로 복귀합니다."],
+    ["파일 사이드바 (⌘B)", "기본적으로 접혀 있으며, 필요할 때 ⌘B를 눌러 열린 탭·최근 파일·템플릿을 빠르게 전환할 수 있습니다."],
+]
+
+[[manual.sections]]
+heading = "6개 언어 지원 및 테마"
+paragraphs = [
+    "Tacet은 완전히 분리된 데이터 기반 다국어 아키텍처를 채택해 简体中文·English·日本語·한국어·Français·Deutsch 6개 언어를 지원합니다. 실행 시 macOS 기본 언어를 자동 감지하며, 메뉴 바 'Tacet → 언어' 또는 ⇧⌘L로 재시작 없이 즉시 전환할 수 있습니다.",
+    "테마는 클래식 정서(Bravura), 재즈 필사체(Petaluma), 미드나잇 스튜디오(다크 Bravura)를 지원하며 'Tacet → 테마' 또는 ⌥⌘T로 전환합니다.",
+]
+
+[[manual]]
+number = "제2장"
+title = "악보 직접 클릭 및 마우스 제스처"
+subtitle = "버튼을 찾지 않고 오선보와 악보 머리말 위에서 직접 음고와 리듬 편집"
+
+[[manual.sections]]
+heading = "음표 및 마디 제스처"
+paragraphs = [
+    "정서 악보 위의 모든 음표 머리와 마디 영역은 클릭·드래그·우클릭·보조 키 제스처에 직접 반응합니다. 모든 동작은 원자적 실행 취소 스택(⌘Z / ⇧⌘Z)에 기록되고 인라인 텍스트와 실시간 동기화됩니다.",
+]
+table = [
+    ["음표 좌클릭", "음표를 선택하고 피아노 미리 듣기 소리를 재생하며, 해당 음표 토큰에 맞춰 인라인 입력줄을 엽니다."],
+    ["음표 위아래 드래그", "현재 조표의 온음계를 따라 실시간으로 이조하며 악보와 피아노 음고를 즉시 반영합니다."],
+    ["음표 우클릭", "기준 음가를 순환 전환합니다: 4분 → 8분 → 2분 → 16분 → 온음표 (부점 유지)."],
+    ["음표 더블클릭", "선택 음표의 부점(.)을 켜거나 끕니다."],
+    ["⌥ + 음표 좌클릭", "다음 음표로 이어지는 붙임줄(~)을 켜거나 끕니다."],
+    ["빈 마디 클릭", "해당 마디를 선택하고 인라인 입력줄을 엽니다."],
+    ["악보 여백 클릭", "머리말 편집을 확정하고 인라인 입력줄을 닫아 순수한 악보 보기 상태로 돌아갑니다."],
+]
+
+[[manual.sections]]
+heading = "악보 머리말 인플레이스 편집 (제목·작곡가·조표·박자표·템포)"
+paragraphs = [
+    "악보 상단 중앙의 제목, 작곡가, 조표, 박자표, 템포 표시는 별도 대화 상자 없이 클릭 한 번으로 그 자리에서 편집할 수 있습니다.",
+]
+table = [
+    ["제목 / 작곡가 클릭", "테두리 없는 인라인 편집으로 전환합니다. Tab / ⇧Tab으로 제목·작곡가·템포 간 이동, Enter 또는 여백 클릭으로 확정, Esc로 취소."],
+    ["조표 클릭 (예: 조: G)", "좌클릭으로 5도권 올림표 방향(+♯), 우클릭 또는 ⇧+좌클릭으로 내림표 방향(+♭) 이동."],
+    ["박자표 클릭 (예: 4/4)", "좌클릭으로 주요 박자표(4/4, 3/4, 2/4, 6/8, 12/8, 5/4) 순방향 순환, 우클릭 또는 ⇧+클릭으로 역순환."],
+    ["템포 클릭 (♩=116)", "좌클릭으로 BPM 숫자(30–280) 직접 입력 후 Enter 확정. 우클릭 −4 BPM, ⇧+우클릭 +4 BPM."],
+]
+
+[[manual]]
+number = "제3장"
+title = "LilyPond 상대 음고 방언 (⌃1)"
+subtitle = "최근접 4도 규칙, 절대 옥타브 앵커, 후속 옥타브 자동 보정"
+
+[[manual.sections]]
+heading = "상대 음고와 후속 옥타브 보호"
+paragraphs = [
+    "LilyPond 상대 음고 모드는 직전 음표에서 4도 이내의 가장 가까운 옥타브를 자동 선택해 옥타브 기호 입력을 최소화합니다. 도약이 필요할 때만 음이름 뒤에 '(올림) 또는 ,(내림)을 붙입니다.",
+    "언제든 c5, g3 같은 인라인 절대 옥타브 앵커로 기준 옥타브를 고정할 수 있습니다. '후속 옥타브 자동 보정 (⇧⌘G)'이 켜져 있으면 마디 중간 음표를 수정할 때 뒤따르는 음표에 ' 또는 ,를 자동 보정해 이후 모든 마디의 옥타브가 밀리는 현상을 원천 차단합니다.",
+]
+table = [
+    ["c d e f g a b", "직전 음 기준 최근접 4도 상대 음고. '로 한 옥타브 위, ,로 한 옥타브 아래."],
+    ["c5 / f#3 / bb4", "인라인 절대 옥타브 앵커로 해당 음과 후속 기준 옥타브를 고정."],
+    ["# / is, b / es, n", "올림표, 내림표, 제자리표 임시표."],
+    ["1 2 4 8 16 32 와 .", "온음표~32분음표 및 부점. 생략 시 직전 음가를 유지합니다."],
+    ["r4 / <c e g>2", "쉼표와 동시 화음."],
+    ["[Am7] / ~ / ( ... )", "코드 기호, 붙임줄, 이음줄."],
+    ["| 또는 Tab / Enter", "다음 마디로 이동. 마지막 마디에서는 새 빈 마디를 자동 추가합니다."],
+    ["⇧Tab", "이전 마디로 돌아갑니다."],
+]
+code_example = """M1: [Am7] r4 e4/4( f# g)   |   M2: [D7] c'2. b8 a
+M3: [Gmaj7] b2 g4 e        |   M4: [Cmaj7] a1"""
+
+[[manual]]
+number = "제4장"
+title = "이동도 숫자보 방언 (⌃2)"
+subtitle = "현재 조표에 맞춘 1–7 음도 입력과 오선보 무손실 실시간 변환"
+
+[[manual.sections]]
+heading = "문법 및 비파괴 렌즈 병합"
+paragraphs = [
+    "이동도 숫자보 모드는 현재 조표(예: 1=G, 1=C)에 맞춰 음도 1–7을 실음으로 매핑해 즉시 오선보로 정서합니다. 비파괴 LensMask 병합으로 숫자보에 표시되지 않는 셈여림·주법·보조 성부 데이터도 그대로 보존됩니다.",
+]
+table = [
+    ["1 2 3 4 5 6 7", "현재 조표의 온음계 음도 (도 레 미 파 솔 라 시)."],
+    ["0 과 -", "0은 4분쉼표. 공백 + -는 앞 음표를 1박 연장합니다."],
+    ["_ , __ , .", "_는 8분음표, __는 16분음표, .은 부점을 뜻합니다."],
+    ["' 와 ,", "높은 옥타브 / 낮은 옥타브 표기."],
+    ["#1 / b3 / 4#", "반음계 올림·내림 임시표."],
+    ["[Cmaj7] / [Dm7]", "해당 박 위에 부착되는 코드 기호."],
+]
+code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
+
+[[manual]]
+number = "제5장"
+title = "Vim 스텝 모드 및 MIDI 입력 (⌃3)"
+subtitle = "단일 키 모달 스텝 편집과 USB-MIDI 건반 플러그 앤 플레이"
+
+[[manual.sections]]
+heading = "Vim 스텝 키 명령"
+paragraphs = [
+    "⌃3(또는 ⌘D)로 Vim 스텝 모드로 전환하면 인라인 입력줄이 닫히고 오선보 캔버스에 포커스가 놓이며, 단일 키로 현재 강조된 음표 커서를 즉시 제어할 수 있습니다.",
+]
+table = [
+    ["h / l", "선택 음표를 좌 / 우로 이동 (마디 경계를 넘어 연속 이동)."],
+    ["[ / ] 또는 ⌥← / ⌥→", "이전 / 다음 마디로 이동."],
+    ["j / k", "선택 음표를 조표에 따라 한 단계 내리기 / 올리기."],
+    ["a – g / r", "현재 스텝 음가로 음표 또는 쉼표 입력."],
+    ["1 / 2 / 4 / 8 / 6", "입력 음가를 온 / 2분 / 4분 / 8분 / 16분음표로 선택."],
+    [". / t", "선택 음표의 부점 또는 붙임줄 전환."],
+]
+
+[[manual.sections]]
+heading = "USB-MIDI 키보드 스텝 입력"
+paragraphs = [
+    "실행 시 사용 가능한 첫 번째 CoreMIDI 입력 포트를 자동으로 연결합니다. Vim 스텝 모드에서 MIDI 건반을 연주하면 내장 피아노 음색으로 모니터링하며 커서 위치에 음표를 바로 기록합니다.",
+]
+
+[[manual]]
+number = "제6장"
+title = "멀티 탭, 파일 형식 및 CLI"
+subtitle = "무손실 .tacet 문서, ABC 상호 호환, 출판급 벡터 SVG 내보내기"
+
+[[manual.sections]]
+heading = "문서 수명 주기와 파일 형식"
+paragraphs = [
+    "각 탭은 독립적인 실행 취소 이력과 정규 해시 기반 수정 감지 상태를 유지합니다. 저장된 파일은 ⌘S로 제자리 저장되며, 저장하지 않은 탭을 닫기 전에 시스템 확인 창이 표시됩니다.",
+]
+table = [
+    [".tacet (표준 무손실 형식)", "다성부, 화음, 이음줄, 셈여림, 주법, 메타데이터를 무손실 텍스트로 저장해 Git 버전 관리에 적합합니다."],
+    [".abc (ABC 악보 형식)", "⌘O로 바로 열거나 ⇧⌘E로 내보내 다양한 오픈소스 악보 도구와 연동합니다."],
+    [".svg (독립 벡터 정서)", "⌘E로 내보냅니다. 모든 SMuFL 글리프가 순수 벡터 경로로 변환되어 폰트 없이도 선명하게 출력됩니다."],
+]
+code_example = """# 지정 악보 열기 또는 언어 강제 지정 (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
+tacet score.tacet --lang ko-KR
+
+# 헤드리스 CLI로 출판급 벡터 SVG 내보내기
+tacet --export-svg score.tacet output.svg"""
+
+[[manual.sections]]
+heading = "환경 설정 및 진단 로그"
+paragraphs = [
+    "언어, 테마, 기본 입력 방언, 옥타브 보호, 최근 파일 목록은 ~/Library/Application Support/Tacet/preferences.json에 저장됩니다. 예기치 않은 오류 스택은 ~/Library/Logs/Tacet/panic.log에 기록됩니다.",
+]
+
+[[manual]]
+number = "제7장"
+title = "전체 키보드 단축키"
+subtitle = "모든 명령은 macOS 네이티브 메뉴 바에서도 실행할 수 있습니다"
+
+[[manual.sections]]
+heading = "파일 및 탭"
+table = [
+    ["⌘N / ⌘T", "새 빈 악보 탭 만들기"],
+    ["⌘O", ".tacet / .abc 파일 열기 (이미 열린 탭은 자동 포커스)"],
+    ["⌘S / ⇧⌘S", "저장 / 다른 이름으로 저장…"],
+    ["⌘E / ⇧⌘E", "벡터 SVG 내보내기 / ABC 내보내기"],
+    ["⌥⌘R", "Finder에서 현재 파일 보기"],
+    ["⌘W", "현재 탭 닫기"],
+    ["⌃Tab / ⇧⌘]", "다음 열린 탭으로 이동"],
+    ["⌃⇧Tab / ⇧⌘[", "이전 열린 탭으로 이동"],
+    ["⌘1 – ⌘9", "1–9번 탭으로 바로 이동 (⌘9는 마지막 탭)"],
+]
+
+[[manual.sections]]
+heading = "악보 편집, 음고 및 머리말"
+table = [
+    ["⌘Z / ⇧⌘Z (⌘Y)", "실행 취소 / 다시 실행"],
+    ["⌘I", "제목, 작곡가, 템포 인라인 편집"],
+    ["⇧⌘M / ⇧⌘⌫", "끝에 빈 마디 추가 / 마지막 마디 삭제"],
+    ["⌥↑ / ⌥↓", "선택 음표 온음계 한 단계 올리기 / 내리기"],
+    ["⌘↑ / ⌘↓", "선택 음표 한 옥타브 올리기 / 내리기"],
+    ["⌥D", "선택 음표 박자 순환 전환 (4/8/2/16/온음표)"],
+    ["⌥. / ⌥T", "선택 음표 부점 / 붙임줄 전환"],
+    ["⌃⌥↑ / ⌃⌥↓", "조표 5도권 올림표(+♯) / 내림표(+♭) 이동"],
+    ["⌃⌥M", "박자표 순환 전환 (4/4, 3/4, 2/4, 6/8, 12/8, 5/4)"],
+    ["⌃⌥= / ⌃⌥-", "템포 +4 / −4 BPM 조절"],
+    ["← / → 및 [ / ]", "캔버스에서 음표 및 마디 탐색"],
+    ["Enter / Esc", "인라인 입력 열기 / 모달·입력줄·집중 모드 닫기"],
+]
+
+[[manual.sections]]
+heading = "입력 모드, 보기, 재생 및 앱"
+table = [
+    ["⌘↵ / Space", "현재 마디부터 재생 / 정지"],
+    ["⇧⌘↵", "1마디부터 처음 재생"],
+    ["⌘D / ⌃1 ⌃2 ⌃3", "LilyPond / 이동도 숫자보 / Vim 스텝 전환"],
+    ["⇧⌘G", "후속 옥타브 자동 보정 켜기 / 끄기"],
+    ["⌘/", "실시간 정서 악보 / 전체 소스 보기 전환"],
+    ["⇧⌘F / ⌘B", "집중 모드 / 파일 사이드바 전환"],
+    ["⌥⌘T", "클래식 / 재즈 필사체 / 미드나잇 테마 전환"],
+    ["⌘= / ⌘- / ⌘0", "확대 / 축소 / 100% 원래 크기"],
+    ["⇧⌘L", "6개 UI 언어 실시간 순환 전환"],
+    ["⌘? / F1", "Tacet 정보 및 사용자 매뉴얼 열기 / 닫기"],
+    ["⌘Q", "Tacet 종료"],
+]

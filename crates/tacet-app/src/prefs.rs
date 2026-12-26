@@ -4,8 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-
-use crate::i18n::Locale;
+use tacet_i18n::Locale;
 
 const MAX_RECENT_FILES: usize = 8;
 

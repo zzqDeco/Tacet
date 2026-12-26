@@ -1,0 +1,320 @@
+[meta]
+code = "de-DE"
+native_name = "Deutsch"
+about_subtitle = "WYSIWYM-Echtzeit-Notensatzstudio"
+manual_toc_heading = "BENUTZERHANDBUCH"
+
+[menus]
+language = "Sprache"
+theme = "Design"
+file = "Ablage"
+new_from_template = "Neu aus Vorlage"
+edit = "Bearbeiten"
+score = "Partitur"
+authoring = "Eingabe"
+view = "Darstellung"
+playback = "Wiedergabe"
+help = "Hilfe"
+
+[actions]
+about_tacet_manual = "Über Tacet (Handbuch)…"
+new_tab = "Neue leere Partitur"
+open_file = "Datei öffnen…"
+save = "Sichern"
+save_as = "Sichern unter…"
+export_svg = "Vektor-SVG exportieren…"
+export_abc = "ABC-Notation exportieren…"
+close_tab = "Tab schließen"
+reveal_in_finder = "Im Finder zeigen"
+undo = "Widerrufen"
+redo = "Wiederholen"
+cut = "Ausschneiden"
+copy = "Kopieren"
+paste = "Einsetzen"
+select_all = "Alles auswählen"
+edit_metadata = "Titel & Tempo bearbeiten"
+append_measure = "Takt anfügen"
+delete_last_measure = "Letzten Takt löschen"
+cycle_dialect = "Eingabemodus wechseln"
+transpose_step_up = "Diatonische Stufe höher"
+transpose_step_down = "Diatonische Stufe tiefer"
+transpose_octave_up = "Oktave höher"
+transpose_octave_down = "Oktave tiefer"
+cycle_duration = "Notenwert wechseln"
+toggle_dot = "Punktierung umschalten"
+toggle_tie = "Haltebogen umschalten"
+key_fifths_up = "Tonart Richtung Kreuz (+♯)"
+key_fifths_down = "Tonart Richtung B (+♭)"
+cycle_meter = "Taktart wechseln"
+tempo_up = "Tempo erhöhen (+4 BPM)"
+tempo_down = "Tempo verringern (−4 BPM)"
+toggle_octave_guard = "Nachgelagerter Oktavschutz"
+toggle_sidebar = "Datei-Seitenleiste"
+toggle_focus_mode = "Fokusmodus"
+toggle_source_view = "Projizierte Quellansicht"
+cycle_theme = "Design wechseln"
+zoom_in = "Vergrößern"
+zoom_out = "Verkleinern"
+zoom_reset = "Originalgröße (100%)"
+play_stop = "Wiedergabe / Stopp"
+play_from_start = "Ab Takt 1 abspielen"
+switch_language = "Oberflächensprache wechseln"
+quit = "Tacet beenden"
+
+[sidebar]
+open_tabs = "GEÖFFNETE TABS"
+recent_files = "BENUTZTE DOKUMENTE"
+no_recent = "Keine benutzten Dokumente"
+templates = "VORLAGEN"
+template_autumn = "Autumn-Leaves-Etüde"
+template_ode = "Ode an die Freude"
+template_minuet = "Menuett in G-Dur (2-stimmig)"
+untitled_composer = "Komponist"
+
+[modes]
+lily = "LilyPond relativ"
+jianpu = "Jianpu-Ziffernnotation"
+vim = "Vim-Schrittmodus"
+theme_classic = "Klassischer Stich (Bravura)"
+theme_realbook = "Real-Book-Jazz (Petaluma)"
+theme_midnight = "Mitternachtsstudio"
+
+[dialogs]
+cancel = "Abbrechen"
+dont_save = "Nicht sichern"
+unsaved_prompt_detail = "Ungesicherte Änderungen in diesem Tab gehen verloren, wenn Sie nicht sichern."
+open_dialog_prompt = ".tacet- oder .abc-Partituren auswählen"
+
+[templates]
+untitled_title = "Unbenannte Partitur {n}"
+measure_indicator = "Takt {current} / {total}"
+ribbon_measure_tag = "T{bar}"
+key_display = "Tonart: {key}"
+part_header = "Stimme {index} · {name} ({clef})"
+vim_status_badge = "Vim-Schritt · 1/{denom}"
+unsaved_prompt_title = "Änderungen an „{title}“ sichern?"
+notice_saved = "Gesichert: {name}"
+notice_exported = "{kind} exportiert · {name}"
+notice_error = "{action} fehlgeschlagen: {error}"
+
+[diagnostics]
+overfilled_measure = "Takt überfüllt: {filled} / {expected} Schläge"
+incomplete_measure = "Unvollständiger Takt: {filled} / {expected} Schläge"
+unclosed_chord = "Offener Akkord: schließendes '>' fehlt"
+empty_chord = "Leerer Akkord: '<>' benötigt mindestens eine Note"
+unexpected_chord_suffix = "Unerwartetes Zeichen '{suffix}' nach Akkord"
+empty_note_token = "Leeres Noten-Token"
+unrecognized_note = "Unbekannter Tonname '{ch}'"
+expected_octave_after_at = "Oktavziffer nach '@' erwartet"
+invalid_duration = "Ungültiger Notenwert '{token}'"
+unsupported_duration = "Nicht unterstützter Nenner '{denom}' (nur 1/2/4/8/16/32)"
+sustain_dash_without_note = "Verlängerungsstrich '-' erfordert eine vorangehende Note"
+expected_jianpu_degree = "Stufenziffer 1–7 in '{token}' erwartet"
+invalid_jianpu_degree = "Ungültige Jianpu-Stufe '{ch}' (1–7 erwartet)"
+unexpected_jianpu_suffix = "Unerwartetes Suffix '{suffix}' im Jianpu-Token '{token}'"
+
+[[manual]]
+number = "Kapitel 1"
+title = "Philosophie & minimalistischer Arbeitsbereich"
+subtitle = "Notenblatt zuerst: keine Bearbeitungsbuttons, kein Layout-Springen"
+
+[[manual.sections]]
+heading = "WYSIWYM ohne Layout-Versatz"
+paragraphs = [
+    "Tacet verzichtet bewusst auf überladene Werkzeugleisten, Eigenschaften-Buttons und Hinweistexte — zurück bleiben eine schlanke Tab-Leiste, das zentrierte gestochene Notenblatt und eine ruhige Statuszeile.",
+    "Beim Fokussieren eines Taktes bricht das Notensystem niemals in Rohtext zusammen: Direkt unter der aktiven Akkolade öffnet sich eine schmale Eingabezeile, während der Notensatz darüber in Echtzeit mit 120 FPS neu gestochen wird.",
+]
+table = [
+    ["Tab-Leiste", "Arbeiten Sie parallel an mehreren Partituren. Ungesicherte Änderungen zeigen einen Punkt ●, der automatisch verschwindet, sobald bis zum letzten Speicherstand widerrufen wird."],
+    ["Notensatzansicht", "Eingebettete SMuFL-Vektorschriften Bravura und Petaluma. Alle Änderungen erfolgen direkt per Klick/Ziehen im Notenblatt oder über Tastenkürzel."],
+    ["Fokusmodus (⇧⌘F)", "Blendet Tabs und Fußzeile aus für ablenkungsfreies Notenschreiben. Mit Esc oder ⇧⌘F beenden."],
+    ["Quellansicht (⌘/)", "Projiziert alle Takte im aktiven Eingabedialekt. Ein Klick auf eine Zeile springt direkt zurück in den Live-Notensatz."],
+    ["Datei-Seitenleiste (⌘B)", "Standardmäßig ausgeblendet; per ⌘B für offene Tabs, benutzte Dokumente und Vorlagen einblenden."],
+]
+
+[[manual.sections]]
+heading = "Sechs Sprachen & Designs"
+paragraphs = [
+    "Dank einer sauber entkoppelten, ressourcenbasierten i18n-Architektur unterstützt Tacet 简体中文, English, 日本語, 한국어, Français und Deutsch und übernimmt beim Start automatisch Ihre macOS-Spracheinstellung. Über „Tacet → Sprache“ oder ⇧⌘L lässt sich die Sprache live ohne Neustart wechseln.",
+    "Wählen Sie über „Tacet → Design“ oder ⌥⌘T zwischen Klassischer Stich (Bravura), Real-Book-Jazz (Petaluma) und Mitternachtsstudio (dunkles Bravura).",
+]
+
+[[manual]]
+number = "Kapitel 2"
+title = "Direktes Klicken & Mausgesten im Notenblatt"
+subtitle = "Tonhöhen, Rhythmen und Partiturkopf direkt auf dem Notenpapier formen"
+
+[[manual.sections]]
+heading = "Noten- und Taktgesten"
+paragraphs = [
+    "Jeder Notenkopf und jeder Takt reagiert direkt auf Zeigerinteraktionen. Jede Geste wird atomar im Rückgängig-Verlauf (⌘Z / ⇧⌘Z) protokolliert und bleibt mit der Eingabezeile synchron.",
+]
+table = [
+    ["Linksklick auf Note", "Wählt die Note aus, spielt eine Klaviervorschau ab und öffnet die Eingabezeile direkt am zugehörigen Token."],
+    ["Vertikal ziehen", "Verschiebt die Tonhöhe diatonisch in der aktiven Tonart mit Live-Stich und Hörvorschau."],
+    ["Rechtsklick auf Note", "Schaltet den Grundnotenwert durch: Viertel → Achtel → Halbe → Sechzehntel → Ganze (Punktierung bleibt erhalten)."],
+    ["Doppelklick auf Note", "Schaltet die Punktierung (.) der Note ein oder aus."],
+    ["⌥ + Linksklick", "Schaltet einen Haltebogen (~) zur folgenden Note ein oder aus."],
+    ["Klick in leeren Takt", "Fokussiert den Takt und öffnet dessen Inline-Eingabezeile."],
+    ["Klick auf den Seitenrand", "Bestätigt offene Kopfzeilen-Bearbeitungen und schließt die Eingabezeile für reine Leseansicht."],
+]
+
+[[manual.sections]]
+heading = "Direktbearbeitung im Partiturkopf (Titel, Komponist, Tonart, Taktart, Tempo)"
+paragraphs = [
+    "Klicken Sie oben auf Titel, Komponist, Tonart, Taktart oder Tempo, um alle Angaben ohne Dialogfenster direkt an Ort und Stelle zu bearbeiten.",
+]
+table = [
+    ["Klick auf Titel / Komponist", "Rahmenlose Inline-Eingabe. Tab / ⇧Tab wechselt zwischen Titel, Komponist und Tempo; Enter bestätigt, Esc bricht ab."],
+    ["Klick auf Tonart", "Linksklick verschiebt im Quintenzirkel Richtung Kreuz (+♯); Rechtsklick oder ⇧+Klick Richtung B (+♭)."],
+    ["Klick auf Taktart (4/4)", "Linksklick wechselt gängige Taktarten (4/4, 3/4, 2/4, 6/8, 12/8, 5/4); Rechtsklick oder ⇧+Klick rückwärts."],
+    ["Klick auf Tempo (♩=116)", "Linksklick erlaubt direkte BPM-Eingabe (30–280) + Enter; Rechtsklick −4 BPM, ⇧+Rechtsklick +4 BPM."],
+]
+
+[[manual]]
+number = "Kapitel 3"
+title = "Relativer LilyPond-Dialekt (⌃1)"
+subtitle = "Schnelle Tastatureingabe mit nächstgelegener Quarte & nachgelagertem Oktavschutz"
+
+[[manual.sections]]
+heading = "Verankerte relative Tonhöhe & Oktavschutz"
+paragraphs = [
+    "Jede Note wird relativ zur vorherigen innerhalb der nächstgelegenen Quarte aufgelöst, sodass Oktavzeichen selten nötig sind. Nutzen Sie ' für eine Oktave höher und , für eine Oktave tiefer.",
+    "Mit absoluten Oktavankern wie c5 oder g3 fixieren Sie jederzeit die Referenzoktave. Ist der Nachgelagerte Oktavschutz (⇧⌘G) aktiv, kompensiert die Engine bei Änderungen mitten im Takt automatisch die folgende Note mit ' oder ,, sodass spätere Takte niemals in der Oktave verrutschen.",
+]
+table = [
+    ["c d e f g a b", "Relative Tonhöhe im Quartabstand; ' eine Oktave höher, , eine Oktave tiefer."],
+    ["c5 / f#3 / bb4", "Absoluter Inline-Oktavanker für diese Note und alle folgenden Relativbezüge."],
+    ["# / is, b / es, n", "Kreuz-, B- und Auflösungszeichen."],
+    ["1 2 4 8 16 32 & .", "Ganze bis Zweiunddreißigstel und Punktierung; ohne Zahl wird der vorige Wert übernommen."],
+    ["r4 / <c e g>2", "Pausen und gleichzeitige Akkorde."],
+    ["[Am7] / ~ / ( ... )", "Akkordsymbole, Haltebögen und Bindebögen."],
+    ["| oder Tab / Enter", "Springt zum nächsten Takt (fügt am Partiturende automatisch einen neuen Takt an)."],
+    ["⇧Tab", "Springt zum vorherigen Takt zurück."],
+]
+code_example = """M1: [Am7] r4 e4/4( f# g)   |   M2: [D7] c'2. b8 a
+M3: [Gmaj7] b2 g4 e        |   M4: [Cmaj7] a1"""
+
+[[manual]]
+number = "Kapitel 4"
+title = "Jianpu-Ziffernnotation (⌃2)"
+subtitle = "Tonleiterstufen 1–7 relativ zur aktiven Tonart mit Live-Notensatz"
+
+[[manual.sections]]
+heading = "Syntax & verlustfreie Linsen-Zusammenführung"
+paragraphs = [
+    "Im Jianpu-Modus werden die Stufen 1–7 anhand der aktiven Tonart unmittelbar in Standard-Notenschrift gestochen. Die verlustfreie LensMask-Zusammenführung erhält Dynamik, Artikulationen und Nebenstimmen selbst beim Bearbeiten in vereinfachter Ziffernschrift.",
+]
+table = [
+    ["1 2 3 4 5 6 7", "Diatonische Stufen relativ zur aktiven Tonart (Do Re Mi Fa Sol La Si)."],
+    ["0 und -", "0 für Viertelpause; Leerzeichen + - verlängert die vorangehende Note um einen Schlag."],
+    ["_ , __ und .", "_ für Achtel, __ für Sechzehntel, . für Punktierung."],
+    ["' und ,", "Hohe und tiefe Oktavmarkierungen."],
+    ["#1 / b3 / 4#", "Chromatische Erhöhungen und Erniedrigungen."],
+    ["[Cmaj7] / [Dm7]", "Akkordsymbole über der jeweiligen Zählzeit."],
+]
+code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
+
+[[manual]]
+number = "Kapitel 5"
+title = "Vim-Schrittmodus & MIDI-Eingabe (⌃3)"
+subtitle = "Modale Einzeltasten-Bearbeitung und USB-MIDI-Keyboards per Plug-and-Play"
+
+[[manual.sections]]
+heading = "Vim-Schrittbefehle"
+paragraphs = [
+    "Mit ⌃3 (oder ⌘D) wechseln Sie in den Vim-Schrittmodus. Die Eingabezeile blendet sich aus und Einzeltasten wirken unmittelbar auf den hervorgehobenen Notencursor.",
+]
+table = [
+    ["h / l", "Notenauswahl über Taktgrenzen hinweg nach links / rechts bewegen."],
+    ["[ / ] oder ⌥← / ⌥→", "Zum vorherigen / nächsten Takt springen."],
+    ["j / k", "Ausgewählte Note diatonisch eine Stufe tiefer / höher transponieren."],
+    ["a – g / r", "Ton oder Pause mit dem aktiven Schritt-Notenwert eingeben."],
+    ["1 / 2 / 4 / 8 / 6", "Ganze / Halbe / Viertel / Achtel / Sechzehntel als Eingabewert wählen."],
+    [". / t", "Punktierung oder Haltebogen der markierten Note umschalten."],
+]
+
+[[manual.sections]]
+heading = "USB-MIDI-Keyboard-Eingabe"
+paragraphs = [
+    "Tacet verbindet sich beim Start automatisch mit dem ersten verfügbaren CoreMIDI-Eingang. Spielen Sie im Vim-Schrittmodus auf Ihrem MIDI-Keyboard, um den internen Klavierklang zu hören und Noten direkt am Cursor einzutragen.",
+]
+
+[[manual]]
+number = "Kapitel 6"
+title = "Tabs, Dateiformate & Kommandozeile"
+subtitle = "Verlustfreie .tacet-Dokumente, ABC-Austausch und druckreifer SVG-Export"
+
+[[manual.sections]]
+heading = "Dokumentverwaltung & Formate"
+paragraphs = [
+    "Jeder Tab verwaltet einen eigenen Rückgängig-Verlauf samt Hash-basierter Änderungserkennung. Gesicherte Dateien werden per ⌘S direkt überschrieben; vor dem Schließen ungesicherter Tabs erscheint ein Bestätigungsdialog.",
+]
+table = [
+    [".tacet (Kanonisches Format)", "Verlustfreies Textformat für Mehrstimmigkeit, Akkorde, Bögen, Dynamik, Artikulation und Metadaten — ideal für Git."],
+    [".abc (ABC-Notation)", "Direkt öffnen über ⌘O oder exportieren über ⇧⌘E für den Austausch mit offenen Musikprogrammen."],
+    [".svg (Vektor-Notensatz)", "Export per ⌘E mit eingebetteten SMuFL-Vektorpfaden — gestochen scharf ohne installierte Musikschriften."],
+]
+code_example = """# Partitur öffnen oder Sprache vorgeben (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
+tacet score.tacet --lang de-DE
+
+# Druckreifes Vektor-SVG per Headless-CLI exportieren
+tacet --export-svg score.tacet output.svg"""
+
+[[manual.sections]]
+heading = "Einstellungen & Diagnoseprotokolle"
+paragraphs = [
+    "Sprache, Design, Standard-Dialekt, Oktavschutz und benutzte Dokumente werden in ~/Library/Application Support/Tacet/preferences.json gespeichert. Unerwartete Abstürze schreiben einen Stacktrace in ~/Library/Logs/Tacet/panic.log.",
+]
+
+[[manual]]
+number = "Kapitel 7"
+title = "Vollständige Tastaturkurzbefehle"
+subtitle = "Alle Befehle stehen auch in der nativen macOS-Menüleiste bereit"
+
+[[manual.sections]]
+heading = "Ablage & Tabs"
+table = [
+    ["⌘N / ⌘T", "Neuen leeren Partitur-Tab erstellen"],
+    ["⌘O", ".tacet / .abc öffnen (bereits offene Tabs werden fokussiert)"],
+    ["⌘S / ⇧⌘S", "Sichern / Sichern unter…"],
+    ["⌘E / ⇧⌘E", "Vektor-SVG exportieren / ABC exportieren"],
+    ["⌥⌘R", "Aktive Datei im Finder anzeigen"],
+    ["⌘W", "Aktiven Tab schließen"],
+    ["⌃Tab / ⇧⌘]", "Nächster offener Tab"],
+    ["⌃⇧Tab / ⇧⌘[", "Vorheriger offener Tab"],
+    ["⌘1 – ⌘9", "Direkt zu Tab 1–9 springen (⌘9 wählt den letzten)"],
+]
+
+[[manual.sections]]
+heading = "Notensatz, Tonhöhe & Partiturkopf"
+table = [
+    ["⌘Z / ⇧⌘Z (⌘Y)", "Widerrufen / Wiederholen"],
+    ["⌘I", "Titel, Komponist und Tempo direkt bearbeiten"],
+    ["⇧⌘M / ⇧⌘⌫", "Leeren Takt anfügen / Letzten Takt löschen"],
+    ["⌥↑ / ⌥↓", "Markierte Note diatonisch höher / tiefer transponieren"],
+    ["⌘↑ / ⌘↓", "Markierte Note eine Oktave höher / tiefer transponieren"],
+    ["⌥D", "Notenwert durchschalten (Viertel/Achtel/Halbe/Sechzehntel/Ganze)"],
+    ["⌥. / ⌥T", "Punktierung / Haltebogen umschalten"],
+    ["⌃⌥↑ / ⌃⌥↓", "Tonart im Quintenzirkel +♯ / +♭ verschieben"],
+    ["⌃⌥M", "Taktart wechseln (4/4, 3/4, 2/4, 6/8, 12/8, 5/4)"],
+    ["⌃⌥= / ⌃⌥-", "Tempo um 4 BPM erhöhen / verringern"],
+    ["← / → & [ / ]", "Noten und Takte im Notenblatt navigieren"],
+    ["Enter / Esc", "Inline-Eingabe öffnen / Dialog, Eingabezeile oder Fokusmodus schließen"],
+]
+
+[[manual.sections]]
+heading = "Eingabe, Darstellung, Wiedergabe & App"
+table = [
+    ["⌘↵ / Leertaste", "Ab aktuellem Takt abspielen / stoppen"],
+    ["⇧⌘↵", "Ab Takt 1 abspielen"],
+    ["⌘D / ⌃1 ⌃2 ⌃3", "LilyPond / Jianpu / Vim wechseln oder direkt wählen"],
+    ["⇧⌘G", "Nachgelagerten Oktavschutz umschalten"],
+    ["⌘/", "Notensatzansicht / Projizierte Quellansicht umschalten"],
+    ["⇧⌘F / ⌘B", "Fokusmodus / Datei-Seitenleiste umschalten"],
+    ["⌥⌘T", "Design wechseln (Klassisch / Real Book / Mitternacht)"],
+    ["⌘= / ⌘- / ⌘0", "Vergrößern / Verkleinern / 100% zurücksetzen"],
+    ["⇧⌘L", "Alle 6 UI-Sprachen live durchschalten"],
+    ["⌘? / F1", "Über Tacet & Benutzerhandbuch öffnen / schließen"],
+    ["⌘Q", "Tacet beenden"],
+]

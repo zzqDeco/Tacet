@@ -1,0 +1,320 @@
+[meta]
+code = "fr-FR"
+native_name = "Français"
+about_subtitle = "Atelier de gravure musicale WYSIWYM en temps réel"
+manual_toc_heading = "MANUEL D'UTILISATION"
+
+[menus]
+language = "Langue"
+theme = "Thème"
+file = "Fichier"
+new_from_template = "Nouveau depuis un modèle"
+edit = "Édition"
+score = "Partition"
+authoring = "Saisie"
+view = "Affichage"
+playback = "Lecture"
+help = "Aide"
+
+[actions]
+about_tacet_manual = "À propos de Tacet (Manuel)…"
+new_tab = "Nouvelle partition vierge"
+open_file = "Ouvrir un fichier…"
+save = "Enregistrer"
+save_as = "Enregistrer sous…"
+export_svg = "Exporter en SVG vectoriel…"
+export_abc = "Exporter en notation ABC…"
+close_tab = "Fermer l'onglet"
+reveal_in_finder = "Afficher dans le Finder"
+undo = "Annuler"
+redo = "Rétablir"
+cut = "Couper"
+copy = "Copier"
+paste = "Coller"
+select_all = "Tout sélectionner"
+edit_metadata = "Modifier titre et tempo"
+append_measure = "Ajouter une mesure"
+delete_last_measure = "Supprimer la dernière mesure"
+cycle_dialect = "Changer de mode de saisie"
+transpose_step_up = "Transposer d'un degré vers le haut"
+transpose_step_down = "Transposer d'un degré vers le bas"
+transpose_octave_up = "Monter d'une octave"
+transpose_octave_down = "Descendre d'une octave"
+cycle_duration = "Changer la durée de note"
+toggle_dot = "Basculer la note pointée"
+toggle_tie = "Basculer la liaison de prolongation"
+key_fifths_up = "Armure vers les dièses (+♯)"
+key_fifths_down = "Armure vers les bémols (+♭)"
+cycle_meter = "Changer le chiffrage de mesure"
+tempo_up = "Accélérer le tempo (+4 BPM)"
+tempo_down = "Ralentir le tempo (−4 BPM)"
+toggle_octave_guard = "Garde d'octave aval"
+toggle_sidebar = "Panneau des fichiers"
+toggle_focus_mode = "Mode concentration"
+toggle_source_view = "Vue source projetée"
+cycle_theme = "Changer de thème"
+zoom_in = "Zoom avant"
+zoom_out = "Zoom arrière"
+zoom_reset = "Taille réelle (100%)"
+play_stop = "Lecture / Arrêt"
+play_from_start = "Lire depuis le début"
+switch_language = "Changer la langue de l'interface"
+quit = "Quitter Tacet"
+
+[sidebar]
+open_tabs = "ONGLETS OUVERTS"
+recent_files = "FICHIERS RÉCENTS"
+no_recent = "Aucun fichier récent"
+templates = "MODÈLES"
+template_autumn = "Étude Les Feuilles mortes"
+template_ode = "Ode à la joie"
+template_minuet = "Menuet en Sol (2 voix)"
+untitled_composer = "Compositeur"
+
+[modes]
+lily = "LilyPond relatif"
+jianpu = "Jianpu do mobile"
+vim = "Vim pas-à-pas"
+theme_classic = "Gravure classique (Bravura)"
+theme_realbook = "Jazz Real Book (Petaluma)"
+theme_midnight = "Atelier de minuit"
+
+[dialogs]
+cancel = "Annuler"
+dont_save = "Ne pas enregistrer"
+unsaved_prompt_detail = "Les modifications non enregistrées de cet onglet seront perdues si vous ne sauvegardez pas."
+open_dialog_prompt = "Choisir des partitions .tacet ou .abc"
+
+[templates]
+untitled_title = "Partition sans titre {n}"
+measure_indicator = "Mesure {current} / {total}"
+ribbon_measure_tag = "M{bar}"
+key_display = "Tonalité : {key}"
+part_header = "Partie {index} · {name} ({clef})"
+vim_status_badge = "Vim pas-à-pas · 1/{denom}"
+unsaved_prompt_title = "Enregistrer les modifications de « {title} » ?"
+notice_saved = "Enregistré : {name}"
+notice_exported = "Exporté ({kind}) · {name}"
+notice_error = "Échec ({action}) : {error}"
+
+[diagnostics]
+overfilled_measure = "Mesure surchargée : {filled} / {expected} temps"
+incomplete_measure = "Mesure incomplète : {filled} / {expected} temps"
+unclosed_chord = "Accord non fermé : '>' manquant"
+empty_chord = "Accord vide : '<>' exige au moins une note"
+unexpected_chord_suffix = "Symbole inattendu '{suffix}' après l'accord"
+empty_note_token = "Jeton de note vide"
+unrecognized_note = "Note non reconnue '{ch}'"
+expected_octave_after_at = "Chiffre d'octave attendu après '@'"
+invalid_duration = "Durée invalide '{token}'"
+unsupported_duration = "Dénominateur de durée non pris en charge '{denom}' (utiliser 1/2/4/8/16/32)"
+sustain_dash_without_note = "Le tiret de prolongation '-' doit suivre une note"
+expected_jianpu_degree = "Degré 1–7 attendu dans '{token}'"
+invalid_jianpu_degree = "Degré Jianpu invalide '{ch}' (attendu 1–7)"
+unexpected_jianpu_suffix = "Suffixe inattendu '{suffix}' dans le jeton Jianpu '{token}'"
+
+[[manual]]
+number = "Chapitre 1"
+title = "Philosophie et espace minimaliste"
+subtitle = "La partition avant tout : zéro bouton d'édition, zéro décalage de mise en page"
+
+[[manual.sections]]
+heading = "WYSIWYM sans rupture de mise en page"
+paragraphs = [
+    "Tacet élimine les barres d'outils encombrantes, les boutons de propriétés et les bannières de tutoriel, ne laissant qu'une barre d'onglets épurée, une feuille gravée centrée et un pied de page discret.",
+    "Lorsque vous cliquez dans une mesure, la portée gravée ne s'effondre jamais en texte brut : une fine ligne de saisie apparaît sous le système actif tandis que la partition se regrave en direct à 120 FPS.",
+]
+table = [
+    ["Barre d'onglets", "Travaillez sur plusieurs partitions simultanément. Un point ● signale les modifications non enregistrées et disparaît dès que vous annulez jusqu'à l'état enregistré."],
+    ["Feuille gravée", "Polices vectorielles SMuFL Bravura et Petaluma intégrées. Toute l'édition se fait directement sur la partition ou au clavier."],
+    ["Mode concentration (⇧⌘F)", "Masque les onglets et le pied de page pour écrire sur une page immaculée. Appuyez sur Esc ou ⇧⌘F pour quitter."],
+    ["Vue source (⌘/)", "Projette chaque mesure selon votre dialecte actif. Cliquez une ligne pour revenir à la gravure en direct."],
+    ["Panneau des fichiers (⌘B)", "Masqué par défaut ; appuyez sur ⌘B pour parcourir onglets ouverts, fichiers récents et modèles."],
+]
+
+[[manual.sections]]
+heading = "Interface en 6 langues et thèmes"
+paragraphs = [
+    "Grâce à une architecture i18n entièrement découplée, Tacet prend en charge 简体中文, English, 日本語, 한국어, Français et Deutsch en détectant automatiquement la langue préférée de macOS. Changez de langue à chaud via « Tacet → Langue » ou ⇧⌘L.",
+    "Choisissez entre Gravure classique (Bravura), Jazz Real Book (Petaluma) et Atelier de minuit (Bravura sombre) via « Tacet → Thème » ou ⌥⌘T.",
+]
+
+[[manual]]
+number = "Chapitre 2"
+title = "Gestes directs sur la partition"
+subtitle = "Façonnez hauteurs, rythmes et en-têtes directement sur la portée"
+
+[[manual.sections]]
+heading = "Interactions sur les notes et mesures"
+paragraphs = [
+    "Chaque tête de note et chaque mesure répond directement aux clics, glissements et modificateurs. Chaque geste est atomique dans l'historique d'annulation (⌘Z / ⇧⌘Z) et synchronisé avec la saisie en ligne.",
+]
+table = [
+    ["Clic gauche sur une note", "Sélectionne la note, joue un aperçu au piano et ouvre la saisie en ligne sur le jeton correspondant."],
+    ["Glisser verticalement", "Transpose diatoniquement note par note dans la tonalité active avec gravure et écoute en direct."],
+    ["Clic droit sur une note", "Fait défiler la durée de base : noire → croche → blanche → double-croche → ronde (point conservé)."],
+    ["Double-clic sur une note", "Active ou retire le point de prolongation (.)."],
+    ["⌥ + clic gauche", "Active ou retire une liaison de prolongation (~) vers la note suivante."],
+    ["Clic dans une mesure vide", "Sélectionne la mesure et ouvre sa barre de saisie en ligne."],
+    ["Clic dans la marge", "Valide l'en-tête en cours d'édition et referme la saisie pour une lecture épurée."],
+]
+
+[[manual.sections]]
+heading = "Édition sur place de l'en-tête (Titre, Compositeur, Armure, Chiffrage, Tempo)"
+paragraphs = [
+    "Cliquez directement sur le titre, le compositeur, l'armure, le chiffrage ou le tempo au sommet de la partition pour les modifier sans boîte de dialogue.",
+]
+table = [
+    ["Clic sur Titre / Compositeur", "Édition sur place sans bordure. Tab / ⇧Tab passe entre Titre, Compositeur et Tempo ; Entrée valide, Esc annule."],
+    ["Clic sur l'armure", "Clic gauche ajoute un dièse (+♯) dans le cycle des quintes ; clic droit ou ⇧+clic ajoute un bémol (+♭)."],
+    ["Clic sur le chiffrage (4/4)", "Clic gauche fait défiler les mesures usuelles (4/4, 3/4, 2/4, 6/8, 12/8, 5/4) ; clic droit ou ⇧+clic inverse."],
+    ["Clic sur le tempo (♩=116)", "Clic gauche saisit le BPM exact (30–280) + Entrée ; clic droit −4 BPM, ⇧+clic droit +4 BPM."],
+]
+
+[[manual]]
+number = "Chapitre 3"
+title = "Dialecte LilyPond relatif (⌃1)"
+subtitle = "Saisie clavier rapide par quarte la plus proche et garde d'octave aval"
+
+[[manual.sections]]
+heading = "Hauteur relative ancrée et protection d'octave"
+paragraphs = [
+    "Chaque hauteur est résolue à l'octave la plus proche (dans l'intervalle d'une quarte) par rapport à la note précédente. Ajoutez ' pour monter d'une octave ou , pour descendre.",
+    "Insérez une ancre absolue (c5, g3) à tout moment pour fixer l'octave. Avec la Garde d'octave aval (⇧⌘G), toute retouche en milieu de mesure compense automatiquement la note suivante par ' ou , afin que les mesures ultérieures ne dérivent jamais.",
+]
+table = [
+    ["c d e f g a b", "Hauteur relative à la quarte ; ' monte d'une octave, , descend d'une octave."],
+    ["c5 / f#3 / bb4", "Ancre d'octave absolue en ligne verrouillant la hauteur et la référence aval."],
+    ["# / is, b / es, n", "Altérations dièse, bémol et bécarre."],
+    ["1 2 4 8 16 32 et .", "Ronde à triple-croche et point ; omettre le chiffre réutilise la durée précédente."],
+    ["r4 / <c e g>2", "Silences et accords simultanés."],
+    ["[Am7] / ~ / ( ... )", "Chiffrages d'accords, liaisons de prolongation et liaisons de phrasé."],
+    ["| ou Tab ou Entrée", "Passe à la mesure suivante (ajoute une mesure en fin de partition)."],
+    ["⇧Tab", "Revient à la mesure précédente."],
+]
+code_example = """M1: [Am7] r4 e4/4( f# g)   |   M2: [D7] c'2. b8 a
+M3: [Gmaj7] b2 g4 e        |   M4: [Cmaj7] a1"""
+
+[[manual]]
+number = "Chapitre 4"
+title = "Notation chiffrée Jianpu do mobile (⌃2)"
+subtitle = "Saisissez les degrés 1–7 selon l'armure avec gravure sur portée en direct"
+
+[[manual.sections]]
+heading = "Syntaxe et fusion non destructive"
+paragraphs = [
+    "Le mode Jianpu convertit en direct les degrés 1–7 selon l'armure active vers la portée standard. La fusion non destructive LensMask préserve nuances, articulations et voix secondaires même lors d'une édition simplifiée.",
+]
+table = [
+    ["1 2 3 4 5 6 7", "Degrés diatoniques de la tonalité courante (Do Ré Mi Fa Sol La Si)."],
+    ["0 et -", "0 pour un soupir ; espace + - prolonge la note précédente d'un temps."],
+    ["_ , __ et .", "_ pour croche, __ pour double-croche, . pour note pointée."],
+    ["' et ,", "Marqueurs d'octave supérieure et inférieure."],
+    ["#1 / b3 / 4#", "Altérations chromatiques dièse et bémol."],
+    ["[Cmaj7] / [Dm7]", "Chiffrages d'accords placés au-dessus du temps."],
+]
+code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
+
+[[manual]]
+number = "Chapitre 5"
+title = "Mode Vim pas-à-pas et MIDI matériel (⌃3)"
+subtitle = "Édition modale touche par touche et clavier USB-MIDI prêt à l'emploi"
+
+[[manual.sections]]
+heading = "Commandes clavier Vim pas-à-pas"
+paragraphs = [
+    "Passez en mode Vim pas-à-pas avec ⌃3 (ou ⌘D). Le ruban en ligne se referme et chaque touche agit directement sur le curseur de note actif.",
+]
+table = [
+    ["h / l", "Déplace la sélection à gauche / à droite en traversant les barres de mesure."],
+    ["[ / ] ou ⌥← / ⌥→", "Saute à la mesure précédente / suivante."],
+    ["j / k", "Transpose la note sélectionnée d'un degré diatonique vers le bas / le haut."],
+    ["a – g / r", "Insère une hauteur ou un silence avec la durée active."],
+    ["1 / 2 / 4 / 8 / 6", "Sélectionne ronde / blanche / noire / croche / double-croche."],
+    [". / t", "Bascule le point ou la liaison sur la note sélectionnée."],
+]
+
+[[manual.sections]]
+heading = "Saisie au clavier USB-MIDI"
+paragraphs = [
+    "Tacet se connecte automatiquement au premier port CoreMIDI détecté au lancement. Jouez sur votre clavier MIDI en mode Vim pour entendre le piano intégré et inscrire immédiatement les notes au curseur.",
+]
+
+[[manual]]
+number = "Chapitre 6"
+title = "Onglets, formats de fichiers et CLI"
+subtitle = "Documents .tacet sans perte, échange ABC et export SVG vectoriel"
+
+[[manual.sections]]
+heading = "Cycle de vie et formats pris en charge"
+paragraphs = [
+    "Chaque onglet possède son propre historique d'annulation et un indicateur de modification calculé par empreinte canonique. ⌘S enregistre sur place et la fermeture d'un onglet modifié demande confirmation.",
+]
+table = [
+    [".tacet (Format canonique)", "Format texte sans perte conservant parties multiples, accords, liaisons, nuances, articulations et métadonnées — idéal pour Git."],
+    [".abc (Notation ABC)", "Import direct via ⌘O et export via ⇧⌘E pour l'interopérabilité."],
+    [".svg (Gravure vectorielle)", "Export via ⌘E avec glyphes SMuFL tracés en vecteurs purs : rendu net partout sans police musicale installée."],
+]
+code_example = """# Ouvrir une partition ou forcer la langue (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
+tacet score.tacet --lang fr-FR
+
+# Export SVG vectoriel en ligne de commande (sans interface)
+tacet --export-svg score.tacet output.svg"""
+
+[[manual.sections]]
+heading = "Préférences et journaux de diagnostic"
+paragraphs = [
+    "Langue, thème, dialecte par défaut, garde d'octave et fichiers récents sont stockés dans ~/Library/Application Support/Tacet/preferences.json. En cas d'erreur fatale, la trace complète est consignée dans ~/Library/Logs/Tacet/panic.log.",
+]
+
+[[manual]]
+number = "Chapitre 7"
+title = "Référence complète des raccourcis"
+subtitle = "Toutes les commandes sont également accessibles depuis la barre de menus macOS"
+
+[[manual.sections]]
+heading = "Fichiers et onglets"
+table = [
+    ["⌘N / ⌘T", "Nouvel onglet de partition vierge"],
+    ["⌘O", "Ouvrir .tacet / .abc (focus automatique si déjà ouvert)"],
+    ["⌘S / ⇧⌘S", "Enregistrer / Enregistrer sous…"],
+    ["⌘E / ⇧⌘E", "Exporter SVG vectoriel / Exporter ABC"],
+    ["⌥⌘R", "Afficher le fichier actif dans le Finder"],
+    ["⌘W", "Fermer l'onglet actif"],
+    ["⌃Tab / ⇧⌘]", "Onglet suivant"],
+    ["⌃⇧Tab / ⇧⌘[", "Onglet précédent"],
+    ["⌘1 – ⌘9", "Aller à l'onglet 1–9 (⌘9 sélectionne le dernier)"],
+]
+
+[[manual.sections]]
+heading = "Édition musicale, hauteurs et en-tête"
+table = [
+    ["⌘Z / ⇧⌘Z (⌘Y)", "Annuler / Rétablir"],
+    ["⌘I", "Modifier titre, compositeur et tempo sur place"],
+    ["⇧⌘M / ⇧⌘⌫", "Ajouter une mesure / Supprimer la dernière mesure"],
+    ["⌥↑ / ⌥↓", "Transposer d'un degré diatonique haut / bas"],
+    ["⌘↑ / ⌘↓", "Transposer d'une octave haut / bas"],
+    ["⌥D", "Faire défiler la durée de note (noire/croche/blanche/double/ronde)"],
+    ["⌥. / ⌥T", "Basculer point / liaison de prolongation"],
+    ["⌃⌥↑ / ⌃⌥↓", "Décaler l'armure +♯ / +♭ dans le cycle des quintes"],
+    ["⌃⌥M", "Changer le chiffrage (4/4, 3/4, 2/4, 6/8, 12/8, 5/4)"],
+    ["⌃⌥= / ⌃⌥-", "Augmenter / diminuer le tempo de 4 BPM"],
+    ["← / → et [ / ]", "Naviguer entre notes et mesures sur la portée"],
+    ["Entrée / Esc", "Ouvrir la saisie / Fermer fenêtre, ruban ou mode concentration"],
+]
+
+[[manual.sections]]
+heading = "Saisie, affichage, lecture et application"
+table = [
+    ["⌘↵ / Espace", "Lire / Arrêter depuis la mesure courante"],
+    ["⇧⌘↵", "Lire depuis la mesure 1"],
+    ["⌘D / ⌃1 ⌃2 ⌃3", "Alterner ou choisir LilyPond / Jianpu / Vim"],
+    ["⇧⌘G", "Activer / désactiver la garde d'octave aval"],
+    ["⌘/", "Basculer Partition gravée / Vue source projetée"],
+    ["⇧⌘F / ⌘B", "Basculer Mode concentration / Panneau des fichiers"],
+    ["⌥⌘T", "Changer de thème (Classique / Real Book / Minuit)"],
+    ["⌘= / ⌘- / ⌘0", "Zoom avant / arrière / Réinitialiser 100%"],
+    ["⇧⌘L", "Faire défiler les 6 langues de l'interface en direct"],
+    ["⌘? / F1", "Ouvrir / fermer À propos de Tacet et le manuel"],
+    ["⌘Q", "Quitter Tacet"],
+]

@@ -28,6 +28,7 @@ Tacet/
     ├── tacet-ir             # Canonical ScoreDocument, Pitch, Ratio durations, ScoreTransaction, Undo History
     ├── tacet-authoring-api  # TextDialect, ModalInputController, LensMask, InlineSessionState
     ├── tacet-dialects       # Built-in authoring frontends: lily-relative, jianpu-movable-do, vim-step
+    ├── tacet-i18n           # Decoupled TOML resource bundles (zh-CN, en-US, ja-JP, ko-KR, fr-FR, de-DE) & DiagnosticKind formatting
     ├── tacet-format         # Lossless .tacet canonical TOML format + ABC Notation import/export
     ├── tacet-engraving      # Pure-Rust SMuFL 5-stage layout engine, DisplayList, HitMap, SVG exporter
     ├── tacet-audio          # Lock-free cpal acoustic piano DSP + rustysynth SF2 + midir MIDI input + atomic clock
@@ -82,4 +83,5 @@ Tacet/
 
 - **SMuFL Scaling & Baseline Alignment**: Per SMuFL spec, `1 em = 4.0 sp`, so font size is `4.0 * px_per_sp`. Each `ShapedLine` is painted at `point(x_px, y_px - shaped.ascent)` with `line_height = shaped.ascent + shaped.descent`, placing every SMuFL musical origin cleanly onto its target staff line or space.
 - **Device-Pixel Snapping**: Horizontal staff lines snap to physical pixels via `window.scale_factor()` so all five staff lines appear uniform and sharp on Retina and standard displays.
+- **Decoupled Internationalization (`tacet-i18n`)**: All user-facing copy—menus, actions, dialogs, message templates, semantic parser diagnostics (`DiagnosticKind`), and the 7-chapter User Manual—lives in external declarative TOML bundles (`crates/tacet-i18n/locales/{zh-CN,en-US,ja-JP,ko-KR,fr-FR,de-DE}.toml`) with zero GPUI dependency. Authoring dialects emit language-neutral `DiagnosticKind` values formatted at presentation time, and `tacet-app` dynamically drives the macOS Menu Bar `Language` submenu from `Locale::ALL`.
 - **Audio Engine**: `cpal` real-time callback drives a zero-allocation 24-voice polyphonic physical-harmonic piano synthesizer (with hot-swappable `rustysynth` `.sf2` SoundFont support) plus optional `midir` hardware MIDI input and atomic beat clock synchronization. Headless CI runners degrade cleanly to a silent clock thread.

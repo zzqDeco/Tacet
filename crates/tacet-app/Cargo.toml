@@ -17,6 +17,7 @@ tacet-authoring-api.workspace = true
 tacet-dialects.workspace = true
 tacet-engraving.workspace = true
 tacet-format.workspace = true
+tacet-i18n.workspace = true
 tacet-ir.workspace = true
 unicode-segmentation.workspace = true
 

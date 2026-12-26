@@ -2,8 +2,9 @@ use std::ops::Range;
 
 use num_rational::Ratio;
 use tacet_authoring_api::{
-    compute_meter_diagnostic, DiagnosticSeverity, DialectCapabilities, DialectContext,
-    DialectDiagnostic, DialectParseOutput, DraftEvent, LensMask, ProjectedText, TextDialect,
+    compute_meter_diagnostic, DiagnosticKind, DiagnosticSeverity, DialectCapabilities,
+    DialectContext, DialectDiagnostic, DialectParseOutput, DraftEvent, LensMask, ProjectedText,
+    TextDialect,
 };
 use tacet_ir::{
     decompose_duration, duration_from_denom_and_dots, AnchoredChordSymbol, Clef, DiatonicStep,
@@ -191,12 +192,12 @@ impl TextDialect for LilyRelativeDialect {
                     span_map.push((span, idx));
                     events.push(draft);
                 }
-                Err(msg) => {
-                    diagnostics.push(DialectDiagnostic {
+                Err(kind) => {
+                    diagnostics.push(DialectDiagnostic::new(
                         span,
-                        severity: DiagnosticSeverity::Error,
-                        message: msg,
-                    });
+                        DiagnosticSeverity::Error,
+                        kind,
+                    ));
                 }
             }
         }
@@ -367,7 +368,7 @@ fn parse_event_token(
     sticky_denom: &mut u32,
     sticky_dots: &mut u8,
     source_span: Range<usize>,
-) -> Result<DraftEvent, String> {
+) -> Result<DraftEvent, DiagnosticKind> {
     let mut s = raw;
     let slur = if let Some(st) = s.strip_suffix("()") {
         s = st;
@@ -406,13 +407,15 @@ fn parse_event_token(
     if let Some(after_open) = s.strip_prefix('<') {
         let (inner, tail) = after_open
             .split_once('>')
-            .ok_or_else(|| "Unclosed chord '<...>'".to_owned())?;
+            .ok_or(DiagnosticKind::UnclosedChord)?;
         let mut chord_notes = Vec::new();
         let mut chord_ref = *ref_pitch;
         for (idx, part) in inner.split_whitespace().enumerate() {
             let (pitch, leftover) = parse_pitch_head(part, chord_ref)?;
             if !leftover.is_empty() {
-                return Err(format!("Unexpected suffix in chord note: {leftover}"));
+                return Err(DiagnosticKind::UnexpectedChordSuffix {
+                    suffix: leftover.to_owned(),
+                });
             }
             if idx == 0 {
                 *ref_pitch = pitch;
@@ -421,7 +424,7 @@ fn parse_event_token(
             chord_notes.push(NoteData::new(pitch));
         }
         if chord_notes.is_empty() {
-            return Err("Empty chord '<>'".to_owned());
+            return Err(DiagnosticKind::EmptyChord);
         }
         let (denom, dots) = parse_optional_duration(tail, sticky_denom, sticky_dots)?;
         return Ok(DraftEvent {
@@ -460,11 +463,11 @@ fn parse_event_token(
     })
 }
 
-fn parse_pitch_head(s: &str, ref_pitch: Pitch) -> Result<(Pitch, &str), String> {
+fn parse_pitch_head(s: &str, ref_pitch: Pitch) -> Result<(Pitch, &str), DiagnosticKind> {
     let mut chars = s.chars();
-    let first = chars.next().ok_or_else(|| "Empty note token".to_owned())?;
+    let first = chars.next().ok_or(DiagnosticKind::EmptyNoteToken)?;
     let step =
-        DiatonicStep::from_char(first).ok_or_else(|| format!("Unrecognized note '{first}'"))?;
+        DiatonicStep::from_char(first).ok_or(DiagnosticKind::UnrecognizedNote { ch: first })?;
     let mut rest = chars.as_str();
 
     // Parse accidental: supports both LilyPond (`isis`, `eses`, `is`, `es`) and modern (`##`, `bb`, `#`, `b`).
@@ -504,7 +507,7 @@ fn parse_pitch_head(s: &str, ref_pitch: Pitch) -> Result<(Pitch, &str), String> 
         let d = c
             .next()
             .and_then(|ch| ch.to_digit(10))
-            .ok_or_else(|| "Expected octave digit after '@'".to_owned())?;
+            .ok_or(DiagnosticKind::ExpectedOctaveAfterAt)?;
         let after_oct = c.as_str().strip_prefix('/').unwrap_or(c.as_str());
         return Ok((Pitch::new(step, alter, d as i8), after_oct));
     }
@@ -554,7 +557,7 @@ fn parse_optional_duration(
     tail: &str,
     sticky_denom: &mut u32,
     sticky_dots: &mut u8,
-) -> Result<(u32, u8), String> {
+) -> Result<(u32, u8), DiagnosticKind> {
     if tail.is_empty() {
         return Ok((*sticky_denom, *sticky_dots));
     }
@@ -567,9 +570,11 @@ fn parse_optional_duration(
     }
     let denom: u32 = num_part
         .parse()
-        .map_err(|_| format!("Invalid duration '{tail}'"))?;
+        .map_err(|_| DiagnosticKind::InvalidDuration {
+            token: tail.to_owned(),
+        })?;
     if !matches!(denom, 1 | 2 | 4 | 8 | 16 | 32) {
-        return Err(format!("Unsupported duration denominator '{denom}'"));
+        return Err(DiagnosticKind::UnsupportedDuration { denom });
     }
     *sticky_denom = denom;
     *sticky_dots = dots.min(2);

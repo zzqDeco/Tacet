@@ -1,11 +1,9 @@
 //! Tacet desktop studio entrypoint (GPUI 0.3 + CLI utilities).
 
 mod cli;
-mod i18n;
 mod inline_input;
 #[cfg(target_os = "macos")]
 mod macos_guard;
-mod manual;
 mod prefs;
 mod score_canvas;
 mod studio;
