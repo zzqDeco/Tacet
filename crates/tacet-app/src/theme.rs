@@ -1,6 +1,8 @@
 use gpui::{hsla, rgb, rgba, Hsla};
 use tacet_engraving::{ColorRole, MusicFontTheme};
 
+use crate::i18n::{tr, Locale};
+
 /// Three Typora-inspired visual themes coupling paper/ink palettes with SMuFL music fonts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StudioTheme {
@@ -19,11 +21,28 @@ impl StudioTheme {
         }
     }
 
-    pub fn display_name(self) -> &'static str {
+    pub fn pref_key(self) -> &'static str {
         match self {
-            Self::ClassicEngraving => "Classic (Bravura)",
-            Self::RealBookJazz => "Real Book (Petaluma)",
-            Self::MidnightStudio => "Midnight Studio",
+            Self::ClassicEngraving => "classic",
+            Self::RealBookJazz => "realbook",
+            Self::MidnightStudio => "midnight",
+        }
+    }
+
+    pub fn from_pref_key(key: &str) -> Self {
+        match key {
+            "realbook" => Self::RealBookJazz,
+            "midnight" => Self::MidnightStudio,
+            _ => Self::ClassicEngraving,
+        }
+    }
+
+    pub fn localized_name(self, locale: Locale) -> &'static str {
+        let s = tr(locale);
+        match self {
+            Self::ClassicEngraving => s.theme_classic,
+            Self::RealBookJazz => s.theme_realbook,
+            Self::MidnightStudio => s.theme_midnight,
         }
     }
 
@@ -37,12 +56,17 @@ impl StudioTheme {
     pub fn palette(self) -> ThemePalette {
         match self {
             Self::ClassicEngraving => ThemePalette {
-                window_bg: rgb(0xEFECE6).into(),
-                page_bg: rgb(0xFAF8F5).into(),
-                chrome_bg: rgb(0xF4F1EB).into(),
-                border: rgb(0xDDD7CC).into(),
+                window_bg: rgb(0xECE8E0).into(),
+                page_bg: rgb(0xFCFBF8).into(),
+                chrome_bg: rgb(0xF5F2EC).into(),
+                tab_bar_bg: rgb(0xE6E1D7).into(),
+                sidebar_bg: rgb(0xF2EFE8).into(),
+                hover_bg: rgba(0x1C1B180F).into(),
+                active_bg: rgba(0x1C1B181A).into(),
+                modal_backdrop: rgba(0x14131078).into(),
+                border: rgb(0xDBD4C7).into(),
                 ribbon_bg: rgb(0xFFFFFF).into(),
-                ribbon_border: rgb(0x3B82F6).into(),
+                ribbon_border: rgb(0x2563EB).into(),
                 text_primary: rgb(0x1C1B18).into(),
                 text_muted: rgb(0x6B665D).into(),
                 staff_line: rgb(0x44403C).into(),
@@ -63,11 +87,16 @@ impl StudioTheme {
                 err_fg: rgb(0xB91C1C).into(),
             },
             Self::RealBookJazz => ThemePalette {
-                window_bg: rgb(0xE7DEC9).into(),
-                page_bg: rgb(0xF6EFE0).into(),
+                window_bg: rgb(0xE5DBC4).into(),
+                page_bg: rgb(0xF8F2E4).into(),
                 chrome_bg: rgb(0xEFE5CE).into(),
+                tab_bar_bg: rgb(0xDFD2B5).into(),
+                sidebar_bg: rgb(0xECE1C7).into(),
+                hover_bg: rgba(0x2A211712).into(),
+                active_bg: rgba(0x2A21171E).into(),
+                modal_backdrop: rgba(0x221A1082).into(),
                 border: rgb(0xD4C5A3).into(),
-                ribbon_bg: rgb(0xFBF6EA).into(),
+                ribbon_bg: rgb(0xFCF8EE).into(),
                 ribbon_border: rgb(0xB45309).into(),
                 text_primary: rgb(0x2A2117).into(),
                 text_muted: rgb(0x75634C).into(),
@@ -89,11 +118,16 @@ impl StudioTheme {
                 err_fg: rgb(0x991B1B).into(),
             },
             Self::MidnightStudio => ThemePalette {
-                window_bg: rgb(0x0F1115).into(),
-                page_bg: rgb(0x171A21).into(),
-                chrome_bg: rgb(0x13161C).into(),
-                border: rgb(0x2A303D).into(),
-                ribbon_bg: rgb(0x1E232E).into(),
+                window_bg: rgb(0x0D1016).into(),
+                page_bg: rgb(0x161A22).into(),
+                chrome_bg: rgb(0x12161E).into(),
+                tab_bar_bg: rgb(0x0B0E14).into(),
+                sidebar_bg: rgb(0x11151C).into(),
+                hover_bg: rgba(0xFFFFFF12).into(),
+                active_bg: rgba(0xFFFFFF1E).into(),
+                modal_backdrop: rgba(0x04060AA8).into(),
+                border: rgb(0x272E3C).into(),
+                ribbon_bg: rgb(0x1D222E).into(),
                 ribbon_border: rgb(0x60A5FA).into(),
                 text_primary: rgb(0xEAECEF).into(),
                 text_muted: rgb(0x94A0B8).into(),
@@ -107,7 +141,7 @@ impl StudioTheme {
                 accent_soft: rgba(0x60A5FA20).into(),
                 note_highlight: rgba(0x60A5FA40).into(),
                 playback_cursor: rgb(0xFB7185).into(),
-                pill_bg: rgb(0x232936).into(),
+                pill_bg: rgb(0x222836).into(),
                 pill_active_bg: rgb(0x60A5FA).into(),
                 pill_active_fg: rgb(0x0F1115).into(),
                 ok_fg: rgb(0x4ADE80).into(),
@@ -123,6 +157,11 @@ pub struct ThemePalette {
     pub window_bg: Hsla,
     pub page_bg: Hsla,
     pub chrome_bg: Hsla,
+    pub tab_bar_bg: Hsla,
+    pub sidebar_bg: Hsla,
+    pub hover_bg: Hsla,
+    pub active_bg: Hsla,
+    pub modal_backdrop: Hsla,
     pub border: Hsla,
     pub ribbon_bg: Hsla,
     pub ribbon_border: Hsla,

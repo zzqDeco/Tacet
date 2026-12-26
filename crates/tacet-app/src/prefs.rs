@@ -1,0 +1,134 @@
+//! Lightweight JSON user preferences persistence (locale, theme, dialect, sidebar, recent files).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::i18n::Locale;
+
+const MAX_RECENT_FILES: usize = 8;
+
+/// Persisted studio preferences loaded on startup and updated on user toggles.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct UserPreferences {
+    pub locale: Option<Locale>,
+    pub theme: String,
+    pub authoring_mode: String,
+    pub downstream_compensation: bool,
+    pub sidebar_open: bool,
+    pub recent_files: Vec<PathBuf>,
+}
+
+impl Default for UserPreferences {
+    fn default() -> Self {
+        Self {
+            locale: None,
+            theme: "classic".to_owned(),
+            authoring_mode: "lily".to_owned(),
+            downstream_compensation: true,
+            sidebar_open: true,
+            recent_files: Vec::new(),
+        }
+    }
+}
+
+impl UserPreferences {
+    /// Returns the OS-appropriate config file path.
+    pub fn default_path() -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            let home = std::env::var_os("HOME").map(PathBuf::from)?;
+            Some(
+                home.join("Library")
+                    .join("Application Support")
+                    .join("Tacet")
+                    .join("preferences.json"),
+            )
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
+                return Some(xdg.join("tacet").join("preferences.json"));
+            }
+            let home = std::env::var_os("HOME").map(PathBuf::from)?;
+            Some(home.join(".config").join("tacet").join("preferences.json"))
+        }
+    }
+
+    pub fn load() -> Self {
+        let Some(path) = Self::default_path() else {
+            return Self::default();
+        };
+        Self::load_from(&path)
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Some(path) = Self::default_path() {
+            let _ = self.save_to(&path);
+        }
+    }
+
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let body = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        fs::write(path, body)
+    }
+
+    /// Inserts `path` at the front of `recent_files`, deduplicating and capping at 8 entries.
+    pub fn record_recent_file(&mut self, path: PathBuf) {
+        let normalized = fs::canonicalize(&path).unwrap_or(path);
+        self.recent_files.retain(|p| p != &normalized);
+        self.recent_files.insert(0, normalized);
+        self.recent_files.truncate(MAX_RECENT_FILES);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn preferences_roundtrip_and_recent_files_dedup_and_cap() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("tacet-prefs-test-{stamp}"));
+        let path = dir.join("preferences.json");
+
+        let mut prefs = UserPreferences {
+            locale: Some(Locale::ZhCn),
+            theme: "midnight".to_owned(),
+            authoring_mode: "jianpu".to_owned(),
+            downstream_compensation: false,
+            sidebar_open: false,
+            recent_files: Vec::new(),
+        };
+        for i in 0..12 {
+            prefs.record_recent_file(PathBuf::from(format!("/tmp/score-{i}.tacet")));
+        }
+        // Re-recording an existing entry promotes it to index 0 without duplicating.
+        prefs.record_recent_file(PathBuf::from("/tmp/score-7.tacet"));
+        assert_eq!(prefs.recent_files.len(), MAX_RECENT_FILES);
+        assert_eq!(prefs.recent_files[0], PathBuf::from("/tmp/score-7.tacet"));
+
+        prefs.save_to(&path).expect("save prefs");
+        let loaded = UserPreferences::load_from(&path);
+        assert_eq!(loaded, prefs);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

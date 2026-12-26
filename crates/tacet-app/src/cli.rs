@@ -14,11 +14,18 @@ use tacet_ir::{
     Clef, DiatonicStep, DocumentHistory, KeySignature, Pitch, ScoreDocument, TimeSignature,
 };
 
+use crate::i18n::Locale;
+
 /// CLI dispatch mode parsed prior to opening a GUI window.
 pub enum CliAction {
     ExitOk,
-    LaunchGui(Option<PathBuf>),
-    LaunchUiSelfTest,
+    LaunchGui {
+        path: Option<PathBuf>,
+        locale: Option<Locale>,
+    },
+    LaunchUiSelfTest {
+        locale: Option<Locale>,
+    },
 }
 
 /// Parses CLI arguments and executes headless commands (`--version`, `--smoke-test`, `--ui-self-test`, `--export-svg`).
@@ -31,17 +38,47 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — The Typora of musical scores (Rust + GPUI)\n\n\
-             USAGE:\n  tacet-app [SCORE_FILE]\n  tacet-app --export-svg <INPUT.tacet|INPUT.abc> <OUTPUT.svg>\n  tacet-app --smoke-test\n  tacet-app --ui-self-test\n  tacet-app --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US]\n  tacet --export-svg <INPUT.tacet|INPUT.abc> <OUTPUT.svg>\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
     }
+
+    let mut cli_locale: Option<Locale> = None;
+    let mut i = 0;
+    let mut positional: Option<PathBuf> = None;
+    while i < args.len() {
+        if args[i] == "--lang" {
+            let val = args
+                .get(i + 1)
+                .context("--lang requires a locale tag (e.g. zh-CN or en-US)")?;
+            cli_locale = Some(
+                Locale::from_tag(val)
+                    .with_context(|| format!("unsupported locale '{val}' (use zh-CN or en-US)"))?,
+            );
+            i += 2;
+            continue;
+        }
+        if let Some(val) = args[i].strip_prefix("--lang=") {
+            cli_locale = Some(
+                Locale::from_tag(val)
+                    .with_context(|| format!("unsupported locale '{val}' (use zh-CN or en-US)"))?,
+            );
+            i += 1;
+            continue;
+        }
+        if !args[i].starts_with('-') && positional.is_none() {
+            positional = Some(PathBuf::from(&args[i]));
+        }
+        i += 1;
+    }
+
     if args.iter().any(|a| a == "--smoke-test") {
         run_headless_smoke_test()?;
         return Ok(CliAction::ExitOk);
     }
     if args.iter().any(|a| a == "--ui-self-test") {
-        return Ok(CliAction::LaunchUiSelfTest);
+        return Ok(CliAction::LaunchUiSelfTest { locale: cli_locale });
     }
     if let Some(pos) = args.iter().position(|a| a == "--export-svg") {
         let input = args
@@ -58,11 +95,10 @@ pub fn handle_cli_args() -> Result<CliAction> {
         return Ok(CliAction::ExitOk);
     }
 
-    let open_path = args
-        .into_iter()
-        .find(|a| !a.starts_with('-'))
-        .map(PathBuf::from);
-    Ok(CliAction::LaunchGui(open_path))
+    Ok(CliAction::LaunchGui {
+        path: positional,
+        locale: cli_locale,
+    })
 }
 
 /// Loads either a `.tacet` canonical score or an `.abc` file from disk.
