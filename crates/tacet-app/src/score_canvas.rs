@@ -226,10 +226,15 @@ impl Element for ScoreSystemElement {
                     let color = self.palette.color_for_role(*role);
                     let label: SharedString = text.clone().into();
                     let font_size = px((*size_sp) * self.px_per_sp);
+                    let family: SharedString = if text.is_ascii() {
+                        "Georgia".into()
+                    } else {
+                        window.text_style().font().family
+                    };
                     let run = TextRun {
                         len: label.len(),
                         font: Font {
-                            family: "Georgia".into(),
+                            family,
                             weight: if *bold {
                                 FontWeight::BOLD
                             } else {

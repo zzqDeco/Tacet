@@ -14,8 +14,10 @@ use gpui::{
 };
 
 use crate::studio::{
-    AppendMeasureAction, AuthoringMode, CycleTheme, DeleteLastMeasureAction, RedoAction,
-    SamplePreset, TacetStudio, TogglePlayback, ToggleSourceView, TransposeOctaveDown,
+    AppendMeasureAction, AuthoringMode, CycleTheme, DeleteLastMeasureAction, DismissModalOrRibbon,
+    EditMetadataAction, NewTabAction, NextTabAction, PrevTabAction, RedoAction, SamplePreset,
+    SelectTab1, TacetStudio, ToggleFocusModeAction, ToggleLocaleAction, TogglePlayback,
+    ToggleShortcutsHelp, ToggleSidebarAction, ToggleSourceView, TransposeOctaveDown,
     TransposeOctaveUp, TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction,
     ZoomResetAction,
 };
@@ -74,8 +76,9 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                         "inline_input should be focused on startup",
                     );
                     // Measure 1 event 1 is E4 (event 0 is quarter rest) in Autumn Leaves Etude.
-                    let ev1 = st.document.parts[0].measures[0].voices[0].events[1];
-                    let p1 = st.document.events[ev1]
+                    let tab = st.active_tab();
+                    let ev1 = tab.document.parts[0].measures[0].voices[0].events[1];
+                    let p1 = tab.document.events[ev1]
                         .kind
                         .primary_pitch()
                         .unwrap_or_else(|| fail("expected pitched event at M1 event 1"));
@@ -112,8 +115,9 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 // Verify that the real AppKit drag transposed M1 event 1 upward!
                 cx.update(|_window, cx| {
                     let st = studio.read(cx);
-                    let ev1 = st.document.parts[0].measures[0].voices[0].events[1];
-                    let after_pitch = st.document.events[ev1]
+                    let tab = st.active_tab();
+                    let ev1 = tab.document.parts[0].measures[0].voices[0].events[1];
+                    let after_pitch = tab.document.events[ev1]
                         .kind
                         .primary_pitch()
                         .unwrap_or_else(|| fail("M1 event 1 lost pitch after drag"));
@@ -156,7 +160,7 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 .await;
 
             cx.update(|window, cx| {
-                let ev_count = studio.read(cx).document.parts[0].measures[0].voices[0]
+                let ev_count = studio.read(cx).active_tab().document.parts[0].measures[0].voices[0]
                     .events
                     .len();
                 assert_cond(
@@ -176,7 +180,7 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
 
             cx.update(|_window, cx| {
                 assert_cond(
-                    studio.read(cx).selection.measure_idx == 1,
+                    studio.read(cx).active_tab().selection.measure_idx == 1,
                     "typing '|' should advance to measure 2 (index 1)",
                 );
             })
@@ -406,15 +410,15 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
 
             // 8. Exercise + Bar, - Bar, Undo/Redo, Zoom In/Out/Reset, Playback animation, and temp exports.
             cx.update(|window, cx| {
-                let before_bars = studio.read(cx).document.measure_count();
+                let before_bars = studio.read(cx).active_tab().document.measure_count();
                 dispatch_studio_action(&studio, &AppendMeasureAction, window, cx);
                 assert_cond(
-                    studio.read(cx).document.measure_count() == before_bars + 1,
+                    studio.read(cx).active_tab().document.measure_count() == before_bars + 1,
                     "AppendMeasureAction should add 1 bar",
                 );
                 dispatch_studio_action(&studio, &DeleteLastMeasureAction, window, cx);
                 assert_cond(
-                    studio.read(cx).document.measure_count() == before_bars,
+                    studio.read(cx).active_tab().document.measure_count() == before_bars,
                     "DeleteLastMeasureAction should remove last bar",
                 );
                 dispatch_studio_action(&studio, &UndoAction, window, cx);
@@ -438,59 +442,223 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 .timer(Duration::from_millis(220))
                 .await;
 
+            let (tmp_dir, abc_path) = cx
+                .update(|window, cx| {
+                    let snap = studio.read(cx).audio.playback_snapshot();
+                    assert_cond(
+                        snap.is_playing && snap.current_quarter_beat > 0.0,
+                        format!(
+                            "playback cursor should advance across animation frames (is_playing={}, beat={})",
+                            snap.is_playing, snap.current_quarter_beat
+                        ),
+                    );
+                    dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                    assert_cond(
+                        !studio.read(cx).audio.playback_snapshot().is_playing,
+                        "second TogglePlayback should stop playback cleanly",
+                    );
+
+                    let stamp = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let tmp_dir = std::env::temp_dir().join(format!("tacet-ui-test-{stamp}"));
+                    fs::create_dir_all(&tmp_dir)
+                        .unwrap_or_else(|e| fail(format!("create temp dir error: {e}")));
+
+                    let tacet_path = studio
+                        .update(cx, |s, cx| s.save_tacet_to_dir(&tmp_dir, window, cx))
+                        .unwrap_or_else(|| fail("save_tacet_to_dir failed"));
+                    let svg_path = studio
+                        .update(cx, |s, cx| s.export_svg_to_dir(&tmp_dir, window, cx))
+                        .unwrap_or_else(|| fail("export_svg_to_dir failed"));
+                    let abc_path = studio
+                        .update(cx, |s, cx| s.export_abc_to_dir(&tmp_dir, cx))
+                        .unwrap_or_else(|| fail("export_abc_to_dir failed"));
+
+                    let svg_text = fs::read_to_string(&svg_path)
+                        .unwrap_or_else(|e| fail(format!("read svg failed: {e}")));
+                    assert_cond(
+                        svg_text.contains("<svg")
+                            && svg_text.contains("fill-rule=\"nonzero\"")
+                            && svg_text.contains("</svg>"),
+                        "exported SVG missing vector NonZero paths",
+                    );
+                    assert_cond(
+                        fs::metadata(&tacet_path).map(|m| m.len()).unwrap_or(0) > 64,
+                        "exported .tacet file unexpectedly small",
+                    );
+                    assert_cond(
+                        fs::metadata(&abc_path).map(|m| m.len()).unwrap_or(0) > 32,
+                        "exported .abc file unexpectedly small",
+                    );
+                    (tmp_dir, abc_path)
+                })
+                .unwrap_or_else(|e| fail(format!("stage 8 export verify error: {e}")));
+
+            // 9. Multi-Tab Lifecycle, Dirty Fingerprinting (Undo-to-clean), Save & Deduplicated Open.
             cx.update(|window, cx| {
-                let snap = studio.read(cx).audio.playback_snapshot();
+                dispatch_studio_action(&studio, &NewTabAction, window, cx);
                 assert_cond(
-                    snap.is_playing && snap.current_quarter_beat > 0.0,
-                    format!(
-                        "playback cursor should advance across animation frames (is_playing={}, beat={})",
-                        snap.is_playing, snap.current_quarter_beat
-                    ),
+                    studio.read(cx).tabs.len() == 2 && studio.read(cx).active_tab_idx == 1,
+                    "NewTabAction should create and activate tab 2",
                 );
-                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
                 assert_cond(
-                    !studio.read(cx).audio.playback_snapshot().is_playing,
-                    "second TogglePlayback should stop playback cleanly",
+                    !studio.read(cx).active_tab().is_dirty(),
+                    "fresh blank tab should start clean",
+                );
+                let inline = studio.read(cx).inline_input.clone();
+                inline.update(cx, |inp, cx| {
+                    let u16_len = inp.utf16_len();
+                    inp.replace_text_in_range(Some(0..u16_len), "c4 d e g", window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 9 new tab & edit error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            cx.update(|window, cx| {
+                assert_cond(
+                    studio.read(cx).active_tab().is_dirty(),
+                    "editing tab 2 should mark it dirty",
+                );
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+                assert_cond(
+                    !studio.read(cx).active_tab().is_dirty(),
+                    "undoing back to saved state should clear dirty flag",
+                );
+                dispatch_studio_action(&studio, &RedoAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().is_dirty(),
+                    "redoing edit should mark tab dirty again",
+                );
+                let saved_tab2 = tmp_dir.join("tab2-saved.tacet");
+                studio
+                    .update(cx, |s, cx| s.save_active_tab_to_path(saved_tab2, window, cx))
+                    .unwrap_or_else(|e| fail(format!("save_active_tab_to_path failed: {e}")));
+                assert_cond(
+                    !studio.read(cx).active_tab().is_dirty()
+                        && studio.read(cx).active_tab().file_path.is_some(),
+                    "saving tab 2 should clear dirty flag and bind file_path",
                 );
 
-                let stamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0);
-                let tmp_dir = std::env::temp_dir().join(format!("tacet-ui-test-{stamp}"));
-                fs::create_dir_all(&tmp_dir)
-                    .unwrap_or_else(|e| fail(format!("create temp dir error: {e}")));
+                // Open exported ABC in tab 3, and verify re-opening same file deduplicates tabs!
+                studio
+                    .update(cx, |s, cx| s.open_path_in_tab(abc_path.clone(), window, cx))
+                    .unwrap_or_else(|e| fail(format!("open_path_in_tab abc failed: {e}")));
+                assert_cond(
+                    studio.read(cx).tabs.len() == 3 && studio.read(cx).active_tab_idx == 2,
+                    "opening abc should create tab 3",
+                );
+                dispatch_studio_action(&studio, &PrevTabAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab_idx == 1,
+                    "PrevTabAction should switch back to tab 2",
+                );
+                studio
+                    .update(cx, |s, cx| s.open_path_in_tab(abc_path.clone(), window, cx))
+                    .unwrap_or_else(|e| fail(format!("re-open deduplicate failed: {e}")));
+                assert_cond(
+                    studio.read(cx).tabs.len() == 3 && studio.read(cx).active_tab_idx == 2,
+                    "re-opening an already open file should focus existing tab instead of duplicating",
+                );
+                dispatch_studio_action(&studio, &NextTabAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab_idx == 0,
+                    "NextTabAction from last tab should wrap to tab 1",
+                );
+                dispatch_studio_action(&studio, &SelectTab1, window, cx);
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 9 tabs/save error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(70))
+                .await;
 
-                let tacet_path = studio
-                    .update(cx, |s, cx| s.save_tacet_to_dir(&tmp_dir, cx))
-                    .unwrap_or_else(|| fail("save_tacet_to_dir failed"));
-                let svg_path = studio
-                    .update(cx, |s, cx| s.export_svg_to_dir(&tmp_dir, window, cx))
-                    .unwrap_or_else(|| fail("export_svg_to_dir failed"));
-                let abc_path = studio
-                    .update(cx, |s, cx| s.export_abc_to_dir(&tmp_dir, cx))
-                    .unwrap_or_else(|| fail("export_abc_to_dir failed"));
+            // Close extra tabs cleanly.
+            cx.update(|window, cx| {
+                studio.update(cx, |s, cx| s.close_tab_force(2, window, cx));
+                studio.update(cx, |s, cx| s.close_tab_force(1, window, cx));
+                assert_cond(
+                    studio.read(cx).tabs.len() == 1,
+                    "closing tabs 3 and 2 should leave 1 tab",
+                );
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 9 close tabs error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
 
-                let svg_text = fs::read_to_string(&svg_path)
-                    .unwrap_or_else(|e| fail(format!("read svg failed: {e}")));
+            // 10. Live Bilingual i18n Toggle, Sidebar, Focus Mode, CJK Metadata Edit & Shortcuts Modal.
+            cx.update(|window, cx| {
+                let initial_locale = studio.read(cx).locale;
+                dispatch_studio_action(&studio, &ToggleLocaleAction, window, cx);
                 assert_cond(
-                    svg_text.contains("<svg")
-                        && svg_text.contains("fill-rule=\"nonzero\"")
-                        && svg_text.contains("</svg>"),
-                    "exported SVG missing vector NonZero paths",
+                    studio.read(cx).locale == initial_locale.next(),
+                    "ToggleLocaleAction should flip locale live",
                 );
+                dispatch_studio_action(&studio, &ToggleSidebarAction, window, cx);
+                dispatch_studio_action(&studio, &ToggleSidebarAction, window, cx);
+                dispatch_studio_action(&studio, &ToggleFocusModeAction, window, cx);
                 assert_cond(
-                    fs::metadata(&tacet_path).map(|m| m.len()).unwrap_or(0) > 64,
-                    "exported .tacet file unexpectedly small",
+                    studio.read(cx).focus_mode,
+                    "ToggleFocusModeAction should enable focus_mode",
                 );
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 10 i18n/focus on error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(70))
+                .await;
+
+            cx.update(|window, cx| {
+                dispatch_studio_action(&studio, &ToggleFocusModeAction, window, cx);
                 assert_cond(
-                    fs::metadata(&abc_path).map(|m| m.len()).unwrap_or(0) > 32,
-                    "exported .abc file unexpectedly small",
+                    !studio.read(cx).focus_mode,
+                    "second ToggleFocusModeAction should exit focus_mode",
                 );
+                dispatch_studio_action(&studio, &EditMetadataAction, window, cx);
+                assert_cond(
+                    studio.read(cx).editing_metadata,
+                    "EditMetadataAction should open inline metadata editor",
+                );
+                let title_inp = studio.read(cx).title_input.clone();
+                title_inp.update(cx, |inp, cx| {
+                    let u16_len = inp.utf16_len();
+                    inp.replace_text_in_range(Some(0..u16_len), "月光练习曲", window, cx);
+                });
+                studio.update(cx, |s, cx| s.commit_metadata_editor(window, cx));
+                assert_cond(
+                    !studio.read(cx).editing_metadata
+                        && studio.read(cx).active_tab().document.meta.title == "月光练习曲",
+                    "committing metadata editor should update CJK score title via ScoreOp::SetMetadata",
+                );
+                dispatch_studio_action(&studio, &ToggleShortcutsHelp, window, cx);
+                assert_cond(
+                    studio.read(cx).shortcuts_help_open,
+                    "ToggleShortcutsHelp should open shortcuts cheatsheet modal",
+                );
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 10 metadata/modal error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+
+            cx.update(|window, cx| {
+                dispatch_studio_action(&studio, &DismissModalOrRibbon, window, cx);
+                assert_cond(
+                    !studio.read(cx).shortcuts_help_open,
+                    "DismissModalOrRibbon (Esc) should dismiss shortcuts modal",
+                );
+                dispatch_studio_action(&studio, &ToggleLocaleAction, window, cx);
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(
-                    "tacet {} ui-self-test OK: real NSWindow + NSTextInputClient (NULL actualRange, wrapped NSRange, Chinese IME) + AppKit LeftMouseDown/Drag + 4 presets + 3 dialects + 3 themes + playback + exports verified",
+                    "tacet {} ui-self-test OK: real NSWindow + NSTextInputClient (NULL actualRange, wrapped NSRange, Chinese IME) + AppKit LeftMouseDown/Drag + multi-tab dirty/save/open + i18n (zh-CN/en-US) + shortcuts modal + CJK metadata + 4 presets + 3 dialects + 3 themes + playback + exports verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();

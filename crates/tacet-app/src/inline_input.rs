@@ -30,6 +30,7 @@ actions!(
         NextMeasure,
         PrevMeasure,
         DismissRibbon,
+        CommitInput,
     ]
 );
 
@@ -41,6 +42,7 @@ pub enum InlineInputEvent {
     RequestNextMeasure,
     RequestPrevMeasure,
     RequestDismiss,
+    RequestCommit,
 }
 
 /// Registers keybindings for the `InlineMeasureInput` context.
@@ -61,10 +63,12 @@ pub fn bind_inline_input_keys(cx: &mut App) {
         KeyBinding::new("tab", NextMeasure, Some("InlineMeasureInput")),
         KeyBinding::new("shift-tab", PrevMeasure, Some("InlineMeasureInput")),
         KeyBinding::new("escape", DismissRibbon, Some("InlineMeasureInput")),
+        KeyBinding::new("enter", CommitInput, Some("InlineMeasureInput")),
     ]);
 }
 
-/// Native GPUI IME-capable inline text editor embedded inside the Zero-Layout-Shift measure ribbon.
+/// Native GPUI IME-capable inline text editor embedded inside the Zero-Layout-Shift measure ribbon
+/// and the inline score metadata editor.
 pub struct InlineTextInput {
     pub focus_handle: FocusHandle,
     pub content: SharedString,
@@ -73,6 +77,8 @@ pub struct InlineTextInput {
     pub selection_reversed: bool,
     pub marked_range: Option<Range<usize>>,
     pub theme: StudioTheme,
+    pub pipe_advances_measure: bool,
+    pub monospace: bool,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
@@ -90,10 +96,31 @@ impl InlineTextInput {
             selection_reversed: false,
             marked_range: None,
             theme,
+            pipe_advances_measure: true,
+            monospace: true,
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
         }
+    }
+
+    /// Creates a general-purpose single-line text input (e.g. for score title / composer)
+    /// using the system UI font and accepting literal `|` characters.
+    pub fn new_plain(
+        cx: &mut Context<Self>,
+        theme: StudioTheme,
+        placeholder: impl Into<SharedString>,
+    ) -> Self {
+        let mut inp = Self::new(cx, theme);
+        inp.pipe_advances_measure = false;
+        inp.monospace = false;
+        inp.placeholder = placeholder.into();
+        inp
+    }
+
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = text.into();
+        cx.notify();
     }
 
     /// Programmatically sets the buffer (e.g., on measure projection or downstream compensation)
@@ -203,6 +230,10 @@ impl InlineTextInput {
 
     fn dismiss(&mut self, _: &DismissRibbon, _window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(InlineInputEvent::RequestDismiss);
+    }
+
+    fn commit(&mut self, _: &CommitInput, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(InlineInputEvent::RequestCommit);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -480,7 +511,7 @@ impl EntityInputHandler for InlineTextInput {
         cx: &mut Context<Self>,
     ) {
         // Typing `|` acts as an intuitive barline shortcut advancing smoothly to the next measure!
-        if new_text == "|" && range_utf16.is_none() {
+        if self.pipe_advances_measure && new_text == "|" && range_utf16.is_none() {
             cx.emit(InlineInputEvent::RequestNextMeasure);
             return;
         }
@@ -825,19 +856,20 @@ impl Render for InlineTextInput {
             .on_action(cx.listener(Self::next_measure))
             .on_action(cx.listener(Self::prev_measure))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(Self::commit))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .px_2()
+            .px_2p5()
             .py_1()
             .rounded_md()
             .bg(palette.ribbon_bg)
             .border_1()
             .border_color(palette.border)
-            .font_family("Menlo")
-            .text_size(px(14.5))
-            .line_height(px(24.0))
+            .when(self.monospace, |el| el.font_family("Menlo"))
+            .text_size(px(14.0))
+            .line_height(px(23.0))
             .child(InlineTextElement { input: cx.entity() })
     }
 }
