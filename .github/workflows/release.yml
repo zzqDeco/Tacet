@@ -9,9 +9,9 @@ permissions:
 
 jobs:
   validate:
-    name: Validate immutable release branch
+    name: Validate immutable release branch & headless core
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.check.outputs.version }}
       sha: ${{ steps.check.outputs.sha }}
@@ -40,16 +40,22 @@ jobs:
             exit 1
           fi
           printf 'version=%s\nsha=%s\n' "$version" "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
-
-  verify:
-    needs: [validate]
-    uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: headless-core
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy core crates
+        run: cargo clippy -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects -p tacet-i18n --all-targets -- -D warnings
+      - name: Test core crates
+        run: cargo test -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects -p tacet-i18n
 
   publish:
-    name: Build & publish GitHub Release
-    needs: [validate, verify]
+    name: Verify workspace, build & publish GitHub Release
+    needs: [validate]
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
@@ -59,9 +65,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-release
+      - name: Verify full workspace (clippy & tests)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
       - name: Build release binary & verify
         env:
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}

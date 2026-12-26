@@ -7,11 +7,12 @@ members = [
     "crates/tacet-authoring-api",
     "crates/tacet-dialects",
     "crates/tacet-audio",
+    "crates/tacet-i18n",
     "crates/tacet-app",
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/zzqDeco/Tacet"
@@ -40,3 +41,4 @@ tacet-engraving = { path = "crates/tacet-engraving" }
 tacet-authoring-api = { path = "crates/tacet-authoring-api" }
 tacet-dialects = { path = "crates/tacet-dialects" }
 tacet-audio = { path = "crates/tacet-audio" }
+tacet-i18n = { path = "crates/tacet-i18n" }

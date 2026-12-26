@@ -1,7 +1,33 @@
 use gpui::{hsla, rgb, rgba, Hsla};
 use tacet_engraving::{ColorRole, MusicFontTheme};
+use tacet_i18n::{bundle, Locale};
 
-use crate::i18n::{tr, Locale};
+/// Returns `true` when `text` uses Latin / Western European accented characters and music symbols
+/// supported cleanly by `"Georgia"` serif (English, French, German), falling back to the native
+/// macOS system font for CJK, Kana, and Hangul scripts.
+pub fn prefers_serif_latin(s: &str) -> bool {
+    s.chars().all(|c| {
+        (c as u32) < 0x0250
+            || matches!(
+                c,
+                '♩' | '♪'
+                    | '♯'
+                    | '♭'
+                    | '♮'
+                    | '·'
+                    | '—'
+                    | '–'
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+                    | '«'
+                    | '»'
+                    | '…'
+                    | '„'
+            )
+    })
+}
 
 /// Three paper-and-ink visual themes coupling engraving palettes with SMuFL music fonts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -38,11 +64,11 @@ impl StudioTheme {
     }
 
     pub fn localized_name(self, locale: Locale) -> &'static str {
-        let s = tr(locale);
+        let m = &bundle(locale).modes;
         match self {
-            Self::ClassicEngraving => s.theme_classic,
-            Self::RealBookJazz => s.theme_realbook,
-            Self::MidnightStudio => s.theme_midnight,
+            Self::ClassicEngraving => m.theme_classic.as_str(),
+            Self::RealBookJazz => m.theme_realbook.as_str(),
+            Self::MidnightStudio => m.theme_midnight.as_str(),
         }
     }
 

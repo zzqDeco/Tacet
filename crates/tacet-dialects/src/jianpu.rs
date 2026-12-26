@@ -2,8 +2,9 @@ use std::ops::Range;
 
 use num_rational::Ratio;
 use tacet_authoring_api::{
-    compute_meter_diagnostic, DiagnosticSeverity, DialectCapabilities, DialectContext,
-    DialectDiagnostic, DialectParseOutput, DraftEvent, LensMask, ProjectedText, TextDialect,
+    compute_meter_diagnostic, DiagnosticKind, DiagnosticSeverity, DialectCapabilities,
+    DialectContext, DialectDiagnostic, DialectParseOutput, DraftEvent, LensMask, ProjectedText,
+    TextDialect,
 };
 use tacet_ir::{
     decompose_duration, duration_from_denom_and_dots, quarter, AnchoredChordSymbol, EventKind,
@@ -193,11 +194,11 @@ impl TextDialect for JianpuDialect {
                     }
                     total_duration += ext;
                 } else {
-                    diagnostics.push(DialectDiagnostic {
+                    diagnostics.push(DialectDiagnostic::new(
                         span,
-                        severity: DiagnosticSeverity::Error,
-                        message: "Sustain dash '-' must follow a note".to_owned(),
-                    });
+                        DiagnosticSeverity::Error,
+                        DiagnosticKind::SustainDashWithoutNote,
+                    ));
                 }
                 continue;
             }
@@ -209,12 +210,12 @@ impl TextDialect for JianpuDialect {
                     span_map.push((span, idx));
                     events.push(draft);
                 }
-                Err(msg) => {
-                    diagnostics.push(DialectDiagnostic {
+                Err(kind) => {
+                    diagnostics.push(DialectDiagnostic::new(
                         span,
-                        severity: DiagnosticSeverity::Error,
-                        message: msg,
-                    });
+                        DiagnosticSeverity::Error,
+                        kind,
+                    ));
                 }
             }
         }
@@ -287,7 +288,7 @@ fn parse_jianpu_event(
     raw: &str,
     ctx: &DialectContext,
     source_span: Range<usize>,
-) -> Result<DraftEvent, String> {
+) -> Result<DraftEvent, DiagnosticKind> {
     let mut s = raw;
     let slur = if let Some(st) = s.strip_suffix("()") {
         s = st;
@@ -328,11 +329,13 @@ fn parse_jianpu_event(
     let mut chars = s.chars();
     let deg_ch = chars
         .next()
-        .ok_or_else(|| format!("Expected Jianpu degree 0..7 in '{raw}'"))?;
+        .ok_or_else(|| DiagnosticKind::ExpectedJianpuDegree {
+            token: raw.to_owned(),
+        })?;
     let degree = deg_ch
         .to_digit(10)
         .filter(|&d| d <= 7)
-        .ok_or_else(|| format!("Invalid Jianpu scale degree '{deg_ch}'"))? as u8;
+        .ok_or(DiagnosticKind::InvalidJianpuDegree { ch: deg_ch })? as u8;
     let mut tail = chars.as_str();
 
     let mut oct_offset: i8 = 0;
@@ -357,7 +360,12 @@ fn parse_jianpu_event(
             '_' => denom = if denom == 4 { 8 } else { (denom * 2).min(32) },
             '=' => denom = 16,
             '.' => dots = (dots + 1).min(2),
-            other => return Err(format!("Unexpected Jianpu suffix '{other}' in '{raw}'")),
+            other => {
+                return Err(DiagnosticKind::UnexpectedJianpuSuffix {
+                    suffix: other.to_string(),
+                    token: raw.to_owned(),
+                });
+            }
         }
     }
 

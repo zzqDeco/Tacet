@@ -10,11 +10,10 @@ use tacet_authoring_api::{
 use tacet_dialects::{JianpuDialect, LilyRelativeDialect, VimStepController};
 use tacet_engraving::{engrave_score, render_to_svg, MusicFontTheme, PointSp};
 use tacet_format::{export_abc, from_tacet_str, import_abc, to_tacet_string};
+use tacet_i18n::Locale;
 use tacet_ir::{
     Clef, DiatonicStep, DocumentHistory, KeySignature, Pitch, ScoreDocument, TimeSignature,
 };
-
-use crate::i18n::Locale;
 
 /// CLI dispatch mode parsed prior to opening a GUI window.
 pub enum CliAction {
@@ -38,7 +37,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
-             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US]\n  tacet --export-svg <INPUT.tacet|INPUT.abc> <OUTPUT.svg>\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US]\n  tacet --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT.tacet|INPUT.abc> <OUTPUT.svg>\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -49,21 +48,23 @@ pub fn handle_cli_args() -> Result<CliAction> {
     let mut positional: Option<PathBuf> = None;
     while i < args.len() {
         if args[i] == "--lang" {
-            let val = args
-                .get(i + 1)
-                .context("--lang requires a locale tag (e.g. zh-CN or en-US)")?;
-            cli_locale = Some(
-                Locale::from_tag(val)
-                    .with_context(|| format!("unsupported locale '{val}' (use zh-CN or en-US)"))?,
-            );
+            let val = args.get(i + 1).context(
+                "--lang requires a locale tag (zh-CN, en-US, ja-JP, ko-KR, fr-FR, or de-DE)",
+            )?;
+            cli_locale = Some(Locale::from_tag(val).with_context(|| {
+                format!(
+                    "unsupported locale '{val}' (use zh-CN, en-US, ja-JP, ko-KR, fr-FR, or de-DE)"
+                )
+            })?);
             i += 2;
             continue;
         }
         if let Some(val) = args[i].strip_prefix("--lang=") {
-            cli_locale = Some(
-                Locale::from_tag(val)
-                    .with_context(|| format!("unsupported locale '{val}' (use zh-CN or en-US)"))?,
-            );
+            cli_locale = Some(Locale::from_tag(val).with_context(|| {
+                format!(
+                    "unsupported locale '{val}' (use zh-CN, en-US, ja-JP, ko-KR, fr-FR, or de-DE)"
+                )
+            })?);
             i += 1;
             continue;
         }

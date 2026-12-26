@@ -8,9 +8,9 @@ use std::sync::Arc;
 use tacet_authoring_api::{InlineSessionState, ScoreSelection};
 use tacet_engraving::EngravedScore;
 use tacet_format::to_tacet_string;
+use tacet_i18n::{bundle, Locale};
 use tacet_ir::{DocumentHistory, ScoreDocument};
 
-use crate::i18n::{tr, Locale};
 use crate::studio::SamplePreset;
 use crate::theme::StudioTheme;
 
@@ -44,9 +44,10 @@ pub struct EditorTab {
 impl EditorTab {
     /// Creates a fresh clean blank lead-sheet tab localized to `locale`.
     pub fn new_blank(id: u64, untitled_num: u32, locale: Locale) -> Self {
+        let b = bundle(locale);
         let mut doc = ScoreDocument::sample_blank_lead_sheet();
-        doc.meta.title = locale.untitled_title(untitled_num);
-        doc.meta.composer = tr(locale).untitled_composer.to_owned();
+        doc.meta.title = b.untitled_title(untitled_num);
+        doc.meta.composer = b.sidebar.untitled_composer.clone();
         let fp = compute_doc_fingerprint(&doc);
         Self {
             id,
@@ -126,7 +127,7 @@ impl EditorTab {
         if !meta_title.is_empty() {
             return meta_title.to_owned();
         }
-        locale.untitled_title(self.untitled_num.unwrap_or(1))
+        bundle(locale).untitled_title(self.untitled_num.unwrap_or(1))
     }
 
     /// Suggested filename when opening the native Save As dialog.

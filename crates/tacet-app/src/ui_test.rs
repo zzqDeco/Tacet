@@ -13,12 +13,14 @@ use gpui::{
     MouseDownEvent, MouseUpEvent, PlatformInput, Window,
 };
 
+use tacet_i18n::{bundle, Locale};
+
 use crate::studio::{
     AppendMeasureAction, AuthoringMode, CycleMeterAction, CycleTheme, DeleteLastMeasureAction,
     DismissModalOrRibbon, EditMetadataAction, HeaderEditField, KeyFifthsUpAction, NewTabAction,
-    NextTabAction, PrevTabAction, RedoAction, SamplePreset, SelectTab1, TacetStudio, TempoUpAction,
-    ToggleAboutManualAction, ToggleFocusModeAction, ToggleLocaleAction, TogglePlayback,
-    ToggleSidebarAction, ToggleSourceView, TransposeOctaveDown, TransposeOctaveUp,
+    NextTabAction, PrevTabAction, RedoAction, SamplePreset, SelectLocaleAction, SelectTab1,
+    TacetStudio, TempoUpAction, ToggleAboutManualAction, ToggleFocusModeAction, ToggleLocaleAction,
+    TogglePlayback, ToggleSidebarAction, ToggleSourceView, TransposeOctaveDown, TransposeOctaveUp,
     TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction, ZoomResetAction,
 };
 use crate::theme::StudioTheme;
@@ -675,24 +677,33 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 .timer(Duration::from_millis(60))
                 .await;
 
-            // 10. Live Bilingual i18n Toggle, Sidebar, Focus Mode, CJK Metadata Edit & Shortcuts Modal.
-            cx.update(|window, cx| {
-                let initial_locale = studio.read(cx).locale;
-                dispatch_studio_action(&studio, &ToggleLocaleAction, window, cx);
-                assert_cond(
-                    studio.read(cx).locale == initial_locale.next(),
-                    "ToggleLocaleAction should flip locale live",
-                );
-                dispatch_studio_action(&studio, &ToggleSidebarAction, window, cx);
-                dispatch_studio_action(&studio, &ToggleSidebarAction, window, cx);
-                dispatch_studio_action(&studio, &ToggleFocusModeAction, window, cx);
-                assert_cond(
-                    studio.read(cx).focus_mode,
-                    "ToggleFocusModeAction should enable focus_mode",
-                );
-                window.refresh();
-            })
-            .unwrap_or_else(|e| fail(format!("stage 10 i18n/focus on error: {e}")));
+            // 10. Live 6-Language i18n, Semantic Localized Diagnostics, Sidebar, Focus Mode,
+            //     CJK Metadata Edit & 7-Chapter About User Manual across all 6 locales.
+            let initial_locale = cx
+                .update(|window, cx| {
+                    let initial_locale = studio.read(cx).locale;
+                    // Trigger an incomplete-measure diagnostic so inline ribbon renders localized DiagnosticKind.
+                    let inline = studio.read(cx).inline_input.clone();
+                    inline.update(cx, |inp, cx| {
+                        let u16_len = inp.utf16_len();
+                        inp.replace_text_in_range(Some(0..u16_len), "c4", window, cx);
+                    });
+                    dispatch_studio_action(&studio, &ToggleLocaleAction, window, cx);
+                    assert_cond(
+                        studio.read(cx).locale == initial_locale.next(),
+                        "ToggleLocaleAction should advance locale live",
+                    );
+                    dispatch_studio_action(&studio, &ToggleSidebarAction, window, cx);
+                    dispatch_studio_action(&studio, &ToggleSidebarAction, window, cx);
+                    dispatch_studio_action(&studio, &ToggleFocusModeAction, window, cx);
+                    assert_cond(
+                        studio.read(cx).focus_mode,
+                        "ToggleFocusModeAction should enable focus_mode",
+                    );
+                    window.refresh();
+                    initial_locale
+                })
+                .unwrap_or_else(|e| fail(format!("stage 10 i18n/focus on error: {e}")));
             cx.background_executor()
                 .timer(Duration::from_millis(70))
                 .await;
@@ -702,6 +713,19 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 assert_cond(
                     !studio.read(cx).focus_mode,
                     "second ToggleFocusModeAction should exit focus_mode",
+                );
+
+                // Verify the incomplete measure produced a semantic diagnostic that localizes cleanly.
+                let sess_has_diag = studio
+                    .read(cx)
+                    .active_tab()
+                    .inline_session
+                    .as_ref()
+                    .map(|s| !s.parsed.diagnostics.is_empty())
+                    .unwrap_or(false);
+                assert_cond(
+                    sess_has_diag,
+                    "incomplete measure should emit a semantic DiagnosticKind",
                 );
 
                 // Exercise keyboard shortcuts for key signature, meter, and tempo.
@@ -736,7 +760,7 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "committing header edit should update CJK score title via ScoreOp::SetMetadata",
                 );
 
-                // Open About Tacet & 7-Chapter User Manual and render all 7 chapters.
+                // Open About Tacet & 7-Chapter User Manual.
                 dispatch_studio_action(&studio, &ToggleAboutManualAction, window, cx);
                 assert_cond(
                     studio.read(cx).about_manual_open,
@@ -749,6 +773,32 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 .timer(Duration::from_millis(60))
                 .await;
 
+            // Render all 6 locales (zh-CN, en-US, ja-JP, ko-KR, fr-FR, de-DE) across the
+            // About User Manual modal, macOS Menu Bar, and localized inline diagnostic ribbon!
+            for (loc_idx, &loc) in Locale::ALL.iter().enumerate() {
+                cx.update(|window, cx| {
+                    dispatch_studio_action(&studio, &SelectLocaleAction(loc), window, cx);
+                    assert_cond(
+                        studio.read(cx).locale == loc,
+                        format!("SelectLocaleAction should switch live to {}", loc.code()),
+                    );
+                    assert_cond(
+                        bundle(loc).manual.len() == 7,
+                        format!("locale {} must have 7 manual chapters", loc.code()),
+                    );
+                    studio.update(cx, |s, cx| {
+                        s.manual_chapter_idx = loc_idx % 7;
+                        cx.notify();
+                    });
+                    window.refresh();
+                })
+                .unwrap_or_else(|e| fail(format!("render locale {} error: {e}", loc.code())));
+                cx.background_executor()
+                    .timer(Duration::from_millis(35))
+                    .await;
+            }
+
+            // Render remaining chapters 0..7 in the active locale as well.
             for ch in 0..7 {
                 cx.update(|window, cx| {
                     studio.update(cx, |s, cx| {
@@ -759,7 +809,7 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 })
                 .unwrap_or_else(|e| fail(format!("render manual chapter {ch} error: {e}")));
                 cx.background_executor()
-                    .timer(Duration::from_millis(30))
+                    .timer(Duration::from_millis(25))
                     .await;
             }
 
@@ -769,11 +819,11 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     !studio.read(cx).about_manual_open,
                     "DismissModalOrRibbon (Esc) should close About & User Manual modal",
                 );
-                dispatch_studio_action(&studio, &ToggleLocaleAction, window, cx);
+                dispatch_studio_action(&studio, &SelectLocaleAction(initial_locale), window, cx);
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(
-                    "tacet {} ui-self-test OK: real NSWindow + NSTextInputClient (NULL actualRange, wrapped NSRange, Chinese IME) + AppKit LeftMouseDown/Drag + direct score gestures (right-click duration, double-click dot, Option+click tie) + multi-tab dirty/save/open + i18n (zh-CN/en-US) + 7-chapter About User Manual + CJK header + 4 presets + 3 dialects + 3 themes + playback + exports verified",
+                    "tacet {} ui-self-test OK: real NSWindow + NSTextInputClient (NULL actualRange, wrapped NSRange, Chinese IME) + AppKit LeftMouseDown/Drag + direct score gestures + multi-tab dirty/save/open + 6-language i18n (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE) + localized semantic diagnostics + 7-chapter About User Manual + CJK header + 4 presets + 3 dialects + 3 themes + playback + exports verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();

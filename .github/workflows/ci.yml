@@ -33,9 +33,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy core crates
-        run: cargo clippy -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects --all-targets -- -D warnings
+        run: cargo clippy -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects -p tacet-i18n --all-targets -- -D warnings
       - name: Test core crates
-        run: cargo test -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects
+        run: cargo test -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects -p tacet-i18n
 
   macos-studio:
     name: Full Studio Workspace (macOS)

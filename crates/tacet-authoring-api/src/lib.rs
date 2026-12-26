@@ -101,12 +101,82 @@ pub enum DiagnosticSeverity {
     Error,
 }
 
+/// Language-neutral semantic diagnostic code produced by authoring dialects.
+/// Presentation layers (such as `tacet-i18n`) localize these variants into any UI language
+/// without coupling parsers to natural-language strings.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DiagnosticKind {
+    OverfilledMeasure { filled: f64, expected: f64 },
+    IncompleteMeasure { filled: f64, expected: f64 },
+    UnclosedChord,
+    EmptyChord,
+    UnexpectedChordSuffix { suffix: String },
+    EmptyNoteToken,
+    UnrecognizedNote { ch: char },
+    ExpectedOctaveAfterAt,
+    InvalidDuration { token: String },
+    UnsupportedDuration { denom: u32 },
+    SustainDashWithoutNote,
+    ExpectedJianpuDegree { token: String },
+    InvalidJianpuDegree { ch: char },
+    UnexpectedJianpuSuffix { suffix: String, token: String },
+    Custom(String),
+}
+
+impl DiagnosticKind {
+    /// Neutral English fallback message for headless logs and non-localized callers.
+    pub fn fallback_message(&self) -> String {
+        match self {
+            Self::OverfilledMeasure { filled, expected } => {
+                format!("Overfilled measure: {filled:.2}/{expected:.0} beats")
+            }
+            Self::IncompleteMeasure { filled, expected } => {
+                format!("Incomplete measure: {filled:.2}/{expected:.0} beats")
+            }
+            Self::UnclosedChord => "Unclosed chord '<...>'".to_owned(),
+            Self::EmptyChord => "Empty chord '<>'".to_owned(),
+            Self::UnexpectedChordSuffix { suffix } => {
+                format!("Unexpected suffix in chord note: {suffix}")
+            }
+            Self::EmptyNoteToken => "Empty note token".to_owned(),
+            Self::UnrecognizedNote { ch } => format!("Unrecognized note '{ch}'"),
+            Self::ExpectedOctaveAfterAt => "Expected octave digit after '@'".to_owned(),
+            Self::InvalidDuration { token } => format!("Invalid duration '{token}'"),
+            Self::UnsupportedDuration { denom } => {
+                format!("Unsupported duration denominator '{denom}'")
+            }
+            Self::SustainDashWithoutNote => "Sustain dash '-' must follow a note".to_owned(),
+            Self::ExpectedJianpuDegree { token } => {
+                format!("Expected Jianpu degree 0..7 in '{token}'")
+            }
+            Self::InvalidJianpuDegree { ch } => format!("Invalid Jianpu scale degree '{ch}'"),
+            Self::UnexpectedJianpuSuffix { suffix, token } => {
+                format!("Unexpected Jianpu suffix '{suffix}' in '{token}'")
+            }
+            Self::Custom(msg) => msg.clone(),
+        }
+    }
+}
+
 /// Non-blocking inline diagnostic displayed in the measure ribbon.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DialectDiagnostic {
     pub span: Range<usize>,
     pub severity: DiagnosticSeverity,
+    pub kind: DiagnosticKind,
     pub message: String,
+}
+
+impl DialectDiagnostic {
+    pub fn new(span: Range<usize>, severity: DiagnosticSeverity, kind: DiagnosticKind) -> Self {
+        let message = kind.fallback_message();
+        Self {
+            span,
+            severity,
+            kind,
+            message,
+        }
+    }
 }
 
 /// Output produced by parsing a dialect measure buffer.
@@ -481,14 +551,14 @@ pub fn compute_meter_diagnostic(
     let scale = time.den as f64 / 4.0;
     let filled = duration_to_quarters(total) * scale;
     let expected = time.num as f64;
-    let msg = if total > target {
-        format!("Overfilled measure: {filled:.2}/{expected:.0} beats")
+    let kind = if total > target {
+        DiagnosticKind::OverfilledMeasure { filled, expected }
     } else {
-        format!("Incomplete measure: {filled:.2}/{expected:.0} beats")
+        DiagnosticKind::IncompleteMeasure { filled, expected }
     };
-    Some(DialectDiagnostic {
-        span: 0..source_len,
-        severity: DiagnosticSeverity::Warning,
-        message: msg,
-    })
+    Some(DialectDiagnostic::new(
+        0..source_len,
+        DiagnosticSeverity::Warning,
+        kind,
+    ))
 }

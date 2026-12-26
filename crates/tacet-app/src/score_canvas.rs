@@ -11,7 +11,7 @@ use tacet_engraving::{
 };
 use tacet_ir::EventId;
 
-use crate::theme::ThemePalette;
+use crate::theme::{prefers_serif_latin, ThemePalette};
 
 /// Custom GPUI Element rendering one `EngravedSystem` at 120 FPS with pixel-snapped staves,
 /// exact OpenType SMuFL `FillRule::NonZero` vector outlines, GPU vector paths, and live cursor halos.
@@ -226,7 +226,7 @@ impl Element for ScoreSystemElement {
                     let color = self.palette.color_for_role(*role);
                     let label: SharedString = text.clone().into();
                     let font_size = px((*size_sp) * self.px_per_sp);
-                    let family: SharedString = if text.is_ascii() {
+                    let family: SharedString = if prefers_serif_latin(text) {
                         "Georgia".into()
                     } else {
                         window.text_style().font().family

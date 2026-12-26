@@ -1,0 +1,320 @@
+[meta]
+code = "en-US"
+native_name = "English"
+about_subtitle = "Live WYSIWYM Sheet Music Engraving Studio"
+manual_toc_heading = "USER MANUAL"
+
+[menus]
+language = "Language"
+theme = "Theme"
+file = "File"
+new_from_template = "New from Template"
+edit = "Edit"
+score = "Score"
+authoring = "Authoring"
+view = "View"
+playback = "Playback"
+help = "Help"
+
+[actions]
+about_tacet_manual = "About Tacet (User Manual)…"
+new_tab = "New Blank Score"
+open_file = "Open File…"
+save = "Save"
+save_as = "Save As…"
+export_svg = "Export Vector SVG…"
+export_abc = "Export ABC Notation…"
+close_tab = "Close Tab"
+reveal_in_finder = "Reveal in Finder"
+undo = "Undo"
+redo = "Redo"
+cut = "Cut"
+copy = "Copy"
+paste = "Paste"
+select_all = "Select All"
+edit_metadata = "Edit Title & Tempo"
+append_measure = "Append Measure"
+delete_last_measure = "Delete Last Measure"
+cycle_dialect = "Cycle Authoring Mode"
+transpose_step_up = "Transpose Step Up"
+transpose_step_down = "Transpose Step Down"
+transpose_octave_up = "Transpose Octave Up"
+transpose_octave_down = "Transpose Octave Down"
+cycle_duration = "Cycle Note Duration"
+toggle_dot = "Toggle Dot"
+toggle_tie = "Toggle Tie"
+key_fifths_up = "Key Signature (+♯)"
+key_fifths_down = "Key Signature (+♭)"
+cycle_meter = "Cycle Time Signature"
+tempo_up = "Increase Tempo (+4 BPM)"
+tempo_down = "Decrease Tempo (−4 BPM)"
+toggle_octave_guard = "Downstream Octave Guard"
+toggle_sidebar = "File Drawer"
+toggle_focus_mode = "Focus Mode"
+toggle_source_view = "Projected Source View"
+cycle_theme = "Cycle Theme"
+zoom_in = "Zoom In"
+zoom_out = "Zoom Out"
+zoom_reset = "Actual Size (100%)"
+play_stop = "Play / Stop"
+play_from_start = "Play from Beginning"
+switch_language = "Cycle Interface Language"
+quit = "Quit Tacet"
+
+[sidebar]
+open_tabs = "OPEN TABS"
+recent_files = "RECENT FILES"
+no_recent = "No recent files"
+templates = "TEMPLATES"
+template_autumn = "Autumn Leaves Etude"
+template_ode = "Ode to Joy"
+template_minuet = "Minuet in G (2-Part)"
+untitled_composer = "Composer"
+
+[modes]
+lily = "Lily-Relative"
+jianpu = "Jianpu Movable-Do"
+vim = "Vim Step"
+theme_classic = "Classic Engraving (Bravura)"
+theme_realbook = "Real Book Jazz (Petaluma)"
+theme_midnight = "Midnight Studio"
+
+[dialogs]
+cancel = "Cancel"
+dont_save = "Don't Save"
+unsaved_prompt_detail = "Your unsaved edits in this tab will be lost if you don't save."
+open_dialog_prompt = "Choose .tacet or .abc score files"
+
+[templates]
+untitled_title = "Untitled Score {n}"
+measure_indicator = "Bar {current} / {total}"
+ribbon_measure_tag = "M{bar}"
+key_display = "Key of {key}"
+part_header = "Part {index} · {name} ({clef})"
+vim_status_badge = "Vim Step · 1/{denom}"
+unsaved_prompt_title = "Save changes to \"{title}\"?"
+notice_saved = "Saved {name}"
+notice_exported = "Exported {kind} · {name}"
+notice_error = "{action} failed: {error}"
+
+[diagnostics]
+overfilled_measure = "Measure overfilled: {filled} / {expected} beats"
+incomplete_measure = "Incomplete measure: {filled} / {expected} beats"
+unclosed_chord = "Unclosed chord: missing closing '>'"
+empty_chord = "Empty chord: '<>' requires at least one pitch"
+unexpected_chord_suffix = "Unexpected token '{suffix}' after chord"
+empty_note_token = "Empty note token"
+unrecognized_note = "Unrecognized note '{ch}'"
+expected_octave_after_at = "Expected octave digit after '@'"
+invalid_duration = "Invalid duration '{token}'"
+unsupported_duration = "Unsupported duration denominator '{denom}' (use 1/2/4/8/16/32)"
+sustain_dash_without_note = "Sustain '-' must follow an existing note"
+expected_jianpu_degree = "Expected scale degree 1–7 in '{token}'"
+invalid_jianpu_degree = "Invalid Jianpu degree '{ch}' (expected 1–7)"
+unexpected_jianpu_suffix = "Unexpected suffix '{suffix}' in Jianpu token '{token}'"
+
+[[manual]]
+number = "Chapter 1"
+title = "Philosophy & Minimalist Workspace"
+subtitle = "Paper-first minimalist score writing: zero editing buttons, zero layout shift"
+
+[[manual.sections]]
+heading = "Zero-Layout-Shift WYSIWYM"
+paragraphs = [
+    "Tacet strips away cluttered ribbons, property buttons, and tutorial banners, leaving only a clean multi-document tab strip, centered high-resolution engraved paper, and a whisper-quiet footer.",
+    "When you focus any measure, the engraved staff never collapses into raw text. A compact single-line inline input appears cleanly beneath the active system while the staff above re-engraves live at 120 FPS.",
+]
+table = [
+    ["Tab Strip", "Work across multiple open scores. Unsaved edits show a ● dot that clears automatically if you undo back to the saved state."],
+    ["Engraved Sheet", "Embedded Bravura and Petaluma SMuFL vector fonts. Edit directly by clicking/dragging the score or via keyboard shortcuts."],
+    ["Focus Mode (⇧⌘F)", "Hides tabs and footer for pure edge-to-edge sheet music. Press Esc or ⇧⌘F to exit."],
+    ["Source View (⌘/)", "Projects every measure in your active authoring dialect. Click any row to jump back to live engraving."],
+    ["File Drawer (⌘B)", "Hidden by default; press ⌘B to browse open tabs, recent files, and starter templates."],
+]
+
+[[manual.sections]]
+heading = "Six-Language Localization & Themes"
+paragraphs = [
+    "Tacet features a cleanly decoupled, resource-driven i18n architecture with full support for Simplified Chinese, English, Japanese, Korean, French, and German, automatically matching your macOS language preference on launch. Switch live at any time from Menu Bar 'Tacet → Language' or cycle with ⇧⌘L.",
+    "Choose from Classic Engraving (Bravura), Real Book Jazz (Petaluma), and Midnight Studio (dark Bravura) via 'Tacet → Theme' or ⌥⌘T.",
+]
+
+[[manual]]
+number = "Chapter 2"
+title = "Direct Score Click & Mouse Gestures"
+subtitle = "Sculpt pitches, rhythms, and score metadata directly on the sheet music"
+
+[[manual.sections]]
+heading = "Staff, Measure & Note Gestures"
+paragraphs = [
+    "Every notehead and measure on the engraved paper responds directly to pointer interactions. Every gesture records an atomic undoable transaction (⌘Z / ⇧⌘Z) and keeps the inline text synchronized.",
+]
+table = [
+    ["Left-Click Note", "Selects the note, plays a piano preview, and opens the inline input aligned to that note's token."],
+    ["Vertical Drag Note", "Scrubs pitch diatonically step-by-step in the active key with live engraving and audio preview."],
+    ["Right-Click Note", "Cycles base rhythmic duration: Quarter → Eighth → Half → Sixteenth → Whole (preserving dots)."],
+    ["Double-Click Note", "Toggles dotted duration (.) on the clicked note."],
+    ["⌥ + Left-Click Note", "Toggles a tie (~) to the following note."],
+    ["Click Empty Measure", "Focuses that bar and opens its inline measure input."],
+    ["Click Paper Margin", "Commits any inline header edit and dismisses the inline input for unobstructed reading."],
+]
+
+[[manual.sections]]
+heading = "In-Place Score Header Editing"
+paragraphs = [
+    "Click directly on any element of the centered score header—Title, Composer, Key, Meter, or Tempo—to edit in place without dialogs or buttons.",
+]
+table = [
+    ["Click Title / Composer", "Edits inline in place. Tab / ⇧Tab cycles Title → Composer → Tempo; Enter or clicking outside commits; Esc cancels."],
+    ["Click Key (e.g. Key of G)", "Left-click steps +♯ around the circle of fifths; Right-click or ⇧+Left-click steps +♭."],
+    ["Click Meter (e.g. 4/4)", "Left-click cycles common meters (4/4, 3/4, 2/4, 6/8, 12/8, 5/4); Right-click or ⇧+Click reverses."],
+    ["Click Tempo (♩=116)", "Left-click edits exact BPM inline (30–280) + Enter; Right-click steps −4 BPM, ⇧+Right-click steps +4 BPM."],
+]
+
+[[manual]]
+number = "Chapter 3"
+title = "LilyPond Relative Pitch (⌃1)"
+subtitle = "Fast keyboard entry with nearest-fourth resolution & downstream octave guard"
+
+[[manual.sections]]
+heading = "Anchored Relative Pitch & Downstream Guard"
+paragraphs = [
+    "Each pitch resolves to the nearest fourth relative to the previous note, minimizing octave marks. Use ' to raise an octave or , to lower an octave.",
+    "Write an inline absolute octave anchor (such as c5 or g3) anytime to pin an exact octave. With Downstream Octave Guard (⇧⌘G) enabled, mid-measure edits automatically insert ' or , compensation on the following note so downstream measures never shift octaves unexpectedly.",
+]
+table = [
+    ["c d e f g a b", "Relative pitch within a fourth; append ' (up) or , (down) for octave leaps."],
+    ["c5 / f#3 / bb4", "Inline absolute octave anchor pinning pitch and downstream reference."],
+    ["# / is, b / es, n", "Sharp, flat, and natural accidentals."],
+    ["1 2 4 8 16 32 & .", "Whole through 32nd durations and dot; omit digit to reuse previous duration."],
+    ["r4 / <c e g>2", "Rests and simultaneous chords."],
+    ["[Am7] / ~ / ( ... )", "Chord symbols, ties, and phrasing slurs."],
+    ["| or Tab or Enter", "Jump to next measure; auto-appends a new bar when on the last measure."],
+    ["⇧Tab", "Jump to previous measure."],
+]
+code_example = """M1: [Am7] r4 e4/4( f# g)   |   M2: [D7] c'2. b8 a
+M3: [Gmaj7] b2 g4 e        |   M4: [Cmaj7] a1"""
+
+[[manual]]
+number = "Chapter 4"
+title = "Movable-Do Jianpu Dialect (⌃2)"
+subtitle = "Write scale degrees 1–7 relative to the active key with live staff engraving"
+
+[[manual.sections]]
+heading = "Syntax & Non-Destructive Lens Merging"
+paragraphs = [
+    "Jianpu maps scale degrees 1–7 through the active key signature directly onto standard staff notation. Non-destructive LensMask merging preserves dynamics, articulations, and secondary voices even when editing in simplified Jianpu.",
+]
+table = [
+    ["1 2 3 4 5 6 7", "Diatonic scale degrees relative to the active key (1=G, 1=C, etc.)."],
+    ["0 and -", "0 for rest; space + - sustains the preceding note by one beat."],
+    ["_ , __ , and .", "Single underline for 8th, double for 16th, dot for dotted duration."],
+    ["' and ,", "High and low octave markers."],
+    ["#1 / b3 / 4#", "Chromatic sharp and flat alterations."],
+    ["[Cmaj7] / [Dm7]", "Lead-sheet chord symbols anchored above the beat."],
+]
+code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
+
+[[manual]]
+number = "Chapter 5"
+title = "Vim Step Mode & Hardware MIDI (⌃3)"
+subtitle = "Modal single-key step editing and plug-and-play USB-MIDI keyboards"
+
+[[manual.sections]]
+heading = "Vim Step Commands"
+paragraphs = [
+    "Switch to Vim Step mode with ⌃3 (or ⌘D). The inline ribbon hides and single-key commands operate directly on the highlighted note cursor.",
+]
+table = [
+    ["h / l", "Move note selection left / right continuously across bars."],
+    ["[ / ] or ⌥← / ⌥→", "Jump to previous / next measure."],
+    ["j / k", "Transpose selected note down / up one diatonic step."],
+    ["a – g / r", "Insert pitch or rest using the active step duration."],
+    ["1 / 2 / 4 / 8 / 6", "Select whole / half / quarter / 8th / 16th duration."],
+    [". / t", "Toggle dot or tie on the selected note."],
+]
+
+[[manual.sections]]
+heading = "USB-MIDI Keyboard Entry"
+paragraphs = [
+    "Tacet automatically connects to the first available CoreMIDI input device on launch. Play notes on your MIDI keyboard in Vim Step mode for instant built-in piano monitoring and step notation entry.",
+]
+
+[[manual]]
+number = "Chapter 6"
+title = "Multi-Tab Files, Formats & CLI"
+subtitle = "Lossless .tacet documents, ABC interchange, and publication-grade SVG"
+
+[[manual.sections]]
+heading = "Document Lifecycle & Formats"
+paragraphs = [
+    "Each tab maintains independent undo history and a canonical content-hash dirty state. Saved files overwrite in place with ⌘S, untitled drafts prompt a native macOS Save panel, and closing a dirty tab prompts before discarding edits.",
+]
+table = [
+    [".tacet (Canonical IR)", "Lossless text serialization preserving multi-part staves, chords, slurs, dynamics, articulations, and metadata—ideal for Git."],
+    [".abc (ABC Notation)", "Open directly via ⌘O or export via ⇧⌘E for broad ecosystem interchange."],
+    [".svg (Vector Engraving)", "Export via ⌘E with embedded SMuFL vector paths—renders sharply anywhere without installing music fonts."],
+]
+code_example = """# Launch with a score file or explicit locale (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
+tacet score.tacet --lang en-US
+
+# Headless CLI vector SVG engraving
+tacet --export-svg score.tacet output.svg"""
+
+[[manual.sections]]
+heading = "Preferences & Diagnostics"
+paragraphs = [
+    "Locale, theme, default authoring dialect, octave guard, and recent files persist in ~/Library/Application Support/Tacet/preferences.json. Any unexpected runtime panic logs a full backtrace to ~/Library/Logs/Tacet/panic.log.",
+]
+
+[[manual]]
+number = "Chapter 7"
+title = "Complete Keyboard Shortcuts"
+subtitle = "Every command is also available from the native macOS Menu Bar"
+
+[[manual.sections]]
+heading = "Files & Tabs"
+table = [
+    ["⌘N / ⌘T", "New blank score tab"],
+    ["⌘O", "Open .tacet / .abc file (deduplicates already-open tabs)"],
+    ["⌘S / ⇧⌘S", "Save / Save As…"],
+    ["⌘E / ⇧⌘E", "Export Vector SVG / Export ABC"],
+    ["⌥⌘R", "Reveal active file in Finder"],
+    ["⌘W", "Close active tab"],
+    ["⌃Tab / ⇧⌘]", "Next open tab"],
+    ["⌃⇧Tab / ⇧⌘[", "Previous open tab"],
+    ["⌘1 – ⌘9", "Jump to tab 1–9 (⌘9 selects last tab)"],
+]
+
+[[manual.sections]]
+heading = "Score, Pitch & Header Editing"
+table = [
+    ["⌘Z / ⇧⌘Z (⌘Y)", "Undo / Redo"],
+    ["⌘I", "Edit score title, composer, and tempo inline"],
+    ["⇧⌘M / ⇧⌘⌫", "Append empty measure / Delete last measure"],
+    ["⌥↑ / ⌥↓", "Transpose selected note up / down one diatonic step"],
+    ["⌘↑ / ⌘↓", "Transpose selected note up / down one octave"],
+    ["⌥D", "Cycle selected note duration (quarter/8th/half/16th/whole)"],
+    ["⌥. / ⌥T", "Toggle dot / tie on selected note"],
+    ["⌃⌥↑ / ⌃⌥↓", "Shift key signature +♯ / +♭ around circle of fifths"],
+    ["⌃⌥M", "Cycle time signature (4/4, 3/4, 2/4, 6/8, 12/8, 5/4)"],
+    ["⌃⌥= / ⌃⌥-", "Increase / decrease tempo by 4 BPM"],
+    ["← / → & [ / ]", "Navigate notes and measures on canvas"],
+    ["Enter / Esc", "Open inline input / Dismiss modal, ribbon, or Focus Mode"],
+]
+
+[[manual.sections]]
+heading = "Authoring, View, Playback & App"
+table = [
+    ["⌘↵ / Space", "Play / Stop from active measure"],
+    ["⇧⌘↵", "Play from Measure 1"],
+    ["⌘D / ⌃1 ⌃2 ⌃3", "Cycle or jump directly to Lily / Jianpu / Vim"],
+    ["⇧⌘G", "Toggle Downstream Octave Guard"],
+    ["⌘/", "Toggle Live Score / Projected Source View"],
+    ["⇧⌘F / ⌘B", "Toggle Focus Mode / Toggle File Drawer"],
+    ["⌥⌘T", "Cycle Classic / Real Book / Midnight theme"],
+    ["⌘= / ⌘- / ⌘0", "Zoom In / Zoom Out / Reset 100%"],
+    ["⇧⌘L", "Cycle all 6 UI languages live"],
+    ["⌘? / F1", "Open / close About Tacet & User Manual"],
+    ["⌘Q", "Quit Tacet"],
+]

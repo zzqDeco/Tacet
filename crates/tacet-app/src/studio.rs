@@ -16,19 +16,23 @@ use tacet_authoring_api::{
 use tacet_dialects::{DialectRegistry, VimStepController};
 use tacet_engraving::{engrave_score, render_to_svg, EngravedScore, HitTarget, PointSp};
 use tacet_format::{export_abc, to_tacet_string};
+use tacet_i18n::{bundle, Locale};
 use tacet_ir::{
     decompose_duration, duration_from_denom_and_dots, EditOrigin, KeySignature, ScoreDocument,
     ScoreMetadata, ScoreOp, ScoreTransaction, TimeSignature,
 };
 
 use crate::cli::load_score_from_path;
-use crate::i18n::{tr, Locale};
 use crate::inline_input::{Copy, Cut, InlineInputEvent, InlineTextInput, Paste, SelectAll};
-use crate::manual::manual_chapters;
 use crate::prefs::UserPreferences;
 use crate::score_canvas::ScoreSystemElement;
 use crate::tab::EditorTab;
-use crate::theme::StudioTheme;
+use crate::theme::{prefers_serif_latin, StudioTheme};
+
+/// Data-driven parameterized GPUI action selecting any locale in `tacet_i18n::Locale::ALL`.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = tacet_studio, no_json)]
+pub struct SelectLocaleAction(pub Locale);
 
 actions!(
     tacet_studio,
@@ -36,8 +40,6 @@ actions!(
         QuitApp,
         ToggleAboutManualAction,
         ToggleLocaleAction,
-        SetLocaleZhAction,
-        SetLocaleEnAction,
         SetThemeClassicAction,
         SetThemeRealBookAction,
         SetThemeMidnightAction,
@@ -220,11 +222,11 @@ impl AuthoringMode {
     }
 
     pub fn localized_label(self, locale: Locale) -> &'static str {
-        let s = tr(locale);
+        let m = &bundle(locale).modes;
         match self {
-            Self::LilyRelative => s.mode_lily,
-            Self::JianpuMovableDo => s.mode_jianpu,
-            Self::VimStep => s.mode_vim,
+            Self::LilyRelative => m.lily.as_str(),
+            Self::JianpuMovableDo => m.jianpu.as_str(),
+            Self::VimStep => m.vim.as_str(),
         }
     }
 
@@ -445,23 +447,30 @@ impl TacetStudio {
 
     /// Rebuilds the native macOS Menu Bar with localized labels and live checkmarks.
     pub(crate) fn refresh_app_menus(&self, cx: &mut App) {
-        let s = tr(self.locale);
+        let b = bundle(self.locale);
+        let mut language_items: Vec<MenuItem> = Locale::ALL
+            .iter()
+            .map(|&loc| {
+                MenuItem::action(loc.native_name(), SelectLocaleAction(loc))
+                    .checked(self.locale == loc)
+            })
+            .collect();
+        language_items.push(MenuItem::separator());
+        language_items.push(MenuItem::action(
+            b.actions.switch_language.as_str(),
+            ToggleLocaleAction,
+        ));
+
         cx.set_menus([
             Menu::new("Tacet").items([
-                MenuItem::action(s.about_tacet_manual, ToggleAboutManualAction),
-                MenuItem::separator(),
-                MenuItem::submenu(
-                    Menu::new(s.menu_language).items([
-                        MenuItem::action("简体中文", SetLocaleZhAction)
-                            .checked(self.locale == Locale::ZhCn),
-                        MenuItem::action("English", SetLocaleEnAction)
-                            .checked(self.locale == Locale::EnUs),
-                        MenuItem::separator(),
-                        MenuItem::action(s.switch_language, ToggleLocaleAction),
-                    ]),
+                MenuItem::action(
+                    b.actions.about_tacet_manual.as_str(),
+                    ToggleAboutManualAction,
                 ),
+                MenuItem::separator(),
+                MenuItem::submenu(Menu::new(b.menus.language.as_str()).items(language_items)),
                 MenuItem::submenu(
-                    Menu::new(s.menu_theme).items([
+                    Menu::new(b.menus.theme.as_str()).items([
                         MenuItem::action(
                             StudioTheme::ClassicEngraving.localized_name(self.locale),
                             SetThemeClassicAction,
@@ -478,88 +487,102 @@ impl TacetStudio {
                         )
                         .checked(self.theme == StudioTheme::MidnightStudio),
                         MenuItem::separator(),
-                        MenuItem::action(s.cycle_theme, CycleTheme),
+                        MenuItem::action(b.actions.cycle_theme.as_str(), CycleTheme),
                     ]),
                 ),
                 MenuItem::separator(),
-                MenuItem::action(s.quit, QuitApp),
+                MenuItem::action(b.actions.quit.as_str(), QuitApp),
             ]),
-            Menu::new(s.menu_file).items([
-                MenuItem::action(s.new_tab, NewTabAction),
-                MenuItem::submenu(Menu::new(s.menu_new_from_template).items([
-                    MenuItem::action(s.template_autumn, OpenTemplateAutumnAction),
-                    MenuItem::action(s.template_ode, OpenTemplateOdeAction),
-                    MenuItem::action(s.template_minuet, OpenTemplateMinuetAction),
+            Menu::new(b.menus.file.as_str()).items([
+                MenuItem::action(b.actions.new_tab.as_str(), NewTabAction),
+                MenuItem::submenu(Menu::new(b.menus.new_from_template.as_str()).items([
+                    MenuItem::action(b.sidebar.template_autumn.as_str(), OpenTemplateAutumnAction),
+                    MenuItem::action(b.sidebar.template_ode.as_str(), OpenTemplateOdeAction),
+                    MenuItem::action(b.sidebar.template_minuet.as_str(), OpenTemplateMinuetAction),
                 ])),
-                MenuItem::action(s.open_file, OpenFileAction),
+                MenuItem::action(b.actions.open_file.as_str(), OpenFileAction),
                 MenuItem::separator(),
-                MenuItem::action(s.save, SaveTacetAction),
-                MenuItem::action(s.save_as, SaveAsAction),
+                MenuItem::action(b.actions.save.as_str(), SaveTacetAction),
+                MenuItem::action(b.actions.save_as.as_str(), SaveAsAction),
                 MenuItem::separator(),
-                MenuItem::action(s.export_svg, ExportSvgAction),
-                MenuItem::action(s.export_abc, ExportAbcAction),
+                MenuItem::action(b.actions.export_svg.as_str(), ExportSvgAction),
+                MenuItem::action(b.actions.export_abc.as_str(), ExportAbcAction),
                 MenuItem::separator(),
-                MenuItem::action(s.reveal_in_finder, RevealInFinderAction),
-                MenuItem::action(s.close_tab, CloseTabAction),
+                MenuItem::action(b.actions.reveal_in_finder.as_str(), RevealInFinderAction),
+                MenuItem::action(b.actions.close_tab.as_str(), CloseTabAction),
             ]),
-            Menu::new(s.menu_edit).items([
-                MenuItem::os_action(s.undo, UndoAction, OsAction::Undo),
-                MenuItem::os_action(s.redo, RedoAction, OsAction::Redo),
+            Menu::new(b.menus.edit.as_str()).items([
+                MenuItem::os_action(b.actions.undo.as_str(), UndoAction, OsAction::Undo),
+                MenuItem::os_action(b.actions.redo.as_str(), RedoAction, OsAction::Redo),
                 MenuItem::separator(),
-                MenuItem::os_action(s.cut, Cut, OsAction::Cut),
-                MenuItem::os_action(s.copy, Copy, OsAction::Copy),
-                MenuItem::os_action(s.paste, Paste, OsAction::Paste),
-                MenuItem::os_action(s.select_all, SelectAll, OsAction::SelectAll),
+                MenuItem::os_action(b.actions.cut.as_str(), Cut, OsAction::Cut),
+                MenuItem::os_action(b.actions.copy.as_str(), Copy, OsAction::Copy),
+                MenuItem::os_action(b.actions.paste.as_str(), Paste, OsAction::Paste),
+                MenuItem::os_action(
+                    b.actions.select_all.as_str(),
+                    SelectAll,
+                    OsAction::SelectAll,
+                ),
                 MenuItem::separator(),
-                MenuItem::action(s.edit_metadata, EditMetadataAction),
-                MenuItem::action(s.append_measure, AppendMeasureAction),
-                MenuItem::action(s.delete_last_measure, DeleteLastMeasureAction),
+                MenuItem::action(b.actions.edit_metadata.as_str(), EditMetadataAction),
+                MenuItem::action(b.actions.append_measure.as_str(), AppendMeasureAction),
+                MenuItem::action(
+                    b.actions.delete_last_measure.as_str(),
+                    DeleteLastMeasureAction,
+                ),
             ]),
-            Menu::new(s.menu_score).items([
-                MenuItem::action(s.transpose_step_up, TransposeStepUp),
-                MenuItem::action(s.transpose_step_down, TransposeStepDown),
-                MenuItem::action(s.transpose_octave_up, TransposeOctaveUp),
-                MenuItem::action(s.transpose_octave_down, TransposeOctaveDown),
+            Menu::new(b.menus.score.as_str()).items([
+                MenuItem::action(b.actions.transpose_step_up.as_str(), TransposeStepUp),
+                MenuItem::action(b.actions.transpose_step_down.as_str(), TransposeStepDown),
+                MenuItem::action(b.actions.transpose_octave_up.as_str(), TransposeOctaveUp),
+                MenuItem::action(
+                    b.actions.transpose_octave_down.as_str(),
+                    TransposeOctaveDown,
+                ),
                 MenuItem::separator(),
-                MenuItem::action(s.cycle_duration, CycleDurationAction),
-                MenuItem::action(s.toggle_dot, ToggleDotAction),
-                MenuItem::action(s.toggle_tie, ToggleTieAction),
+                MenuItem::action(b.actions.cycle_duration.as_str(), CycleDurationAction),
+                MenuItem::action(b.actions.toggle_dot.as_str(), ToggleDotAction),
+                MenuItem::action(b.actions.toggle_tie.as_str(), ToggleTieAction),
                 MenuItem::separator(),
-                MenuItem::action(s.key_fifths_up, KeyFifthsUpAction),
-                MenuItem::action(s.key_fifths_down, KeyFifthsDownAction),
-                MenuItem::action(s.cycle_meter, CycleMeterAction),
-                MenuItem::action(s.tempo_up, TempoUpAction),
-                MenuItem::action(s.tempo_down, TempoDownAction),
+                MenuItem::action(b.actions.key_fifths_up.as_str(), KeyFifthsUpAction),
+                MenuItem::action(b.actions.key_fifths_down.as_str(), KeyFifthsDownAction),
+                MenuItem::action(b.actions.cycle_meter.as_str(), CycleMeterAction),
+                MenuItem::action(b.actions.tempo_up.as_str(), TempoUpAction),
+                MenuItem::action(b.actions.tempo_down.as_str(), TempoDownAction),
             ]),
-            Menu::new(s.menu_authoring).items([
-                MenuItem::action(s.mode_lily, SetModeLilyAction)
+            Menu::new(b.menus.authoring.as_str()).items([
+                MenuItem::action(b.modes.lily.as_str(), SetModeLilyAction)
                     .checked(self.authoring_mode == AuthoringMode::LilyRelative),
-                MenuItem::action(s.mode_jianpu, SetModeJianpuAction)
+                MenuItem::action(b.modes.jianpu.as_str(), SetModeJianpuAction)
                     .checked(self.authoring_mode == AuthoringMode::JianpuMovableDo),
-                MenuItem::action(s.mode_vim, SetModeVimAction)
+                MenuItem::action(b.modes.vim.as_str(), SetModeVimAction)
                     .checked(self.authoring_mode == AuthoringMode::VimStep),
-                MenuItem::action(s.cycle_dialect, CycleAuthoringMode),
+                MenuItem::action(b.actions.cycle_dialect.as_str(), CycleAuthoringMode),
                 MenuItem::separator(),
-                MenuItem::action(s.toggle_octave_guard, ToggleOctaveGuardAction)
-                    .checked(self.downstream_compensation),
+                MenuItem::action(
+                    b.actions.toggle_octave_guard.as_str(),
+                    ToggleOctaveGuardAction,
+                )
+                .checked(self.downstream_compensation),
             ]),
-            Menu::new(s.menu_view).items([
-                MenuItem::action(s.toggle_source_view, ToggleSourceView)
+            Menu::new(b.menus.view.as_str()).items([
+                MenuItem::action(b.actions.toggle_source_view.as_str(), ToggleSourceView)
                     .checked(self.source_view_mode),
-                MenuItem::action(s.toggle_focus_mode, ToggleFocusModeAction)
+                MenuItem::action(b.actions.toggle_focus_mode.as_str(), ToggleFocusModeAction)
                     .checked(self.focus_mode),
-                MenuItem::action(s.toggle_sidebar, ToggleSidebarAction).checked(self.sidebar_open),
+                MenuItem::action(b.actions.toggle_sidebar.as_str(), ToggleSidebarAction)
+                    .checked(self.sidebar_open),
                 MenuItem::separator(),
-                MenuItem::action(s.zoom_in, ZoomInAction),
-                MenuItem::action(s.zoom_out, ZoomOutAction),
-                MenuItem::action(s.zoom_reset, ZoomResetAction),
+                MenuItem::action(b.actions.zoom_in.as_str(), ZoomInAction),
+                MenuItem::action(b.actions.zoom_out.as_str(), ZoomOutAction),
+                MenuItem::action(b.actions.zoom_reset.as_str(), ZoomResetAction),
             ]),
-            Menu::new(s.menu_playback).items([
-                MenuItem::action(s.play_stop, TogglePlayback),
-                MenuItem::action(s.play_from_start, PlayFromStartAction),
+            Menu::new(b.menus.playback.as_str()).items([
+                MenuItem::action(b.actions.play_stop.as_str(), TogglePlayback),
+                MenuItem::action(b.actions.play_from_start.as_str(), PlayFromStartAction),
             ]),
-            Menu::new(s.menu_help).items([MenuItem::action(
-                s.about_tacet_manual,
+            Menu::new(b.menus.help.as_str()).items([MenuItem::action(
+                b.actions.about_tacet_manual.as_str(),
                 ToggleAboutManualAction,
             )]),
         ]);
@@ -913,7 +936,7 @@ impl TacetStudio {
     }
 
     fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = tr(self.locale).open_dialog_prompt;
+        let prompt = bundle(self.locale).dialogs.open_dialog_prompt.as_str();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -928,9 +951,11 @@ impl TacetStudio {
                         let _ = studio.update(cx, |this, cx| {
                             for path in paths {
                                 if let Err(err) = this.open_path_in_tab(path, window, cx) {
-                                    this.status_toast = this
-                                        .locale
-                                        .notice_error(tr(this.locale).open_file, &err.to_string());
+                                    let b = bundle(this.locale);
+                                    this.status_toast = b.notice_error(
+                                        b.actions.open_file.as_str(),
+                                        &err.to_string(),
+                                    );
                                     cx.notify();
                                 }
                             }
@@ -989,7 +1014,7 @@ impl TacetStudio {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("score.tacet");
-        self.status_toast = self.locale.notice_saved(name);
+        self.status_toast = bundle(self.locale).notice_saved(name);
         cx.notify();
         Ok(target)
     }
@@ -1022,9 +1047,8 @@ impl TacetStudio {
         if let Some(existing) = self.active_tab().file_path.clone() {
             let tab_id = self.active_tab().id;
             if let Err(err) = self.save_tab_by_id_to_path(tab_id, existing, window, cx) {
-                self.status_toast = self
-                    .locale
-                    .notice_error(tr(self.locale).save, &err.to_string());
+                let b = bundle(self.locale);
+                self.status_toast = b.notice_error(b.actions.save.as_str(), &err.to_string());
                 cx.notify();
             }
         } else {
@@ -1059,9 +1083,9 @@ impl TacetStudio {
                                     }
                                 }
                                 Err(err) => {
-                                    this.status_toast = this
-                                        .locale
-                                        .notice_error(tr(this.locale).save, &err.to_string());
+                                    let b = bundle(this.locale);
+                                    this.status_toast =
+                                        b.notice_error(b.actions.save.as_str(), &err.to_string());
                                     cx.notify();
                                 }
                             }
@@ -1102,11 +1126,12 @@ impl TacetStudio {
                                         .file_name()
                                         .and_then(|n| n.to_str())
                                         .unwrap_or("score.svg");
-                                    this.status_toast = this.locale.notice_exported("SVG", name);
+                                    this.status_toast =
+                                        bundle(this.locale).notice_exported("SVG", name);
                                 }
                                 Err(err) => {
                                     this.status_toast =
-                                        this.locale.notice_error("SVG", &err.to_string());
+                                        bundle(this.locale).notice_error("SVG", &err.to_string());
                                 }
                             }
                             cx.notify();
@@ -1141,11 +1166,12 @@ impl TacetStudio {
                                         .file_name()
                                         .and_then(|n| n.to_str())
                                         .unwrap_or("score.abc");
-                                    this.status_toast = this.locale.notice_exported("ABC", name);
+                                    this.status_toast =
+                                        bundle(this.locale).notice_exported("ABC", name);
                                 }
                                 Err(err) => {
                                     this.status_toast =
-                                        this.locale.notice_error("ABC", &err.to_string());
+                                        bundle(this.locale).notice_error("ABC", &err.to_string());
                                 }
                             }
                             cx.notify();
@@ -1172,13 +1198,17 @@ impl TacetStudio {
 
         let tab_id = self.tabs[idx].id;
         let title = self.tabs[idx].tab_title(self.locale);
-        let msg = self.locale.unsaved_prompt_title(&title);
-        let s = tr(self.locale);
+        let b = bundle(self.locale);
+        let msg = b.unsaved_prompt_title(&title);
         let rx = window.prompt(
             PromptLevel::Warning,
             &msg,
-            Some(s.unsaved_prompt_detail),
-            &[s.save, s.btn_dont_save, s.btn_cancel],
+            Some(b.dialogs.unsaved_prompt_detail.as_str()),
+            &[
+                b.actions.save.as_str(),
+                b.dialogs.dont_save.as_str(),
+                b.dialogs.cancel.as_str(),
+            ],
             cx,
         );
         let studio = cx.weak_entity();
@@ -1289,12 +1319,12 @@ impl TacetStudio {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("score.svg");
-                self.status_toast = self.locale.notice_exported("SVG", name);
+                self.status_toast = bundle(self.locale).notice_exported("SVG", name);
                 cx.notify();
                 Some(out_path)
             }
             Err(err) => {
-                self.status_toast = self.locale.notice_error("SVG", &err.to_string());
+                self.status_toast = bundle(self.locale).notice_error("SVG", &err.to_string());
                 cx.notify();
                 None
             }
@@ -1314,12 +1344,12 @@ impl TacetStudio {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("score.abc");
-                self.status_toast = self.locale.notice_exported("ABC", name);
+                self.status_toast = bundle(self.locale).notice_exported("ABC", name);
                 cx.notify();
                 Some(out_path)
             }
             Err(err) => {
-                self.status_toast = self.locale.notice_error("ABC", &err.to_string());
+                self.status_toast = bundle(self.locale).notice_error("ABC", &err.to_string());
                 cx.notify();
                 None
             }
@@ -2100,7 +2130,7 @@ impl TacetStudio {
         cx: &mut Context<Self>,
     ) {
         if self.about_manual_open {
-            let total = manual_chapters(self.locale).len();
+            let total = bundle(self.locale).manual.len();
             match ev.keystroke.key.as_str() {
                 "up" | "k" => {
                     self.manual_chapter_idx = self.manual_chapter_idx.saturating_sub(1);
@@ -2541,7 +2571,7 @@ impl TacetStudio {
     /// Optional minimal file drawer (`⌘B`, closed by default): ONLY tabs, recents, templates.
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.theme.palette();
-        let s = tr(self.locale);
+        let b = bundle(self.locale);
 
         let section_hdr = |label: &'static str| {
             div()
@@ -2629,9 +2659,9 @@ impl TacetStudio {
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
                             if let Err(err) = this.open_path_in_tab(p_clone.clone(), window, cx) {
-                                this.status_toast = this
-                                    .locale
-                                    .notice_error(tr(this.locale).open_file, &err.to_string());
+                                let b = bundle(this.locale);
+                                this.status_toast =
+                                    b.notice_error(b.actions.open_file.as_str(), &err.to_string());
                                 cx.notify();
                             }
                         }),
@@ -2641,9 +2671,15 @@ impl TacetStudio {
         }
 
         let templates = [
-            (s.template_autumn, SamplePreset::AutumnLeaves),
-            (s.template_ode, SamplePreset::OdeToJoy),
-            (s.template_minuet, SamplePreset::MinuetTwoPart),
+            (
+                b.sidebar.template_autumn.as_str(),
+                SamplePreset::AutumnLeaves,
+            ),
+            (b.sidebar.template_ode.as_str(), SamplePreset::OdeToJoy),
+            (
+                b.sidebar.template_minuet.as_str(),
+                SamplePreset::MinuetTwoPart,
+            ),
         ];
         let template_rows: Vec<_> = templates
             .into_iter()
@@ -2680,16 +2716,16 @@ impl TacetStudio {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .child(section_hdr(s.sidebar_open_tabs))
+            .child(section_hdr(b.sidebar.open_tabs.as_str()))
             .child(div().flex().flex_col().gap_0p5().children(open_tab_rows))
-            .child(section_hdr(s.sidebar_recent_files))
+            .child(section_hdr(b.sidebar.recent_files.as_str()))
             .child(if recent_rows.is_empty() {
                 div()
                     .px_2()
                     .py_1()
                     .text_xs()
                     .text_color(palette.text_muted)
-                    .child(s.sidebar_no_recent)
+                    .child(b.sidebar.no_recent.as_str())
                     .into_any_element()
             } else {
                 div()
@@ -2699,13 +2735,14 @@ impl TacetStudio {
                     .children(recent_rows)
                     .into_any_element()
             })
-            .child(section_hdr(s.sidebar_templates))
+            .child(section_hdr(b.sidebar.templates.as_str()))
             .child(div().flex().flex_col().gap_0p5().children(template_rows))
     }
 
     /// Buttonless, guideless single-line inline measure input beneath the active system.
     fn render_inline_ribbon(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.theme.palette();
+        let b = bundle(self.locale);
         let tab = self.active_tab();
         let time = tab
             .document
@@ -2725,7 +2762,7 @@ impl TacetStudio {
             };
             let diag = sess.parsed.diagnostics.first().map(|d| {
                 let is_err = d.severity == tacet_authoring_api::DiagnosticSeverity::Error;
-                (d.message.clone(), is_err)
+                (b.format_diagnostic(&d.kind), is_err)
             });
             (txt, color, diag)
         } else {
@@ -2766,10 +2803,7 @@ impl TacetStudio {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(palette.text_muted)
                             .whitespace_nowrap()
-                            .child(
-                                self.locale
-                                    .ribbon_measure_tag(tab.selection.measure_idx + 1),
-                            ),
+                            .child(b.ribbon_measure_tag(tab.selection.measure_idx + 1)),
                     )
                     .child(self.inline_input.clone())
                     .child(
@@ -2802,6 +2836,7 @@ impl TacetStudio {
 
     fn render_projected_source_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.theme.palette();
+        let b = bundle(self.locale);
         let tab = self.active_tab();
         let dialect = self
             .active_text_dialect()
@@ -2816,11 +2851,7 @@ impl TacetStudio {
                     .text_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(palette.text_muted)
-                    .child(self.locale.part_header(
-                        p_idx + 1,
-                        &part.name,
-                        part.initial_clef.as_str(),
-                    ))
+                    .child(b.part_header(p_idx + 1, &part.name, part.initial_clef.as_str()))
                     .into_any_element(),
             );
             for (m_idx, measure) in part.measures.iter().enumerate() {
@@ -2897,7 +2928,7 @@ impl TacetStudio {
         }
 
         let title = tab.document.meta.title.clone();
-        let title_ascii = title.is_ascii();
+        let title_serif = prefers_serif_latin(&title);
         div()
             .w_full()
             .max_w(px(920.0))
@@ -2915,7 +2946,7 @@ impl TacetStudio {
                 div()
                     .mb_2()
                     .text_xl()
-                    .when(title_ascii, |el| el.font_family("Georgia"))
+                    .when(title_serif, |el| el.font_family("Georgia"))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(palette.text_primary)
                     .child(title),
@@ -2923,11 +2954,11 @@ impl TacetStudio {
             .children(rows)
     }
 
-    /// Complete 7-chapter bilingual User Manual modal tucked under macOS Menu Bar `Tacet -> 关于 Tacet…`.
+    /// Complete 7-chapter multilingual User Manual modal tucked under macOS Menu Bar `Tacet -> About Tacet…`.
     fn render_about_manual_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.theme.palette();
-        let s = tr(self.locale);
-        let chapters = manual_chapters(self.locale);
+        let b = bundle(self.locale);
+        let chapters = &b.manual;
         let active_idx = self
             .manual_chapter_idx
             .min(chapters.len().saturating_sub(1));
@@ -2969,7 +3000,7 @@ impl TacetStudio {
                             } else {
                                 palette.text_muted
                             })
-                            .child(ch.number),
+                            .child(ch.number.as_str()),
                     )
                     .child(
                         div()
@@ -2984,7 +3015,7 @@ impl TacetStudio {
                             } else {
                                 palette.text_muted
                             })
-                            .child(ch.title),
+                            .child(ch.title.as_str()),
                     )
             })
             .collect();
@@ -2998,16 +3029,16 @@ impl TacetStudio {
                         .text_sm()
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(palette.text_primary)
-                        .child(sec.heading),
+                        .child(sec.heading.as_str()),
                 );
 
-                for p in sec.paragraphs {
+                for p in &sec.paragraphs {
                     block = block.child(
                         div()
                             .text_xs()
                             .line_height(px(20.0))
                             .text_color(palette.text_primary.opacity(0.9))
-                            .child(*p),
+                            .child(p.as_str()),
                     );
                 }
 
@@ -3015,7 +3046,7 @@ impl TacetStudio {
                     let rows: Vec<_> = sec
                         .table
                         .iter()
-                        .map(|(lhs, rhs)| {
+                        .map(|[lhs, rhs]| {
                             div()
                                 .py_1p5()
                                 .px_2()
@@ -3032,10 +3063,10 @@ impl TacetStudio {
                                         .py_0p5()
                                         .rounded_sm()
                                         .bg(palette.pill_bg)
-                                        .font_family("Menlo")
+                                        .when(lhs.is_ascii(), |el| el.font_family("Menlo"))
                                         .text_xs()
                                         .text_color(palette.accent)
-                                        .child(*lhs),
+                                        .child(lhs.as_str()),
                                 )
                                 .child(
                                     div()
@@ -3043,7 +3074,7 @@ impl TacetStudio {
                                         .text_xs()
                                         .line_height(px(19.0))
                                         .text_color(palette.text_primary)
-                                        .child(*rhs),
+                                        .child(rhs.as_str()),
                                 )
                         })
                         .collect();
@@ -3061,7 +3092,7 @@ impl TacetStudio {
                     );
                 }
 
-                if let Some(example) = sec.code_example {
+                if let Some(example) = &sec.code_example {
                     block = block.child(
                         div()
                             .mt_1()
@@ -3070,11 +3101,11 @@ impl TacetStudio {
                             .bg(palette.chrome_bg)
                             .border_1()
                             .border_color(palette.border)
-                            .font_family("Menlo")
+                            .when(example.is_ascii(), |el| el.font_family("Menlo"))
                             .text_xs()
                             .line_height(px(20.0))
                             .text_color(palette.text_primary)
-                            .child(example),
+                            .child(example.as_str()),
                     );
                 }
 
@@ -3173,7 +3204,7 @@ impl TacetStudio {
                                         div()
                                             .text_xs()
                                             .text_color(palette.text_muted)
-                                            .child(s.about_subtitle),
+                                            .child(b.meta.about_subtitle.as_str()),
                                     ),
                             )
                             .child(
@@ -3183,7 +3214,7 @@ impl TacetStudio {
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(palette.text_muted)
-                                    .child(s.manual_toc_heading),
+                                    .child(b.meta.manual_toc_heading.as_str()),
                             )
                             .children(toc_items),
                     )
@@ -3217,20 +3248,20 @@ impl TacetStudio {
                                                     .text_xs()
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .text_color(palette.accent)
-                                                    .child(chapter.number),
+                                                    .child(chapter.number.as_str()),
                                             )
                                             .child(
                                                 div()
                                                     .text_xl()
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(palette.text_primary)
-                                                    .child(chapter.title),
+                                                    .child(chapter.title.as_str()),
                                             )
                                             .child(
                                                 div()
                                                     .text_xs()
                                                     .text_color(palette.text_muted)
-                                                    .child(chapter.subtitle),
+                                                    .child(chapter.subtitle.as_str()),
                                             ),
                                     )
                                     .child(
@@ -3435,10 +3466,16 @@ impl Render for TacetStudio {
             }
 
             // Direct-Click In-Place Score Paper Header (Title, Composer, Key, Meter, Tempo)
-            let title_ascii = doc_title.is_ascii();
-            let composer_ascii = doc_composer.is_ascii();
-            let key_label = self.locale.key_display(doc_key.display_name());
-            let key_ascii = key_label.is_ascii();
+            let b = bundle(self.locale);
+            let title_serif = prefers_serif_latin(&doc_title);
+            let composer_display = if doc_composer.is_empty() {
+                b.sidebar.untitled_composer.clone()
+            } else {
+                doc_composer
+            };
+            let composer_serif = prefers_serif_latin(&composer_display);
+            let key_label = b.key_display(doc_key.display_name());
+            let key_serif = prefers_serif_latin(&key_label);
 
             let title_node = if self.header_edit == Some(HeaderEditField::Title) {
                 div()
@@ -3458,7 +3495,7 @@ impl Render for TacetStudio {
                     .cursor_pointer()
                     .hover(|st| st.bg(palette.hover_bg))
                     .text_2xl()
-                    .when(title_ascii, |el| el.font_family("Georgia"))
+                    .when(title_serif, |el| el.font_family("Georgia"))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(palette.text_primary)
                     .on_mouse_down(
@@ -3489,7 +3526,7 @@ impl Render for TacetStudio {
                     .rounded_sm()
                     .cursor_pointer()
                     .hover(|st| st.bg(palette.hover_bg))
-                    .when(composer_ascii, |el| el.font_family("Georgia").italic())
+                    .when(composer_serif, |el| el.font_family("Georgia").italic())
                     .text_color(palette.text_muted)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -3498,11 +3535,7 @@ impl Render for TacetStudio {
                             this.start_header_edit(HeaderEditField::Composer, window, cx);
                         }),
                     )
-                    .child(if doc_composer.is_empty() {
-                        tr(self.locale).untitled_composer.to_owned()
-                    } else {
-                        doc_composer
-                    })
+                    .child(composer_display)
                     .into_any_element()
             };
 
@@ -3513,7 +3546,7 @@ impl Render for TacetStudio {
                 .rounded_sm()
                 .cursor_pointer()
                 .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                .when(key_ascii, |el| el.font_family("Georgia").italic())
+                .when(key_serif, |el| el.font_family("Georgia").italic())
                 .text_color(palette.text_muted)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -3641,8 +3674,9 @@ impl Render for TacetStudio {
                 .into_any_element()
         };
 
+        let b = bundle(self.locale);
         let mode_badge = if self.authoring_mode == AuthoringMode::VimStep {
-            self.vim_controller.status_badge()
+            b.vim_status_badge(self.vim_controller.active_denom())
         } else {
             self.authoring_mode.localized_label(self.locale).to_owned()
         };
@@ -3668,10 +3702,7 @@ impl Render for TacetStudio {
                     .flex_row()
                     .items_center()
                     .gap_3()
-                    .child(
-                        self.locale
-                            .measure_indicator(selected_measure + 1, doc_measure_count),
-                    )
+                    .child(b.measure_indicator(selected_measure + 1, doc_measure_count))
                     .child(mode_badge)
                     .when(zoom_pct != 100, |el| el.child(format!("{zoom_pct}%"))),
             )
@@ -3732,12 +3763,11 @@ impl Render for TacetStudio {
                 let next = this.locale.next();
                 this.set_locale(next, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &SetLocaleZhAction, window, cx| {
-                this.set_locale(Locale::ZhCn, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SetLocaleEnAction, window, cx| {
-                this.set_locale(Locale::EnUs, window, cx);
-            }))
+            .on_action(
+                cx.listener(|this, action: &SelectLocaleAction, window, cx| {
+                    this.set_locale(action.0, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &SetThemeClassicAction, _, cx| {
                 this.set_theme(StudioTheme::ClassicEngraving, cx);
             }))

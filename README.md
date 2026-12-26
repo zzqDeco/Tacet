@@ -6,7 +6,7 @@ Tacet decouples **how you like to write music** from **what the score means** an
 
 ---
 
-## Key Highlights (`v0.2.1`)
+## Key Highlights (`v0.3.0`)
 
 - **Paper-First Minimalist Multi-Tab Editor**: Clean document tab strip with content-hash dirty tracking (`●`, automatically cleared when undoing back to the saved state), native macOS Open / Save / Save As / unsaved-close dialogs, optional File Drawer (`Cmd+B`), and distraction-free Focus Mode (`Shift+Cmd+F`) with zero editing toolbar clutter.
 - **Zero-Layout-Shift Live WYSIWYM & Direct Score Interactions**:
@@ -19,7 +19,7 @@ Tacet decouples **how you like to write music** from **what the score means** an
 - **Non-Destructive Lens Merging**: Simple authoring dialects declare a `LensMask` and preserve `EventId` identities so unprojected articulations (`staccato`, `tenuto`, `accent`, `fermata`), dynamics (`pp..ff`), lyrics, and secondary voices remain untouched.
 - **Pure-Rust SMuFL Engraving (`Bravura` & `Petaluma`)**: Resolution-independent `StaffSpaces` layout engine with logarithmic spring-rod spacing, adaptive system breaking, intra-measure accidental state machines, beat-grouped damped-slope beams, tapered cubic-Bézier ties/slurs, Grand Staff bracing, pixel-snapped staves, and standalone vector **SVG export** (`Cmd+E`).
 - **Built-in Real-Time Piano Audio & Animated Playback Cursor**: Lock-free `cpal` 24-voice physical-harmonic acoustic piano synthesizer (plus hot-swappable `rustysynth` `.sf2` SoundFont support), instant note scrubbing, and `Cmd+Enter` / `Space` score playback with a smooth 120 FPS cursor.
-- **Bilingual i18n (`zh-CN` / `en-US`), Themes & Built-in User Manual**: Auto-detects macOS system locale, switches live via `Shift+Cmd+L` or `--lang zh-CN|en-US`, pairs three paper-and-ink themes (`Opt+Cmd+T`: **Classic Bravura**, **Real Book Petaluma**, **Midnight Studio**), and ships a complete 7-chapter bilingual **User Manual** inside macOS Menu Bar `Tacet → About Tacet (User Manual)…` (`Cmd+?` / `F1`).
+- **Decoupled 6-Language i18n (`tacet-i18n`), Themes & Built-in User Manual**: Headless, data-driven TOML localization crate supporting **简体中文 (`zh-CN`)**, **English (`en-US`)**, **日本語 (`ja-JP`)**, **한국어 (`ko-KR`)**, **Français (`fr-FR`)**, and **Deutsch (`de-DE`)**—covering every macOS menu, dialog, semantic parser diagnostic (`DiagnosticKind`), and all 7 chapters of the built-in **User Manual** (`Tacet → About Tacet (User Manual)…`, `Cmd+?` / `F1`). Auto-detects macOS system preferred language, switches live via Menu Bar `Tacet → Language`, `Shift+Cmd+L`, or `--lang <locale>`, and pairs three paper-and-ink themes (`Opt+Cmd+T`: **Classic Bravura**, **Real Book Petaluma**, **Midnight Studio**).
 
 ---
 
@@ -46,8 +46,9 @@ Tacet/
     ├── tacet-engraving       # Pure-Rust SMuFL layout engine, DisplayList, HitMap, SVG renderer
     ├── tacet-authoring-api   # TextDialect, ModalInputController, LensMask, InlineSessionState
     ├── tacet-dialects        # Built-in authoring frontends (lily-relative, jianpu-movable-do, vim-step)
+    ├── tacet-i18n            # Decoupled TOML resource bundles (zh-CN, en-US, ja-JP, ko-KR, fr-FR, de-DE) & localized diagnostics
     ├── tacet-audio           # Lock-free cpal acoustic piano DSP + rustysynth SF2 + midir + atomic clock
-    └── tacet-app             # GPUI 0.3 native multi-tab studio, i18n, manual & CLI (--smoke-test, --ui-self-test, --export-svg)
+    └── tacet-app             # GPUI 0.3 native multi-tab studio & CLI (--smoke-test, --ui-self-test, --export-svg)
 ```
 
 ---
@@ -58,7 +59,7 @@ Tacet/
 
 ```sh
 cargo run -p tacet-app
-cargo run -p tacet-app -- --lang zh-CN
+cargo run -p tacet-app -- --lang zh-CN   # zh-CN | en-US | ja-JP | ko-KR | fr-FR | de-DE
 ```
 
 ### Open an Existing `.tacet` or `.abc` Score, or Export Vector SVG from CLI
@@ -88,7 +89,7 @@ Full chapter-by-chapter gesture and shortcut documentation is built into the app
 | `Alt+↑` / `Alt+↓` / `Cmd+↑` / `Cmd+↓` | Diatonic step or octave transpose |
 | `Alt+D` / `Alt+.` / `Alt+T` | Cycle note duration / Toggle dot / Toggle tie |
 | `Cmd+I` / `Ctrl+Alt+↑↓` / `Ctrl+Alt+M` / `Ctrl+Alt+=-` | Edit title & tempo / Shift key / Cycle meter / Step BPM |
-| `Opt+Cmd+T` / `Shift+Cmd+L` | Cycle theme / Toggle `简体中文` ↔ `English` |
+| `Opt+Cmd+T` / `Shift+Cmd+L` | Cycle theme / Cycle UI language (`zh/en/ja/ko/fr/de`) |
 | `Cmd+Z` / `Shift+Cmd+Z` | Undo / Redo across all dialects and direct score gestures |
 | `Cmd+=` / `Cmd+-` / `Cmd+0` | Zoom staff scale in / out / reset 100% |
 | `Cmd+?` / `F1` | Open About Tacet & 7-Chapter User Manual |

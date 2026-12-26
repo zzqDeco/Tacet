@@ -28,6 +28,13 @@ impl Default for VimStepController {
     }
 }
 
+impl VimStepController {
+    /// Returns the currently selected rhythmic denominator (e.g. `4` for quarter note).
+    pub fn active_denom(&self) -> u32 {
+        self.active_denom
+    }
+}
+
 impl ModalInputController for VimStepController {
     fn id(&self) -> &'static str {
         "vim-step"
