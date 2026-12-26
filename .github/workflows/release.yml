@@ -69,6 +69,7 @@ jobs:
           cargo build --release -p tacet-app
           ./target/release/tacet-app --version
           ./target/release/tacet-app --smoke-test
+          ./target/release/tacet-app --ui-self-test
           staging="tacet-${RELEASE_VERSION}-macos-arm64"
           mkdir -p "$staging"
           cp target/release/tacet-app "$staging/tacet"

@@ -246,11 +246,14 @@ impl AudioEngine {
     /// Compiles and starts playback of `doc` from `start_measure_idx`.
     pub fn play_score(&self, doc: &ScoreDocument, start_measure_idx: usize) {
         let timeline = compile_score_timeline(doc, start_measure_idx);
+        self.clock.set(true, timeline.start_beat);
         let _ = self.tx.send(AudioCommand::StartTimeline(timeline));
     }
 
     /// Stops active score playback and releases all voices.
     pub fn stop(&self) {
+        let beat = self.clock.snapshot().current_quarter_beat;
+        self.clock.set(false, beat);
         let _ = self.tx.send(AudioCommand::Stop);
     }
 

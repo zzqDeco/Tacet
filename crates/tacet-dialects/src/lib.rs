@@ -278,4 +278,28 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn handles_multibyte_chinese_ime_input_without_panicking() {
+        let lily = LilyRelativeDialect;
+        let jianpu = JianpuDialect;
+        let ctx = DialectContext {
+            active_clef: Clef::Treble,
+            active_key: KeySignature::new(0),
+            active_time: TimeSignature::new(4, 4),
+            prev_ending_pitch: Some(Pitch::new(DiatonicStep::G, 0, 4)),
+            downstream_compensation: true,
+        };
+
+        let messy_lily = "c4 中文， d（ e【Am7】 f";
+        let parsed = lily.parse_measure(&ctx, messy_lily);
+        assert!(!parsed.diagnostics.is_empty());
+        let prev = lily.parse_measure(&ctx, "g4 c d e");
+        let _ = lily.on_midstream_edit(&ctx, "g4 c d e", "e4 中文 d e", 1, &prev);
+
+        let messy_jianpu = "1 2 ， 3 。 【G】 5";
+        let j_parsed = jianpu.parse_measure(&ctx, messy_jianpu);
+        assert!(!j_parsed.diagnostics.is_empty());
+        assert!(!j_parsed.events.is_empty());
+    }
 }

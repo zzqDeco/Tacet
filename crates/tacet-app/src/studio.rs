@@ -122,40 +122,50 @@ struct ActiveNoteDrag {
 
 /// Top-level Tacet GPUI Studio View.
 pub struct TacetStudio {
-    canvas_focus: FocusHandle,
-    document: ScoreDocument,
+    pub(crate) canvas_focus: FocusHandle,
+    pub(crate) document: ScoreDocument,
     doc_revision: u64,
-    history: DocumentHistory,
+    pub(crate) history: DocumentHistory,
     file_path: Option<PathBuf>,
 
     registry: DialectRegistry,
-    authoring_mode: AuthoringMode,
-    downstream_compensation: bool,
+    pub(crate) authoring_mode: AuthoringMode,
+    pub(crate) downstream_compensation: bool,
     vim_controller: VimStepController,
-    selection: ScoreSelection,
+    pub(crate) selection: ScoreSelection,
 
-    ribbon_open: bool,
-    source_view_mode: bool,
+    pub(crate) ribbon_open: bool,
+    pub(crate) source_view_mode: bool,
     inline_session: Option<InlineSessionState>,
-    inline_input: Entity<InlineTextInput>,
+    pub(crate) inline_input: Entity<InlineTextInput>,
     inline_cursor_byte: usize,
 
-    theme: StudioTheme,
-    px_per_sp: f32,
+    pub(crate) theme: StudioTheme,
+    pub(crate) px_per_sp: f32,
     engraved_cache: Option<(u64, StudioTheme, i32, Arc<EngravedScore>)>,
-    system_origins: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
+    pub(crate) system_origins: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
     active_drag: Option<ActiveNoteDrag>,
 
-    audio: AudioEngine,
+    pub(crate) audio: AudioEngine,
     midi: MidiInputBridge,
-    status_toast: String,
-    active_preset: Option<SamplePreset>,
+    pub(crate) status_toast: String,
+    pub(crate) active_preset: Option<SamplePreset>,
 }
 
 impl TacetStudio {
     pub fn new(
         initial_doc: ScoreDocument,
         file_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_options(initial_doc, file_path, false, window, cx)
+    }
+
+    pub fn new_with_options(
+        initial_doc: ScoreDocument,
+        file_path: Option<PathBuf>,
+        headless_audio: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -171,7 +181,11 @@ impl TacetStudio {
         .detach();
 
         let registry = DialectRegistry::with_builtins();
-        let audio = AudioEngine::new();
+        let audio = if headless_audio {
+            AudioEngine::new_headless()
+        } else {
+            AudioEngine::new()
+        };
         let midi = MidiInputBridge::try_connect_first();
         let midi_status = midi
             .port_name
@@ -221,7 +235,7 @@ impl TacetStudio {
         self.doc_revision = self.doc_revision.wrapping_add(1);
     }
 
-    fn ensure_engraved(&mut self, viewport_w_px: f32) -> Arc<EngravedScore> {
+    pub(crate) fn ensure_engraved(&mut self, viewport_w_px: f32) -> Arc<EngravedScore> {
         let width_sp = ((viewport_w_px - 108.0).max(460.0)) / self.px_per_sp;
         let quantized = (width_sp * 2.0).round() as i32;
         if let Some((rev, th, q, ref cached)) = self.engraved_cache {
@@ -266,13 +280,17 @@ impl TacetStudio {
             let raw = sess.raw_buffer.clone();
             self.inline_cursor_byte = cursor_pos;
             self.inline_session = Some(sess);
+            let mut focus_target = None;
             self.inline_input.update(cx, |input, cx| {
                 input.theme = self.theme;
                 input.set_text_and_cursor(raw, cursor_pos, window, cx);
                 if focus_input {
-                    window.focus(&input.focus_handle, cx);
+                    focus_target = Some(input.focus_handle.clone());
                 }
             });
+            if let Some(fh) = focus_target {
+                window.focus(&fh, cx);
+            }
         }
     }
 
@@ -397,7 +415,7 @@ impl TacetStudio {
         }
     }
 
-    fn set_authoring_mode(
+    pub(crate) fn set_authoring_mode(
         &mut self,
         mode: AuthoringMode,
         window: &mut Window,
@@ -417,7 +435,12 @@ impl TacetStudio {
         cx.notify();
     }
 
-    fn load_preset(&mut self, preset: SamplePreset, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn load_preset(
+        &mut self,
+        preset: SamplePreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.audio.stop();
         self.document = match preset {
             SamplePreset::BlankScore => ScoreDocument::sample_blank_lead_sheet(),
@@ -436,7 +459,7 @@ impl TacetStudio {
         cx.notify();
     }
 
-    fn delete_last_measure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn delete_last_measure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.measure_count() <= 1 {
             self.status_toast = "Score must keep at least 1 measure".to_owned();
             cx.notify();
@@ -535,7 +558,7 @@ impl TacetStudio {
         }
     }
 
-    fn toggle_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.audio.playback_snapshot().is_playing {
             self.audio.stop();
             self.status_toast = "Playback stopped".to_owned();
@@ -547,7 +570,9 @@ impl TacetStudio {
                 self.selection.measure_idx + 1,
                 self.document.meta.initial_tempo_bpm
             );
-            window.request_animation_frame();
+            // Trigger immediate repaint; `TacetStudio::render` schedules subsequent
+            // animation frames legally during DrawPhase::Prepaint while playing.
+            window.refresh();
         }
         cx.notify();
     }
@@ -561,6 +586,15 @@ impl TacetStudio {
     }
 
     fn save_tacet(&mut self, cx: &mut Context<Self>) {
+        let dir = Self::default_export_dir();
+        self.save_tacet_to_dir(&dir, cx);
+    }
+
+    pub(crate) fn save_tacet_to_dir(
+        &mut self,
+        dir: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
         let target = self.file_path.clone().unwrap_or_else(|| {
             let slug = self
                 .document
@@ -570,22 +604,35 @@ impl TacetStudio {
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                 .collect::<String>();
-            Self::default_export_dir().join(format!("{slug}.tacet"))
+            dir.join(format!("{slug}.tacet"))
         });
-        match to_tacet_string(&self.document).and_then(|s| {
+        let result = match to_tacet_string(&self.document).and_then(|s| {
             fs::write(&target, s).map_err(|e| tacet_format::FormatError::Serialize(e.to_string()))
         }) {
             Ok(()) => {
                 self.status_toast = format!("Saved .tacet -> {}", target.display());
+                Some(target)
             }
             Err(err) => {
                 self.status_toast = format!("Save failed: {err}");
+                None
             }
-        }
+        };
         cx.notify();
+        result
     }
 
     fn export_svg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = Self::default_export_dir();
+        self.export_svg_to_dir(&dir, window, cx);
+    }
+
+    pub(crate) fn export_svg_to_dir(
+        &mut self,
+        dir: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
         let vp_w: f32 = window.viewport_size().width.into();
         let engraved = self.ensure_engraved(vp_w);
         let svg = render_to_svg(&engraved, self.px_per_sp);
@@ -597,19 +644,31 @@ impl TacetStudio {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect::<String>();
-        let out_path = Self::default_export_dir().join(format!("{slug}.svg"));
-        match fs::write(&out_path, svg) {
+        let out_path = dir.join(format!("{slug}.svg"));
+        let result = match fs::write(&out_path, svg) {
             Ok(()) => {
                 self.status_toast = format!("Exported vector SVG -> {}", out_path.display());
+                Some(out_path)
             }
             Err(err) => {
                 self.status_toast = format!("SVG export failed: {err}");
+                None
             }
-        }
+        };
         cx.notify();
+        result
     }
 
     fn export_abc_file(&mut self, cx: &mut Context<Self>) {
+        let dir = Self::default_export_dir();
+        self.export_abc_to_dir(&dir, cx);
+    }
+
+    pub(crate) fn export_abc_to_dir(
+        &mut self,
+        dir: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
         let abc = export_abc(&self.document);
         let slug = self
             .document
@@ -619,16 +678,19 @@ impl TacetStudio {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect::<String>();
-        let out_path = Self::default_export_dir().join(format!("{slug}.abc"));
-        match fs::write(&out_path, abc) {
+        let out_path = dir.join(format!("{slug}.abc"));
+        let result = match fs::write(&out_path, abc) {
             Ok(()) => {
                 self.status_toast = format!("Exported ABC -> {}", out_path.display());
+                Some(out_path)
             }
             Err(err) => {
                 self.status_toast = format!("ABC export failed: {err}");
+                None
             }
-        }
+        };
         cx.notify();
+        result
     }
 
     fn handle_canvas_key_down(
@@ -1223,7 +1285,11 @@ impl Render for TacetStudio {
                                 MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
                                     this.source_view_mode = !this.source_view_mode;
-                                    if !this.source_view_mode && this.ribbon_open {
+                                    if this.source_view_mode {
+                                        window.focus(&this.canvas_focus, cx);
+                                    } else if this.ribbon_open
+                                        && this.authoring_mode != AuthoringMode::VimStep
+                                    {
                                         this.reopen_inline_session(window, cx, true);
                                     }
                                     cx.notify();
@@ -1589,7 +1655,9 @@ impl Render for TacetStudio {
             }))
             .on_action(cx.listener(|this, _: &ToggleSourceView, window, cx| {
                 this.source_view_mode = !this.source_view_mode;
-                if !this.source_view_mode && this.ribbon_open {
+                if this.source_view_mode {
+                    window.focus(&this.canvas_focus, cx);
+                } else if this.ribbon_open && this.authoring_mode != AuthoringMode::VimStep {
                     this.reopen_inline_session(window, cx, true);
                 }
                 cx.notify();

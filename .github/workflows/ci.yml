@@ -58,3 +58,4 @@ jobs:
           cargo build --workspace
           ./target/debug/tacet-app --version
           ./target/debug/tacet-app --smoke-test
+          ./target/debug/tacet-app --ui-self-test
