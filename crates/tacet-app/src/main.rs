@@ -6,8 +6,6 @@ mod score_canvas;
 mod studio;
 mod theme;
 
-use std::borrow::Cow;
-
 use gpui::{prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use gpui_platform::application;
 use tacet_ir::ScoreDocument;
@@ -15,9 +13,6 @@ use tacet_ir::ScoreDocument;
 use crate::cli::{handle_cli_args, load_score_from_path, CliAction};
 use crate::inline_input::bind_inline_input_keys;
 use crate::studio::{bind_studio_keys, TacetStudio};
-
-const BRAVURA_OTF: &[u8] = include_bytes!("../../../assets/fonts/Bravura.otf");
-const PETALUMA_OTF: &[u8] = include_bytes!("../../../assets/fonts/Petaluma.otf");
 
 fn main() -> anyhow::Result<()> {
     let open_path = match handle_cli_args()? {
@@ -31,13 +26,6 @@ fn main() -> anyhow::Result<()> {
     };
 
     application().run(move |cx: &mut App| {
-        cx.text_system()
-            .add_fonts(vec![
-                Cow::Borrowed(BRAVURA_OTF),
-                Cow::Borrowed(PETALUMA_OTF),
-            ])
-            .expect("failed to register bundled SMuFL music fonts");
-
         bind_inline_input_keys(cx);
         bind_studio_keys(cx);
 

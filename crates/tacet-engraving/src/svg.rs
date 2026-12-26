@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use crate::fonts::outline_smufl_glyph;
 use crate::types::{ColorRole, DrawPrimitive, EngravedScore, PathCmdSp};
 use crate::STAFF_SPACES_PER_EM;
 
@@ -15,9 +16,7 @@ pub fn render_to_svg(score: &EngravedScore, px_per_sp: f32) -> String {
         .sum();
     let total_h = (header_h + systems_h + 40.0).max(160.0);
 
-    let font_family = score.font_theme.font_family();
-
-    let mut svg = String::with_capacity(16 * 1024);
+    let mut svg = String::with_capacity(32 * 1024);
     let _ = writeln!(
         svg,
         r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -53,33 +52,11 @@ pub fn render_to_svg(score: &EngravedScore, px_per_sp: f32) -> String {
                 }
                 DrawPrimitive::FilledPath { commands, role, .. } => {
                     let color = svg_color(*role);
-                    let mut d = String::new();
-                    for cmd in commands {
-                        match *cmd {
-                            PathCmdSp::MoveTo(p) => {
-                                let _ =
-                                    write!(d, "M {:.2} {:.2} ", p.x * px_per_sp, p.y * px_per_sp);
-                            }
-                            PathCmdSp::LineTo(p) => {
-                                let _ =
-                                    write!(d, "L {:.2} {:.2} ", p.x * px_per_sp, p.y * px_per_sp);
-                            }
-                            PathCmdSp::CubicTo { ctrl1, ctrl2, to } => {
-                                let _ = write!(
-                                    d,
-                                    "C {:.2} {:.2}, {:.2} {:.2}, {:.2} {:.2} ",
-                                    ctrl1.x * px_per_sp,
-                                    ctrl1.y * px_per_sp,
-                                    ctrl2.x * px_per_sp,
-                                    ctrl2.y * px_per_sp,
-                                    to.x * px_per_sp,
-                                    to.y * px_per_sp
-                                );
-                            }
-                            PathCmdSp::Close => d.push_str("Z "),
-                        }
-                    }
-                    let _ = writeln!(svg, r#"    <path d="{}" fill="{color}"/>"#, d.trim());
+                    let d = format_svg_path_d(commands, px_per_sp);
+                    let _ = writeln!(
+                        svg,
+                        r#"    <path d="{d}" fill="{color}" fill-rule="nonzero"/>"#
+                    );
                 }
                 DrawPrimitive::SmuflGlyph {
                     pos_sp,
@@ -89,15 +66,26 @@ pub fn render_to_svg(score: &EngravedScore, px_per_sp: f32) -> String {
                     ..
                 } => {
                     let color = svg_color(*role);
-                    let font_size = STAFF_SPACES_PER_EM * px_per_sp * scale;
-                    let _ = writeln!(
-                        svg,
-                        r#"    <text x="{:.2}" y="{:.2}" font-family="{font_family}" font-size="{:.2}" fill="{color}">&#x{:X};</text>"#,
-                        pos_sp.x * px_per_sp,
-                        pos_sp.y * px_per_sp,
-                        font_size,
-                        *codepoint as u32,
-                    );
+                    if let Some(commands) =
+                        outline_smufl_glyph(score.font_theme, *codepoint, *pos_sp, *scale)
+                    {
+                        let d = format_svg_path_d(&commands, px_per_sp);
+                        let _ = writeln!(
+                            svg,
+                            r#"    <path d="{d}" fill="{color}" fill-rule="nonzero"/>"#
+                        );
+                    } else {
+                        let font_family = score.font_theme.font_family();
+                        let font_size = STAFF_SPACES_PER_EM * px_per_sp * scale;
+                        let _ = writeln!(
+                            svg,
+                            r#"    <text x="{:.2}" y="{:.2}" font-family="{font_family}" font-size="{:.2}" fill="{color}">&#x{:X};</text>"#,
+                            pos_sp.x * px_per_sp,
+                            pos_sp.y * px_per_sp,
+                            font_size,
+                            *codepoint as u32,
+                        );
+                    }
                 }
                 DrawPrimitive::TextLabel {
                     pos_sp,
@@ -127,6 +115,34 @@ pub fn render_to_svg(score: &EngravedScore, px_per_sp: f32) -> String {
 
     svg.push_str("</svg>\n");
     svg
+}
+
+fn format_svg_path_d(commands: &[PathCmdSp], px_per_sp: f32) -> String {
+    let mut d = String::new();
+    for cmd in commands {
+        match *cmd {
+            PathCmdSp::MoveTo(p) => {
+                let _ = write!(d, "M {:.2} {:.2} ", p.x * px_per_sp, p.y * px_per_sp);
+            }
+            PathCmdSp::LineTo(p) => {
+                let _ = write!(d, "L {:.2} {:.2} ", p.x * px_per_sp, p.y * px_per_sp);
+            }
+            PathCmdSp::CubicTo { ctrl1, ctrl2, to } => {
+                let _ = write!(
+                    d,
+                    "C {:.2} {:.2}, {:.2} {:.2}, {:.2} {:.2} ",
+                    ctrl1.x * px_per_sp,
+                    ctrl1.y * px_per_sp,
+                    ctrl2.x * px_per_sp,
+                    ctrl2.y * px_per_sp,
+                    to.x * px_per_sp,
+                    to.y * px_per_sp
+                );
+            }
+            PathCmdSp::Close => d.push_str("Z "),
+        }
+    }
+    d.trim().to_owned()
 }
 
 fn svg_color(role: ColorRole) -> &'static str {

@@ -161,6 +161,12 @@ mod tests {
 
     #[test]
     fn sample_scores_satisfy_meter_durations() {
+        let blank = ScoreDocument::sample_blank_lead_sheet();
+        assert_eq!(blank.measure_count(), 4);
+        for m_idx in 0..4 {
+            assert_eq!(blank.measure_voice_duration(0, m_idx, 0), Ratio::new(1, 1));
+        }
+
         let ode = ScoreDocument::sample_ode_to_joy();
         assert_eq!(ode.measure_count(), 8);
         for m_idx in 0..8 {

@@ -8,7 +8,7 @@ pub mod types;
 /// Standard number of staff spaces per SMuFL em.
 pub const STAFF_SPACES_PER_EM: f32 = 4.0;
 
-pub use fonts::{smufl_metadata, EngravingMetrics};
+pub use fonts::{outline_smufl_glyph, smufl_metadata, EngravingMetrics};
 pub use layout::engrave_score;
 pub use svg::render_to_svg;
 pub use types::{
@@ -143,6 +143,49 @@ mod tests {
         assert!(svg.contains("<svg"));
         assert!(svg.contains("Autumn Leaves Etude"));
         assert!(svg.contains("<path"));
+        assert!(svg.contains("fill-rule=\"nonzero\""));
         assert!(svg.contains("</svg>"));
+    }
+
+    #[test]
+    fn extracts_smufl_vector_outlines_for_bravura_and_petaluma() {
+        let required_glyphs = [
+            Glyph::GClef,
+            Glyph::FClef,
+            Glyph::NoteheadBlack,
+            Glyph::NoteheadHalf,
+            Glyph::NoteheadWhole,
+            Glyph::AccidentalSharp,
+            Glyph::AccidentalFlat,
+            Glyph::RestQuarter,
+            Glyph::Flag8thUp,
+            Glyph::TimeSig4,
+        ];
+
+        for theme in [MusicFontTheme::Bravura, MusicFontTheme::Petaluma] {
+            for glyph in required_glyphs {
+                let cmds =
+                    outline_smufl_glyph(theme, glyph.codepoint(), PointSp::new(10.0, 6.0), 1.0)
+                        .unwrap_or_else(|| panic!("expected outline for {glyph:?} in {theme:?}"));
+                assert!(
+                    cmds.iter().any(|c| matches!(c, PathCmdSp::MoveTo(_))),
+                    "outline for {glyph:?} in {theme:?} must contain MoveTo"
+                );
+                let close_count = cmds
+                    .iter()
+                    .filter(|c| matches!(c, PathCmdSp::Close))
+                    .count();
+                assert!(
+                    close_count >= 1,
+                    "outline for {glyph:?} in {theme:?} must close at least one contour"
+                );
+                if matches!(glyph, Glyph::NoteheadHalf | Glyph::NoteheadWhole) {
+                    assert!(
+                        close_count >= 2,
+                        "hollow glyph {glyph:?} in {theme:?} must have outer and inner contours"
+                    );
+                }
+            }
+        }
     }
 }

@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui::{
     actions, div, point, prelude::*, px, App, Bounds, Context, Entity, FocusHandle, Focusable,
@@ -41,6 +42,7 @@ actions!(
         TransposeOctaveDown,
         OpenInlineRibbon,
         AppendMeasureAction,
+        DeleteLastMeasureAction,
     ]
 );
 
@@ -56,6 +58,7 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("cmd-=", ZoomInAction, None),
         KeyBinding::new("cmd--", ZoomOutAction, None),
         KeyBinding::new("cmd-0", ZoomResetAction, None),
+        KeyBinding::new("cmd-enter", TogglePlayback, None),
         KeyBinding::new("space", TogglePlayback, Some("TacetCanvas")),
         KeyBinding::new("enter", OpenInlineRibbon, Some("TacetCanvas")),
         KeyBinding::new("alt-up", TransposeStepUp, None),
@@ -63,6 +66,7 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("cmd-up", TransposeOctaveUp, None),
         KeyBinding::new("cmd-down", TransposeOctaveDown, None),
         KeyBinding::new("cmd-shift-m", AppendMeasureAction, None),
+        KeyBinding::new("cmd-shift-backspace", DeleteLastMeasureAction, None),
     ]);
 }
 
@@ -101,6 +105,7 @@ impl AuthoringMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SamplePreset {
+    BlankScore,
     AutumnLeaves,
     OdeToJoy,
     MinuetTwoPart,
@@ -138,7 +143,7 @@ pub struct TacetStudio {
     theme: StudioTheme,
     px_per_sp: f32,
     engraved_cache: Option<(u64, StudioTheme, i32, Arc<EngravedScore>)>,
-    system_origins: Vec<(usize, Bounds<Pixels>)>,
+    system_origins: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
     active_drag: Option<ActiveNoteDrag>,
 
     audio: AudioEngine,
@@ -193,14 +198,16 @@ impl TacetStudio {
             theme,
             px_per_sp: 11.5,
             engraved_cache: None,
-            system_origins: Vec::new(),
+            system_origins: Arc::new(Mutex::new(HashMap::new())),
             active_drag: None,
             audio,
             midi,
-            status_toast: format!("Ready · {midi_status} · Click any bar or type notes live"),
+            status_toast: format!(
+                "Ready · {midi_status} · Type notes live or press Cmd+Enter to play"
+            ),
             active_preset: Some(SamplePreset::AutumnLeaves),
         };
-        studio.reopen_inline_session(window, cx, false);
+        studio.reopen_inline_session(window, cx, true);
         studio
     }
 
@@ -413,6 +420,7 @@ impl TacetStudio {
     fn load_preset(&mut self, preset: SamplePreset, window: &mut Window, cx: &mut Context<Self>) {
         self.audio.stop();
         self.document = match preset {
+            SamplePreset::BlankScore => ScoreDocument::sample_blank_lead_sheet(),
             SamplePreset::AutumnLeaves => ScoreDocument::sample_autumn_leaves_etude(),
             SamplePreset::OdeToJoy => ScoreDocument::sample_ode_to_joy(),
             SamplePreset::MinuetTwoPart => ScoreDocument::sample_minuet_two_part(),
@@ -422,9 +430,45 @@ impl TacetStudio {
         self.history.clear();
         self.selection = ScoreSelection::default();
         self.bump_doc_revision();
-        self.reopen_inline_session(window, cx, false);
+        let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
+        self.reopen_inline_session(window, cx, should_focus);
         self.status_toast = format!("Loaded \"{}\"", self.document.meta.title);
         cx.notify();
+    }
+
+    fn delete_last_measure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.measure_count() <= 1 {
+            self.status_toast = "Score must keep at least 1 measure".to_owned();
+            cx.notify();
+            return;
+        }
+        if self
+            .history
+            .apply(
+                &mut self.document,
+                ScoreTransaction::new(
+                    "Delete last measure",
+                    EditOrigin::CanvasInteraction,
+                    vec![ScoreOp::DeleteLastMeasure],
+                ),
+            )
+            .is_ok()
+        {
+            let max_idx = self.document.measure_count().saturating_sub(1);
+            if self.selection.measure_idx > max_idx {
+                self.selection.measure_idx = max_idx;
+                self.selection.event_idx = Some(0);
+            }
+            self.bump_doc_revision();
+            if self.authoring_mode != AuthoringMode::VimStep {
+                self.reopen_inline_session(window, cx, self.ribbon_open && !self.source_view_mode);
+            }
+            self.status_toast = format!(
+                "Removed last bar ({} measures remaining)",
+                self.document.measure_count()
+            );
+            cx.notify();
+        }
     }
 
     fn active_selected_event_id(&self) -> Option<tacet_ir::EventId> {
@@ -508,6 +552,14 @@ impl TacetStudio {
         cx.notify();
     }
 
+    fn default_export_dir() -> PathBuf {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|h| h.join("Downloads"))
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(std::env::temp_dir)
+    }
+
     fn save_tacet(&mut self, cx: &mut Context<Self>) {
         let target = self.file_path.clone().unwrap_or_else(|| {
             let slug = self
@@ -518,7 +570,7 @@ impl TacetStudio {
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                 .collect::<String>();
-            std::env::temp_dir().join(format!("{slug}.tacet"))
+            Self::default_export_dir().join(format!("{slug}.tacet"))
         });
         match to_tacet_string(&self.document).and_then(|s| {
             fs::write(&target, s).map_err(|e| tacet_format::FormatError::Serialize(e.to_string()))
@@ -545,7 +597,7 @@ impl TacetStudio {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect::<String>();
-        let out_path = std::env::temp_dir().join(format!("{slug}.svg"));
+        let out_path = Self::default_export_dir().join(format!("{slug}.svg"));
         match fs::write(&out_path, svg) {
             Ok(()) => {
                 self.status_toast = format!("Exported vector SVG -> {}", out_path.display());
@@ -567,7 +619,7 @@ impl TacetStudio {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect::<String>();
-        let out_path = std::env::temp_dir().join(format!("{slug}.abc"));
+        let out_path = Self::default_export_dir().join(format!("{slug}.abc"));
         match fs::write(&out_path, abc) {
             Ok(()) => {
                 self.status_toast = format!("Exported ABC -> {}", out_path.display());
@@ -933,6 +985,14 @@ impl TacetStudio {
                     .px_1()
                     .child(diag_text),
             );
+        } else {
+            ribbon = ribbon.child(
+                div()
+                    .text_xs()
+                    .text_color(palette.text_muted)
+                    .px_1()
+                    .child("Quick guide: type notes live (e.g. c4 d8 e f# g2) · | or Tab next bar · Shift+Tab prev · Cmd+Enter Play/Stop · Drag note or Alt+↑/↓ transpose"),
+            );
         }
         ribbon
     }
@@ -1102,22 +1162,27 @@ impl Render for TacetStudio {
             .border_color(palette.border)
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap_3()
+            .gap_x_3()
+            .gap_y_1p5()
             .child(
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
                     .child(
                         div()
+                            .mr_1()
                             .text_base()
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(palette.text_primary)
                             .child("Tacet"),
                     )
+                    .child(self.render_preset_pill("New Blank", SamplePreset::BlankScore, cx))
                     .child(self.render_preset_pill("Autumn Leaves", SamplePreset::AutumnLeaves, cx))
                     .child(self.render_preset_pill("Ode to Joy", SamplePreset::OdeToJoy, cx))
                     .child(self.render_preset_pill(
@@ -1130,6 +1195,7 @@ impl Render for TacetStudio {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .gap_1p5()
                     .child(self.render_mode_pill(AuthoringMode::LilyRelative, cx))
@@ -1164,9 +1230,9 @@ impl Render for TacetStudio {
                                 }),
                             )
                             .child(if self.source_view_mode {
-                                "Score (Cmd+/)"
+                                "Score (⌘/)"
                             } else {
-                                "Source (Cmd+/)"
+                                "Source (⌘/)"
                             }),
                     )
                     .child(
@@ -1217,9 +1283,9 @@ impl Render for TacetStudio {
                                 }),
                             )
                             .child(if playback.is_playing {
-                                "■ Stop"
+                                "■ Stop (⌘↵)"
                             } else {
-                                "▶ Play"
+                                "▶ Play (⌘↵)"
                             }),
                     )
                     .child(
@@ -1257,6 +1323,24 @@ impl Render for TacetStudio {
                                 }),
                             )
                             .child("+ Bar"),
+                    )
+                    .child(
+                        div()
+                            .id("btn-del-bar")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(palette.pill_bg)
+                            .text_color(palette.text_primary)
+                            .text_xs()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.delete_last_measure(window, cx);
+                                }),
+                            )
+                            .child("- Bar"),
                     )
                     .child(
                         div()
@@ -1339,6 +1423,7 @@ impl Render for TacetStudio {
                         None
                     },
                     playback_cursor_sp: sys_cursor,
+                    system_bounds_sink: self.system_origins.clone(),
                 };
 
                 let sys_w = px(sys.width_sp * self.px_per_sp);
@@ -1354,12 +1439,11 @@ impl Render for TacetStudio {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            // Approximate local origin using recorded system bounds when available.
                             let origin = this
                                 .system_origins
-                                .iter()
-                                .find(|(i, _)| *i == sys_idx)
-                                .map(|(_, b)| b.origin)
+                                .lock()
+                                .ok()
+                                .and_then(|m| m.get(&sys_idx).map(|b| b.origin))
                                 .unwrap_or_else(|| point(px(0.0), px(0.0)));
                             let local = point(ev.position.x - origin.x, ev.position.y - origin.y);
                             this.handle_system_click(sys_idx, local, window, cx);
@@ -1369,9 +1453,9 @@ impl Render for TacetStudio {
                         if this.active_drag.is_some() {
                             let origin = this
                                 .system_origins
-                                .iter()
-                                .find(|(i, _)| *i == sys_idx)
-                                .map(|(_, b)| b.origin)
+                                .lock()
+                                .ok()
+                                .and_then(|m| m.get(&sys_idx).map(|b| b.origin))
                                 .unwrap_or_else(|| point(px(0.0), px(0.0)));
                             let local = point(ev.position.x - origin.x, ev.position.y - origin.y);
                             this.handle_system_mouse_move(local, window, cx);
@@ -1382,31 +1466,6 @@ impl Render for TacetStudio {
                         cx.listener(|this, _: &MouseUpEvent, _, _| {
                             this.active_drag = None;
                         }),
-                    )
-                    .child(
-                        gpui::canvas(
-                            {
-                                let entity = cx.entity().downgrade();
-                                move |bounds, _window, cx| {
-                                    if let Some(view) = entity.upgrade() {
-                                        view.update(cx, |this, _| {
-                                            if let Some(slot) = this
-                                                .system_origins
-                                                .iter_mut()
-                                                .find(|(i, _)| *i == sys_idx)
-                                            {
-                                                slot.1 = bounds;
-                                            } else {
-                                                this.system_origins.push((sys_idx, bounds));
-                                            }
-                                        });
-                                    }
-                                }
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .size_full(),
                     )
                     .child(sys_elem);
 
@@ -1618,6 +1677,11 @@ impl Render for TacetStudio {
                     cx.notify();
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &DeleteLastMeasureAction, window, cx| {
+                    this.delete_last_measure(window, cx);
+                }),
+            )
             .child(top_bar)
             .child(
                 div()
