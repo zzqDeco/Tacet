@@ -5059,12 +5059,15 @@ dependencies = [
 
 [[package]]
 name = "tacet-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
  "num-rational",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "tacet-audio",
  "tacet-authoring-api",
  "tacet-dialects",
@@ -5076,7 +5079,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-audio"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "cpal",
@@ -5088,7 +5091,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-authoring-api"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bitflags",
  "num-rational",
@@ -5098,7 +5101,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-dialects"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bitflags",
  "num-rational",
@@ -5108,7 +5111,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-engraving"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "num-rational",
  "serde",
@@ -5121,7 +5124,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-format"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "num-rational",
  "serde",
@@ -5132,7 +5135,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-ir"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bitflags",
  "num-rational",

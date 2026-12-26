@@ -580,16 +580,18 @@ fn token_has_explicit_octave_anchor(tok: &str) -> bool {
     if tok.contains('@') || tok.contains('/') {
         return true;
     }
-    let mut rest = &tok[1.min(tok.len())..];
+    let mut chars = tok.chars();
+    let _first_letter = chars.next();
+    let mut rest = chars.as_str();
     for prefix in ["isis", "eses", "is", "es", "##", "bb", "#", "b"] {
         if let Some(r) = rest.strip_prefix(prefix) {
             rest = r;
             break;
         }
     }
-    if let Some(first_ch) = rest.chars().next() {
-        let next_is_digit = rest[1..]
-            .chars()
+    let mut rest_chars = rest.chars();
+    if let Some(first_ch) = rest_chars.next() {
+        let next_is_digit = rest_chars
             .next()
             .map(|c| c.is_ascii_digit())
             .unwrap_or(false);
@@ -602,10 +604,11 @@ fn token_has_explicit_octave_anchor(tok: &str) -> bool {
 
 /// Rewrites `'` / `,` octave marks on a relative-pitch note token by `delta_octaves`.
 fn adjust_token_octave_marks(tok: &str, delta_octaves: i32) -> String {
-    if tok.is_empty() {
+    let mut chars = tok.chars();
+    let Some(first_ch) = chars.next() else {
         return tok.to_owned();
-    }
-    let mut split = 1usize; // after pitch letter
+    };
+    let mut split = first_ch.len_utf8();
     let rest = &tok[split..];
     for prefix in ["isis", "eses", "is", "es", "##", "bb", "#", "b"] {
         if rest.starts_with(prefix) {
@@ -622,11 +625,11 @@ fn adjust_token_octave_marks(tok: &str, delta_octaves: i32) -> String {
         match ch {
             '\'' => {
                 current_shift += 1;
-                marks_end = idx + 1;
+                marks_end = idx + ch.len_utf8();
             }
             ',' => {
                 current_shift -= 1;
-                marks_end = idx + 1;
+                marks_end = idx + ch.len_utf8();
             }
             _ => break,
         }

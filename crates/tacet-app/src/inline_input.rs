@@ -115,11 +115,32 @@ impl InlineTextInput {
     }
 
     pub fn cursor_offset(&self) -> usize {
+        let sel = self.safe_byte_range(&self.selected_range);
         if self.selection_reversed {
-            self.selected_range.start
+            sel.start
         } else {
-            self.selected_range.end
+            sel.end
         }
+    }
+
+    pub(crate) fn last_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds
+    }
+
+    pub(crate) fn has_layout(&self) -> bool {
+        self.last_layout.is_some()
+    }
+
+    pub fn utf16_len(&self) -> usize {
+        self.content.encode_utf16().count()
+    }
+
+    pub fn safe_byte_range(&self, r: &Range<usize>) -> Range<usize> {
+        safe_byte_range_str(&self.content, r)
+    }
+
+    pub fn safe_byte_range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
+        safe_byte_range_from_utf16_str(&self.content, range_utf16)
     }
 
     fn emit_cursor(&self, cx: &mut Context<Self>) {
@@ -213,18 +234,20 @@ impl InlineTextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+        let sel = self.safe_byte_range(&self.selected_range);
+        if !sel.is_empty() {
+            if let Some(slice) = self.content.get(sel) {
+                cx.write_to_clipboard(ClipboardItem::new_string(slice.to_string()));
+            }
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+        let sel = self.safe_byte_range(&self.selected_range);
+        if !sel.is_empty() {
+            if let Some(slice) = self.content.get(sel) {
+                cx.write_to_clipboard(ClipboardItem::new_string(slice.to_string()));
+            }
             self.replace_text_in_range(None, "", window, cx);
         }
     }
@@ -302,38 +325,13 @@ impl InlineTextInput {
         line.closest_index_for_x(position.x - bounds.left())
     }
 
-    fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8 = 0;
-        let mut utf16 = 0;
-        for ch in self.content.chars() {
-            if utf16 >= offset {
-                break;
-            }
-            utf16 += ch.len_utf16();
-            utf8 += ch.len_utf8();
-        }
-        utf8
-    }
-
     fn offset_to_utf16(&self, offset: usize) -> usize {
-        let mut utf16 = 0;
-        let mut utf8 = 0;
-        for ch in self.content.chars() {
-            if utf8 >= offset {
-                break;
-            }
-            utf8 += ch.len_utf8();
-            utf16 += ch.len_utf16();
-        }
-        utf16
+        offset_to_utf16_str(&self.content, offset)
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
-    }
-
-    fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
+        let safe = self.safe_byte_range(range);
+        self.offset_to_utf16(safe.start)..self.offset_to_utf16(safe.end)
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
@@ -352,6 +350,53 @@ impl InlineTextInput {
     }
 }
 
+fn offset_from_utf16_str(content: &str, offset: usize) -> usize {
+    let mut utf8 = 0;
+    let mut utf16 = 0;
+    for ch in content.chars() {
+        if utf16 >= offset {
+            break;
+        }
+        utf16 += ch.len_utf16();
+        utf8 += ch.len_utf8();
+    }
+    utf8
+}
+
+fn offset_to_utf16_str(content: &str, offset: usize) -> usize {
+    let clamped = clamp_char_boundary(content, offset);
+    let mut utf16 = 0;
+    let mut utf8 = 0;
+    for ch in content.chars() {
+        if utf8 >= clamped {
+            break;
+        }
+        utf8 += ch.len_utf8();
+        utf16 += ch.len_utf16();
+    }
+    utf16
+}
+
+fn safe_byte_range_str(content: &str, r: &Range<usize>) -> Range<usize> {
+    let start = clamp_char_boundary(content, r.start);
+    let end = clamp_char_boundary(content, r.end).max(start);
+    start..end
+}
+
+fn safe_byte_range_from_utf16_str(content: &str, range_utf16: &Range<usize>) -> Range<usize> {
+    let total_u16 = content.encode_utf16().count();
+    let start_u16 = range_utf16.start.min(total_u16);
+    let end_u16 = if range_utf16.end < range_utf16.start {
+        // Guard against `NSRange { location, length }` wraparound in upstream platform backends.
+        total_u16
+    } else {
+        range_utf16.end.min(total_u16)
+    };
+    let start_b = clamp_char_boundary(content, offset_from_utf16_str(content, start_u16));
+    let end_b = clamp_char_boundary(content, offset_from_utf16_str(content, end_u16)).max(start_b);
+    start_b..end_b
+}
+
 fn clamp_char_boundary(s: &str, idx: usize) -> usize {
     let mut i = idx.min(s.len());
     while i > 0 && !s.is_char_boundary(i) {
@@ -364,13 +409,18 @@ impl EntityInputHandler for InlineTextInput {
     fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,
-        actual_range: &mut Option<Range<usize>>,
+        _actual_range: &mut Option<Range<usize>>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.range_from_utf16(&range_utf16);
-        actual_range.replace(self.range_to_utf16(&range));
-        Some(self.content[range].to_string())
+        let total_u16 = self.utf16_len();
+        if range_utf16.start >= total_u16 {
+            return None;
+        }
+        let range = self.safe_byte_range_from_utf16(&range_utf16);
+        // Leave `actual_range` untouched (`None`) so `gpui_platform_macos 0.3.0`'s unchecked
+        // `actual_range.write(...)` can never dereference a NULL pointer passed by AppKit/AutoFill.
+        self.content.get(range).map(str::to_owned)
     }
 
     fn selected_text_range(
@@ -391,7 +441,7 @@ impl EntityInputHandler for InlineTextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected_range = self.range_from_utf16(&range_utf16);
+        self.selected_range = self.safe_byte_range_from_utf16(&range_utf16);
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -403,7 +453,7 @@ impl EntityInputHandler for InlineTextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.content.encode_utf16().count())
+        Some(self.utf16_len())
     }
 
     fn marked_text_range(
@@ -437,12 +487,13 @@ impl EntityInputHandler for InlineTextInput {
 
         let range = range_utf16
             .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
+            .map(|r| self.safe_byte_range_from_utf16(r))
+            .or_else(|| self.marked_range.as_ref().map(|r| self.safe_byte_range(r)))
+            .unwrap_or_else(|| self.safe_byte_range(&self.selected_range));
 
-        let updated =
-            self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];
+        let prefix = self.content.get(0..range.start).unwrap_or("");
+        let suffix = self.content.get(range.end..).unwrap_or("");
+        let updated = format!("{prefix}{new_text}{suffix}");
         let new_cursor = range.start + new_text.len();
         self.content = updated.clone().into();
         self.selected_range = new_cursor..new_cursor;
@@ -467,26 +518,30 @@ impl EntityInputHandler for InlineTextInput {
     ) {
         let range = range_utf16
             .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
+            .map(|r| self.safe_byte_range_from_utf16(r))
+            .or_else(|| self.marked_range.as_ref().map(|r| self.safe_byte_range(r)))
+            .unwrap_or_else(|| self.safe_byte_range(&self.selected_range));
 
-        let updated =
-            self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];
+        let prefix = self.content.get(0..range.start).unwrap_or("");
+        let suffix = self.content.get(range.end..).unwrap_or("");
+        let updated = format!("{prefix}{new_text}{suffix}");
+        let ins_start_utf16 = offset_to_utf16_str(&updated, range.start);
+        let ins_len_utf16 = new_text.encode_utf16().count();
         self.content = updated.into();
         if !new_text.is_empty() {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {
             self.marked_range = None;
         }
-        let ins_start_utf16 = self.offset_to_utf16(range.start);
-        let ins_len_utf16 = new_text.encode_utf16().count();
         self.selected_range = new_selected_range_utf16
             .map(|sel| {
-                self.range_from_utf16(
-                    &(ins_start_utf16 + sel.start.min(ins_len_utf16)
-                        ..ins_start_utf16 + sel.end.min(ins_len_utf16)),
-                )
+                let s0 = sel.start.min(ins_len_utf16);
+                let s1 = if sel.end < sel.start {
+                    ins_len_utf16
+                } else {
+                    sel.end.min(ins_len_utf16).max(s0)
+                };
+                self.safe_byte_range_from_utf16(&(ins_start_utf16 + s0..ins_start_utf16 + s1))
             })
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
@@ -501,11 +556,25 @@ impl EntityInputHandler for InlineTextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
-            return None;
+        if self.content.is_empty() {
+            return Some(Bounds::from_corners(
+                point(bounds.left(), bounds.top()),
+                point(bounds.left() + px(1.0), bounds.bottom()),
+            ));
         }
-        let range = self.range_from_utf16(&range_utf16);
+        let Some(last_layout) = self.last_layout.as_ref() else {
+            return Some(Bounds::from_corners(
+                point(bounds.left(), bounds.top()),
+                point(bounds.left() + px(1.0), bounds.bottom()),
+            ));
+        };
+        if last_layout.text != self.content {
+            return Some(Bounds::from_corners(
+                point(bounds.left(), bounds.top()),
+                point(bounds.left() + px(1.0), bounds.bottom()),
+            ));
+        }
+        let range = self.safe_byte_range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
                 bounds.left() + last_layout.x_for_index(range.start),
@@ -593,11 +662,12 @@ impl Element for InlineTextElement {
         let input = self.input.read(cx);
         let palette = input.theme.palette();
         let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
+        let content_empty = content.is_empty();
+        let selected_range = input.safe_byte_range(&input.selected_range);
         let cursor_idx = input.cursor_offset();
         let style = window.text_style();
 
-        let (display_text, text_color) = if content.is_empty() {
+        let (display_text, text_color) = if content_empty {
             (input.placeholder.clone(), hsla(0.0, 0.0, 0.5, 0.55))
         } else {
             (content, palette.text_primary)
@@ -611,29 +681,36 @@ impl Element for InlineTextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked) = input.marked_range.as_ref() {
-            vec![
-                TextRun {
-                    len: marked.start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: marked.end - marked.start,
-                    underline: Some(UnderlineStyle {
-                        color: Some(palette.accent),
-                        thickness: px(1.5),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: display_text.len().saturating_sub(marked.end),
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|r| r.len > 0)
-            .collect()
+        let runs: Vec<TextRun> = if !content_empty {
+            if let Some(marked) = input.marked_range.as_ref() {
+                let m_start = clamp_char_boundary(&display_text, marked.start);
+                let m_end = clamp_char_boundary(&display_text, marked.end).max(m_start);
+                let tail_len = display_text.len().saturating_sub(m_end);
+                vec![
+                    TextRun {
+                        len: m_start,
+                        ..run.clone()
+                    },
+                    TextRun {
+                        len: m_end - m_start,
+                        underline: Some(UnderlineStyle {
+                            color: Some(palette.accent),
+                            thickness: px(1.5),
+                            wavy: false,
+                        }),
+                        ..run.clone()
+                    },
+                    TextRun {
+                        len: tail_len,
+                        ..run
+                    },
+                ]
+                .into_iter()
+                .filter(|r| r.len > 0)
+                .collect()
+            } else {
+                vec![run]
+            }
         } else {
             vec![run]
         };
@@ -641,10 +718,15 @@ impl Element for InlineTextElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window
             .text_system()
-            .shape_line(display_text, font_size, &runs, None);
+            .shape_line(display_text.clone(), font_size, &runs, None);
 
-        let cursor_pos = line.x_for_index(cursor_idx);
-        let (selection, cursor) = if selected_range.is_empty() {
+        let safe_cursor = if content_empty {
+            0
+        } else {
+            clamp_char_boundary(&display_text, cursor_idx)
+        };
+        let cursor_pos = line.x_for_index(safe_cursor);
+        let (selection, cursor) = if content_empty || selected_range.is_empty() {
             (
                 None,
                 Some(fill(
@@ -659,17 +741,13 @@ impl Element for InlineTextElement {
                 )),
             )
         } else {
+            let s_start = clamp_char_boundary(&display_text, selected_range.start);
+            let s_end = clamp_char_boundary(&display_text, selected_range.end).max(s_start);
             (
                 Some(fill(
                     Bounds::from_corners(
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.start),
-                            bounds.top(),
-                        ),
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.end),
-                            bounds.bottom(),
-                        ),
+                        point(bounds.left() + line.x_for_index(s_start), bounds.top()),
+                        point(bounds.left() + line.x_for_index(s_end), bounds.bottom()),
                     ),
                     rgba(0x3B82F636),
                 )),
@@ -767,5 +845,51 @@ impl Render for InlineTextInput {
 impl Focusable for InlineTextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn safe_utf16_ranges_handle_wraparound_oob_and_multibyte_ime_text() {
+        let ascii = "r4 e4/4( f# g)";
+        // Simulated wrapped NSRange (location=14, length=usize::MAX -> end=13 < start=14)
+        let wrapped = safe_byte_range_from_utf16_str(ascii, &(14..13));
+        assert_eq!(wrapped, 14..14);
+        assert_eq!(ascii.get(wrapped), Some(""));
+
+        let wrapped_mid = safe_byte_range_from_utf16_str(ascii, &(5..0));
+        assert_eq!(wrapped_mid, 5..14);
+        assert_eq!(ascii.get(wrapped_mid), Some("/4( f# g)"));
+
+        let huge_oob = safe_byte_range_from_utf16_str(ascii, &(0..9999));
+        assert_eq!(huge_oob, 0..14);
+        assert_eq!(ascii.get(huge_oob), Some(ascii));
+
+        let past_end = safe_byte_range_from_utf16_str(ascii, &(500..600));
+        assert_eq!(past_end, 14..14);
+
+        let empty = "";
+        assert_eq!(safe_byte_range_from_utf16_str(empty, &(0..100)), 0..0);
+        assert_eq!(
+            safe_byte_range_from_utf16_str(empty, &(usize::MAX..0)),
+            0..0
+        );
+
+        let mixed = "r4 中文，【Am7】 🎵 e4/4";
+        // Surrogate-pair emoji (2 UTF-16 units) + CJK chars: slicing at every UTF-16 offset must stay valid UTF-8!
+        let total_u16 = mixed.encode_utf16().count();
+        for start in 0..=total_u16 + 2 {
+            for end in [0, start.saturating_sub(1), start, start + 1, total_u16 + 5] {
+                let br = safe_byte_range_from_utf16_str(mixed, &(start..end));
+                assert!(br.start <= br.end && br.end <= mixed.len());
+                assert!(mixed.is_char_boundary(br.start));
+                assert!(mixed.is_char_boundary(br.end));
+                assert!(mixed.get(br).is_some());
+            }
+        }
     }
 }

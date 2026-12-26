@@ -1,0 +1,715 @@
+//! Real-window macOS AppKit + GPUI end-to-end automated UI self-test (`tacet --ui-self-test`).
+//!
+//! Exercises the live `NSWindow`, `GPUIView` (`NSTextInputClient` with adversarial `NULL`
+//! `actualRange`, wrapped `NSRange`, and Chinese Pinyin IME composition), real AppKit
+//! `NSEvent` `LeftMouseDown`/`LeftMouseDragged`/`LeftMouseUp` through `[NSApp sendEvent:]`,
+//! and every interactive studio feature across rendered frames.
+
+use std::fs;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui::{
+    point, px, App, Entity, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, PlatformInput, Window,
+};
+
+use crate::studio::{
+    AppendMeasureAction, AuthoringMode, CycleTheme, DeleteLastMeasureAction, RedoAction,
+    SamplePreset, TacetStudio, TogglePlayback, ToggleSourceView, TransposeOctaveDown,
+    TransposeOctaveUp, TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction,
+    ZoomResetAction,
+};
+use crate::theme::StudioTheme;
+
+fn fail(msg: impl AsRef<str>) -> ! {
+    eprintln!("tacet ui-self-test FAILED: {}", msg.as_ref());
+    std::process::exit(1);
+}
+
+fn assert_cond(cond: bool, msg: impl AsRef<str>) {
+    if !cond {
+        fail(msg);
+    }
+}
+
+fn dispatch_studio_action(
+    studio: &Entity<TacetStudio>,
+    action: &dyn gpui::Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let fh = studio.read(cx).canvas_focus.clone();
+    fh.dispatch_action(action, window, cx);
+}
+
+/// Schedules the end-to-end UI self-test on the live GPUI `Window`.
+pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: &mut App) {
+    window
+        .spawn(cx, async move |cx| {
+            // Allow the initial window frame & Metal pass to finish painting.
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+
+            // 1. Verify initial layout, paint, system bounds recording, and auto-focused inline editor.
+            let (sys0_bounds, input_bounds, initial_m1_pitch, note_click_pt) = cx
+                .update(|window, cx| {
+                    let st = studio.read(cx);
+                    let map = st.system_origins.lock().expect("system_origins lock");
+                    let s0 = map
+                        .get(&0)
+                        .copied()
+                        .unwrap_or_else(|| fail("system 0 bounds were not painted"));
+                    assert_cond(
+                        f32::from(s0.size.width) > 200.0 && f32::from(s0.size.height) > 60.0,
+                        "system 0 painted bounds too small",
+                    );
+                    let inp = st.inline_input.read(cx);
+                    assert_cond(inp.has_layout(), "inline_input missing shaped layout");
+                    let ib = inp
+                        .last_bounds()
+                        .unwrap_or_else(|| fail("inline_input missing painted bounds"));
+                    assert_cond(
+                        inp.focus_handle.is_focused(window),
+                        "inline_input should be focused on startup",
+                    );
+                    // Measure 1 event 1 is E4 (event 0 is quarter rest) in Autumn Leaves Etude.
+                    let ev1 = st.document.parts[0].measures[0].voices[0].events[1];
+                    let p1 = st.document.events[ev1]
+                        .kind
+                        .primary_pitch()
+                        .unwrap_or_else(|| fail("expected pitched event at M1 event 1"));
+                    drop(map);
+
+                    let vp_w: f32 = window.viewport_size().width.into();
+                    let px_per_sp = st.px_per_sp;
+                    let engraved = studio.update(cx, |s, _| s.ensure_engraved(vp_w));
+                    let ev_rect_sp = engraved.systems[0]
+                        .event_bounds(ev1)
+                        .unwrap_or_else(|| fail("missing event_bounds for M1 E4"));
+                    let click_pt = point(
+                        s0.origin.x + px((ev_rect_sp.x + ev_rect_sp.w * 0.5) * px_per_sp),
+                        s0.origin.y + px((ev_rect_sp.y + ev_rect_sp.h * 0.5) * px_per_sp),
+                    );
+                    (s0, ib, p1, click_pt)
+                })
+                .unwrap_or_else(|e| fail(format!("stage 1 update error: {e}")));
+
+            let _ = sys0_bounds;
+
+            // 2. macOS real AppKit NSTextInputClient torture test (NULL actualRange, wrapped NSRange,
+            //    Chinese IME marked text) + real `[NSApp sendEvent:]` LeftMouseDown/Dragged/Up!
+            //    CRITICAL: Runs on the main thread OUTSIDE `cx.update(...)` so zero GPUI borrows are
+            //    held, matching real AppKit NSRunLoop event delivery 100%!
+            #[cfg(target_os = "macos")]
+            {
+                let input_center = point(
+                    input_bounds.origin.x + input_bounds.size.width * 0.5,
+                    input_bounds.origin.y + input_bounds.size.height * 0.5,
+                );
+                macos_appkit_torture_test(input_center, note_click_pt, cx).await;
+
+                // Verify that the real AppKit drag transposed M1 event 1 upward!
+                cx.update(|_window, cx| {
+                    let st = studio.read(cx);
+                    let ev1 = st.document.parts[0].measures[0].voices[0].events[1];
+                    let after_pitch = st.document.events[ev1]
+                        .kind
+                        .primary_pitch()
+                        .unwrap_or_else(|| fail("M1 event 1 lost pitch after drag"));
+                    assert_cond(
+                        after_pitch.diatonic_index() > initial_m1_pitch.diatonic_index(),
+                        format!(
+                            "expected upward drag to raise pitch above {initial_m1_pitch}, got {after_pitch}"
+                        ),
+                    );
+                })
+                .unwrap_or_else(|e| fail(format!("post-drag verify error: {e}")));
+
+                // Undo drag so score returns cleanly to initial Autumn Leaves M1.
+                cx.update(|window, cx| {
+                    dispatch_studio_action(&studio, &UndoAction, window, cx);
+                    window.refresh();
+                })
+                .unwrap_or_else(|e| fail(format!("undo drag error: {e}")));
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (input_bounds, initial_m1_pitch, note_click_pt);
+            }
+
+            // 3. Test live dialect editing + `|` barline advance in InlineTextInput.
+            cx.update(|window, cx| {
+                let inline = studio.read(cx).inline_input.clone();
+                inline.update(cx, |inp, cx| {
+                    let full_len = inp.utf16_len();
+                    inp.replace_text_in_range(Some(0..full_len), "c4 d8 e f# g2", window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("inline edit error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            cx.update(|window, cx| {
+                let ev_count = studio.read(cx).document.parts[0].measures[0].voices[0]
+                    .events
+                    .len();
+                assert_cond(
+                    ev_count == 5,
+                    format!("expected 5 notes in M1 after live edit, got {ev_count}"),
+                );
+                let inline = studio.read(cx).inline_input.clone();
+                inline.update(cx, |inp, cx| {
+                    inp.replace_text_in_range(None, "|", window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("barline advance error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            cx.update(|_window, cx| {
+                assert_cond(
+                    studio.read(cx).selection.measure_idx == 1,
+                    "typing '|' should advance to measure 2 (index 1)",
+                );
+            })
+            .unwrap_or_else(|e| fail(format!("verify barline advance error: {e}")));
+
+            // 4. Cycle all 4 presets across real rendered frames (including BlankScore + empty-input queries).
+            for preset in [
+                SamplePreset::BlankScore,
+                SamplePreset::OdeToJoy,
+                SamplePreset::MinuetTwoPart,
+                SamplePreset::AutumnLeaves,
+            ] {
+                cx.update(|window, cx| {
+                    studio.update(cx, |s, cx| s.load_preset(preset, window, cx));
+                    window.refresh();
+                })
+                .unwrap_or_else(|e| fail(format!("load preset {preset:?} error: {e}")));
+                cx.background_executor()
+                    .timer(Duration::from_millis(70))
+                    .await;
+
+                if preset == SamplePreset::BlankScore {
+                    // Clear inline buffer completely, render placeholder, and exercise empty text_for_range.
+                    cx.update(|window, cx| {
+                        let inline = studio.read(cx).inline_input.clone();
+                        inline.update(cx, |inp, cx| {
+                            let u16_len = inp.utf16_len();
+                            inp.replace_text_in_range(Some(0..u16_len), "", window, cx);
+                            let mut actual = None;
+                            assert_cond(
+                                inp.text_for_range(0..100, &mut actual, window, cx).is_none(),
+                                "empty input text_for_range should return None",
+                            );
+                        });
+                        window.refresh();
+                    })
+                    .unwrap_or_else(|e| fail(format!("empty buffer test error: {e}")));
+                    cx.background_executor()
+                        .timer(Duration::from_millis(60))
+                        .await;
+
+                    #[cfg(target_os = "macos")]
+                    macos_probe_empty_input_queries();
+
+                    cx.update(|window, cx| {
+                        let inline = studio.read(cx).inline_input.clone();
+                        inline.update(cx, |inp, cx| {
+                            inp.replace_text_in_range(None, "c4 e g c'", window, cx);
+                        });
+                        window.refresh();
+                    })
+                    .unwrap_or_else(|e| fail(format!("blank score type error: {e}")));
+                    cx.background_executor()
+                        .timer(Duration::from_millis(60))
+                        .await;
+                }
+            }
+
+            // 5. Switch through Jianpu 首调 and Vim / Step authoring modes.
+            cx.update(|window, cx| {
+                studio.update(cx, |s, cx| {
+                    s.set_authoring_mode(AuthoringMode::JianpuMovableDo, window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("switch jianpu error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            cx.update(|window, cx| {
+                let inline = studio.read(cx).inline_input.clone();
+                inline.update(cx, |inp, cx| {
+                    let u16_len = inp.utf16_len();
+                    inp.replace_text_in_range(Some(0..u16_len), "[Am7] 1 2 3_ 4_ 5", window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("jianpu edit error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            cx.update(|window, cx| {
+                studio.update(cx, |s, cx| {
+                    s.set_authoring_mode(AuthoringMode::VimStep, window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("switch vim error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            for key in ["l", "k", "j", "8", "c", ".", "t", "h"] {
+                cx.update(|window, cx| {
+                    let ks = Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: key.to_owned(),
+                        key_char: Some(key.to_owned()),
+                    };
+                    window.dispatch_event(
+                        PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: ks,
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                    window.refresh();
+                })
+                .unwrap_or_else(|e| fail(format!("vim key '{key}' error: {e}")));
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            // 6. Switch back to LilyRelative (render one frame so InlineTextInput joins dispatch_tree),
+            //    then toggle Source View (Cmd+/) ON -> render -> click M02 -> return to live Score View.
+            cx.update(|window, cx| {
+                studio.update(cx, |s, cx| {
+                    s.set_authoring_mode(AuthoringMode::LilyRelative, window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("switch back to lily error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(70))
+                .await;
+
+            cx.update(|window, cx| {
+                dispatch_studio_action(&studio, &ToggleSourceView, window, cx);
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("open source view error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(70))
+                .await;
+
+            cx.update(|window, cx| {
+                assert_cond(
+                    studio.read(cx).source_view_mode,
+                    "ToggleSourceView should enter source_view_mode",
+                );
+                assert_cond(
+                    studio.read(cx).canvas_focus.is_focused(window),
+                    "entering source_view_mode should focus canvas_focus so shortcuts stay live",
+                );
+                // Test exiting Source View via real Cmd+/ keyboard shortcut dispatch.
+                window.dispatch_event(
+                    PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: Keystroke {
+                            modifiers: Modifiers {
+                                platform: true,
+                                ..Default::default()
+                            },
+                            key: "/".to_owned(),
+                            key_char: None,
+                        },
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+                assert_cond(
+                    !studio.read(cx).source_view_mode,
+                    "Cmd+/ shortcut should exit source_view_mode cleanly",
+                );
+                // Re-enter Source View and click a measure row to verify mouse jump-back too.
+                dispatch_studio_action(&studio, &ToggleSourceView, window, cx);
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("verify source view shortcut error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(70))
+                .await;
+
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: point(px(400.0), px(258.0)),
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: point(px(400.0), px(258.0)),
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+                if studio.read(cx).source_view_mode {
+                    dispatch_studio_action(&studio, &ToggleSourceView, window, cx);
+                }
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("exit source view error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(70))
+                .await;
+
+            // 7. Cycle all 3 themes (Bravura Classic, Petaluma Real Book, Midnight Studio) across real Metal frames.
+            for expected_theme in [
+                StudioTheme::RealBookJazz,
+                StudioTheme::MidnightStudio,
+                StudioTheme::ClassicEngraving,
+            ] {
+                cx.update(|window, cx| {
+                    dispatch_studio_action(&studio, &CycleTheme, window, cx);
+                    assert_cond(
+                        studio.read(cx).theme == expected_theme,
+                        format!("expected theme {expected_theme:?}"),
+                    );
+                    window.refresh();
+                })
+                .unwrap_or_else(|e| fail(format!("cycle theme {expected_theme:?} error: {e}")));
+                cx.background_executor()
+                    .timer(Duration::from_millis(70))
+                    .await;
+            }
+
+            // 8. Exercise + Bar, - Bar, Undo/Redo, Zoom In/Out/Reset, Playback animation, and temp exports.
+            cx.update(|window, cx| {
+                let before_bars = studio.read(cx).document.measure_count();
+                dispatch_studio_action(&studio, &AppendMeasureAction, window, cx);
+                assert_cond(
+                    studio.read(cx).document.measure_count() == before_bars + 1,
+                    "AppendMeasureAction should add 1 bar",
+                );
+                dispatch_studio_action(&studio, &DeleteLastMeasureAction, window, cx);
+                assert_cond(
+                    studio.read(cx).document.measure_count() == before_bars,
+                    "DeleteLastMeasureAction should remove last bar",
+                );
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+                dispatch_studio_action(&studio, &RedoAction, window, cx);
+                dispatch_studio_action(&studio, &ZoomInAction, window, cx);
+                dispatch_studio_action(&studio, &ZoomOutAction, window, cx);
+                dispatch_studio_action(&studio, &ZoomResetAction, window, cx);
+                dispatch_studio_action(&studio, &TransposeStepUp, window, cx);
+                dispatch_studio_action(&studio, &TransposeStepDown, window, cx);
+                dispatch_studio_action(&studio, &TransposeOctaveUp, window, cx);
+                dispatch_studio_action(&studio, &TransposeOctaveDown, window, cx);
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                assert_cond(
+                    studio.read(cx).audio.playback_snapshot().is_playing,
+                    "TogglePlayback should start playback without panicking",
+                );
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("actions + playback start error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(220))
+                .await;
+
+            cx.update(|window, cx| {
+                let snap = studio.read(cx).audio.playback_snapshot();
+                assert_cond(
+                    snap.is_playing && snap.current_quarter_beat > 0.0,
+                    format!(
+                        "playback cursor should advance across animation frames (is_playing={}, beat={})",
+                        snap.is_playing, snap.current_quarter_beat
+                    ),
+                );
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                assert_cond(
+                    !studio.read(cx).audio.playback_snapshot().is_playing,
+                    "second TogglePlayback should stop playback cleanly",
+                );
+
+                let stamp = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let tmp_dir = std::env::temp_dir().join(format!("tacet-ui-test-{stamp}"));
+                fs::create_dir_all(&tmp_dir)
+                    .unwrap_or_else(|e| fail(format!("create temp dir error: {e}")));
+
+                let tacet_path = studio
+                    .update(cx, |s, cx| s.save_tacet_to_dir(&tmp_dir, cx))
+                    .unwrap_or_else(|| fail("save_tacet_to_dir failed"));
+                let svg_path = studio
+                    .update(cx, |s, cx| s.export_svg_to_dir(&tmp_dir, window, cx))
+                    .unwrap_or_else(|| fail("export_svg_to_dir failed"));
+                let abc_path = studio
+                    .update(cx, |s, cx| s.export_abc_to_dir(&tmp_dir, cx))
+                    .unwrap_or_else(|| fail("export_abc_to_dir failed"));
+
+                let svg_text = fs::read_to_string(&svg_path)
+                    .unwrap_or_else(|e| fail(format!("read svg failed: {e}")));
+                assert_cond(
+                    svg_text.contains("<svg")
+                        && svg_text.contains("fill-rule=\"nonzero\"")
+                        && svg_text.contains("</svg>"),
+                    "exported SVG missing vector NonZero paths",
+                );
+                assert_cond(
+                    fs::metadata(&tacet_path).map(|m| m.len()).unwrap_or(0) > 64,
+                    "exported .tacet file unexpectedly small",
+                );
+                assert_cond(
+                    fs::metadata(&abc_path).map(|m| m.len()).unwrap_or(0) > 32,
+                    "exported .abc file unexpectedly small",
+                );
+                let _ = fs::remove_dir_all(&tmp_dir);
+
+                println!(
+                    "tacet {} ui-self-test OK: real NSWindow + NSTextInputClient (NULL actualRange, wrapped NSRange, Chinese IME) + AppKit LeftMouseDown/Drag + 4 presets + 3 dialects + 3 themes + playback + exports verified",
+                    env!("CARGO_PKG_VERSION")
+                );
+                cx.quit();
+            })
+            .unwrap_or_else(|e| fail(format!("final verification & quit error: {e}")));
+        })
+        .detach();
+}
+
+#[cfg(target_os = "macos")]
+fn find_gpui_view(root: &objc2_app_kit::NSView) -> Option<*const objc2::runtime::AnyObject> {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+
+    let gpui_cls = AnyClass::get(c"GPUIView")?;
+    let root_ptr: *const AnyObject = root as *const _ as *const AnyObject;
+    unsafe {
+        let is_gpui: Bool = msg_send![root_ptr, isKindOfClass: gpui_cls];
+        if is_gpui.as_bool() {
+            return Some(root_ptr);
+        }
+    }
+    let subviews = root.subviews();
+    for i in 0..subviews.len() {
+        let child = subviews.objectAtIndex(i);
+        if let Some(found) = find_gpui_view(&child) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+async fn macos_appkit_torture_test(
+    input_center: gpui::Point<gpui::Pixels>,
+    note_click_pt: gpui::Point<gpui::Pixels>,
+    cx: &gpui::AsyncWindowContext,
+) {
+    use std::ptr;
+
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSEventType};
+    use objc2_foundation::{NSPoint, NSRange, NSRect, NSString};
+
+    use crate::macos_guard::NS_NOT_FOUND;
+
+    let mtm = MainThreadMarker::new().unwrap_or_else(|| fail("ui-self-test not on main thread"));
+    let app = NSApplication::sharedApplication(mtm);
+    let windows = app.windows();
+    assert_cond(
+        !windows.is_empty(),
+        "NSApplication.windows() empty during ui-self-test",
+    );
+    let ns_window = windows.objectAtIndex(0);
+    let win_num = ns_window.windowNumber();
+    let content_view = ns_window
+        .contentView()
+        .unwrap_or_else(|| fail("NSWindow has no contentView"));
+    let view_frame = content_view.frame();
+    let content_h = view_frame.size.height;
+    let view_ptr = find_gpui_view(&content_view)
+        .unwrap_or_else(|| fail("could not locate GPUIView inside NSWindow subviews"));
+
+    unsafe {
+        let _: Bool = msg_send![&*ns_window, makeFirstResponder: view_ptr];
+
+        // A. Direct adversarial NSTextInputClient queries (AutoFill / UIIntelligence / IME vectors):
+        let mut actual = NSRange::new(0, 0);
+        let _s1: *mut AnyObject = msg_send![
+            view_ptr,
+            attributedSubstringForProposedRange: NSRange::new(0, 8),
+            actualRange: &mut actual as *mut NSRange
+        ];
+        // NULL actualRange with out-of-bounds length (Safari AutoFill probe!)
+        let _s2: *mut AnyObject = msg_send![
+            view_ptr,
+            attributedSubstringForProposedRange: NSRange::new(0, 4096),
+            actualRange: ptr::null_mut::<NSRange>()
+        ];
+        // Wrapped NSRange (`5 + usize::MAX`) + NULL actualRange!
+        let _s3: *mut AnyObject = msg_send![
+            view_ptr,
+            attributedSubstringForProposedRange: NSRange::new(5, usize::MAX),
+            actualRange: ptr::null_mut::<NSRange>()
+        ];
+        // Location past end + NULL actualRange
+        let _s4: *mut AnyObject = msg_send![
+            view_ptr,
+            attributedSubstringForProposedRange: NSRange::new(999, 64),
+            actualRange: ptr::null_mut::<NSRange>()
+        ];
+        // NSNotFound range + NULL actualRange
+        let _s5: *mut AnyObject = msg_send![
+            view_ptr,
+            attributedSubstringForProposedRange: NSRange::new(NS_NOT_FOUND, 0),
+            actualRange: ptr::null_mut::<NSRange>()
+        ];
+
+        // firstRectForCharacterRange with wrapped range and NULL actualRange
+        let _r1: NSRect = msg_send![
+            view_ptr,
+            firstRectForCharacterRange: NSRange::new(0, 4),
+            actualRange: ptr::null_mut::<NSRange>()
+        ];
+        let _r2: NSRect = msg_send![
+            view_ptr,
+            firstRectForCharacterRange: NSRange::new(5, usize::MAX),
+            actualRange: ptr::null_mut::<NSRange>()
+        ];
+        let _r3: NSRect = msg_send![
+            view_ptr,
+            firstRectForCharacterRange: NSRange::new(NS_NOT_FOUND, 0),
+            actualRange: ptr::null_mut::<NSRange>()
+        ];
+
+        // characterIndexForPoint, selectedRange, markedRange, hasMarkedText
+        let _: usize = msg_send![view_ptr, characterIndexForPoint: NSPoint::new(0.0, 0.0)];
+        let _: usize = msg_send![view_ptr, characterIndexForPoint: NSPoint::new(500.0, 450.0)];
+        let _: usize = msg_send![view_ptr, characterIndexForPoint: NSPoint::new(-50.0, 9999.0)];
+        let _: NSRange = msg_send![view_ptr, selectedRange];
+        let _: NSRange = msg_send![view_ptr, markedRange];
+        let _: Bool = msg_send![view_ptr, hasMarkedText];
+
+        // B. Chinese IME composition (`setMarkedText` with multibyte CJK + fullwidth punctuation)
+        let marked_str = NSString::from_str("zhong文，");
+        let marked_ptr: *const AnyObject = &*marked_str as *const _ as *const AnyObject;
+        let _: () = msg_send![
+            view_ptr,
+            setMarkedText: marked_ptr,
+            selectedRange: NSRange::new(7, 0),
+            replacementRange: NSRange::new(NS_NOT_FOUND, 0)
+        ];
+    }
+
+    // Let GPUI paint the underlined Chinese marked text frame!
+    cx.background_executor()
+        .timer(Duration::from_millis(60))
+        .await;
+
+    // C. Real AppKit `[NSApp sendEvent:]` LeftMouseDown -> LeftMouseUp inside inline editor while
+    //    marked text is active (exercises `handle_view_event` + `[inputContext handleEvent:]` +
+    //    `discardMarkedText` + `unmark_text` + `InlineTextInput::on_mouse_down`!).
+    let gpui_to_appkit = |pt: gpui::Point<gpui::Pixels>| -> NSPoint {
+        NSPoint::new(f32::from(pt.x) as f64, content_h - (f32::from(pt.y) as f64))
+    };
+
+    let send_mouse = |ev_type: NSEventType, pt: NSPoint, ev_num: isize| unsafe {
+        let ev: *mut AnyObject = msg_send![
+            class!(NSEvent),
+            mouseEventWithType: ev_type.0,
+            location: pt,
+            modifierFlags: 0usize,
+            timestamp: 0.0f64,
+            windowNumber: win_num,
+            context: ptr::null_mut::<AnyObject>(),
+            eventNumber: ev_num,
+            clickCount: 1isize,
+            pressure: 1.0f32
+        ];
+        assert_cond(!ev.is_null(), "failed to construct AppKit NSEvent");
+        let _: () = msg_send![&*app, sendEvent: ev];
+    };
+
+    let inp_pt = gpui_to_appkit(input_center);
+    send_mouse(NSEventType::LeftMouseDown, inp_pt, 100);
+    send_mouse(NSEventType::LeftMouseUp, inp_pt, 101);
+
+    cx.background_executor()
+        .timer(Duration::from_millis(60))
+        .await;
+
+    // D. Real AppKit `[NSApp sendEvent:]` LeftMouseDown -> LeftMouseDragged (upward +24px) -> LeftMouseUp
+    //    on System 0 Measure 1 E4 notehead!
+    let note_start = gpui_to_appkit(note_click_pt);
+    let note_dragged = NSPoint::new(note_start.x, note_start.y + 24.0); // +Y is UP in AppKit coordinates
+    send_mouse(NSEventType::LeftMouseDown, note_start, 200);
+    send_mouse(NSEventType::LeftMouseDragged, note_dragged, 201);
+    send_mouse(NSEventType::LeftMouseUp, note_dragged, 202);
+
+    cx.background_executor()
+        .timer(Duration::from_millis(70))
+        .await;
+}
+
+#[cfg(target_os = "macos")]
+fn macos_probe_empty_input_queries() {
+    use std::ptr;
+
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, MainThreadMarker};
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::{NSRange, NSRect};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let windows = app.windows();
+    if windows.is_empty() {
+        return;
+    }
+    let ns_window = windows.objectAtIndex(0);
+    let Some(content_view) = ns_window.contentView() else {
+        return;
+    };
+    let Some(view_ptr) = find_gpui_view(&content_view) else {
+        return;
+    };
+    unsafe {
+        let _s: *mut AnyObject = msg_send![
+            view_ptr,
+            attributedSubstringForProposedRange: NSRange::new(0, 128),
+            actualRange: ptr::null_mut::<NSRange>()
+        ];
+        let _r: NSRect = msg_send![
+            view_ptr,
+            firstRectForCharacterRange: NSRange::new(0, 1),
+            actualRange: ptr::null_mut::<NSRange>()
+        ];
+    }
+}

@@ -18,9 +18,10 @@ use tacet_ir::{
 pub enum CliAction {
     ExitOk,
     LaunchGui(Option<PathBuf>),
+    LaunchUiSelfTest,
 }
 
-/// Parses CLI arguments and executes headless commands (`--version`, `--smoke-test`, `--export-svg`).
+/// Parses CLI arguments and executes headless commands (`--version`, `--smoke-test`, `--ui-self-test`, `--export-svg`).
 pub fn handle_cli_args() -> Result<CliAction> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
@@ -30,7 +31,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — The Typora of musical scores (Rust + GPUI)\n\n\
-             USAGE:\n  tacet-app [SCORE_FILE]\n  tacet-app --export-svg <INPUT.tacet|INPUT.abc> <OUTPUT.svg>\n  tacet-app --smoke-test\n  tacet-app --version",
+             USAGE:\n  tacet-app [SCORE_FILE]\n  tacet-app --export-svg <INPUT.tacet|INPUT.abc> <OUTPUT.svg>\n  tacet-app --smoke-test\n  tacet-app --ui-self-test\n  tacet-app --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -38,6 +39,9 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--smoke-test") {
         run_headless_smoke_test()?;
         return Ok(CliAction::ExitOk);
+    }
+    if args.iter().any(|a| a == "--ui-self-test") {
+        return Ok(CliAction::LaunchUiSelfTest);
     }
     if let Some(pos) = args.iter().position(|a| a == "--export-svg") {
         let input = args
