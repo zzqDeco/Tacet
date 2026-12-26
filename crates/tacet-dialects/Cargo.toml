@@ -8,5 +8,9 @@ repository.workspace = true
 [dependencies]
 bitflags.workspace = true
 num-rational.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tacet-authoring-api.workspace = true
 tacet-ir.workspace = true
+toml.workspace = true
+wasmi.workspace = true

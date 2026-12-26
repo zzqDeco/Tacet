@@ -9,6 +9,7 @@ use crate::pitch::{DiatonicStep, IrError, Pitch};
 pub enum Clef {
     Treble,
     Bass,
+    Alto,
 }
 
 impl Clef {
@@ -16,6 +17,7 @@ impl Clef {
         match self {
             Self::Treble => "treble",
             Self::Bass => "bass",
+            Self::Alto => "alto",
         }
     }
 
@@ -23,7 +25,24 @@ impl Clef {
         match s.trim().to_ascii_lowercase().as_str() {
             "treble" | "g" | "violin" => Some(Self::Treble),
             "bass" | "f" => Some(Self::Bass),
+            "alto" | "c" | "viola" => Some(Self::Alto),
             _ => None,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Treble => Self::Bass,
+            Self::Bass => Self::Alto,
+            Self::Alto => Self::Treble,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Treble => Self::Alto,
+            Self::Bass => Self::Treble,
+            Self::Alto => Self::Bass,
         }
     }
 }

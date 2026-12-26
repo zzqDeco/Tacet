@@ -21,6 +21,7 @@ pub struct ScoreSystemElement {
     pub palette: ThemePalette,
     pub px_per_sp: f32,
     pub active_measure_frame: Option<RectSp>,
+    pub selected_measure_frames: Vec<RectSp>,
     pub active_note_id: Option<EventId>,
     pub playback_cursor_sp: Option<RectSp>,
     pub system_bounds_sink: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
@@ -128,8 +129,20 @@ impl Element for ScoreSystemElement {
         let origin = bounds.origin;
         let scale = window.scale_factor();
 
-        // 1. Soft rounded spotlight card behind the currently focused measure.
-        if let Some(frame_sp) = self.active_measure_frame {
+        // 1. Soft rounded spotlight card(s) behind selected / range-selected measure(s).
+        if !self.selected_measure_frames.is_empty() {
+            for frame_sp in &self.selected_measure_frames {
+                let b = self.sp_to_bounds(origin, *frame_sp);
+                window.paint_quad(quad(
+                    b,
+                    Corners::all(px(6.0)),
+                    self.palette.accent_soft,
+                    Edges::all(px(1.0)),
+                    self.palette.accent.opacity(0.35),
+                    Default::default(),
+                ));
+            }
+        } else if let Some(frame_sp) = self.active_measure_frame {
             let b = self.sp_to_bounds(origin, frame_sp);
             window.paint_quad(quad(
                 b,

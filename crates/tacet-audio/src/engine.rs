@@ -28,13 +28,15 @@ enum AudioCommand {
     StartTimeline(CompiledTimeline),
     Stop,
     LoadSoundFont(Arc<Vec<u8>>),
+    UseBuiltinPiano,
     Shutdown,
 }
 
 #[derive(Default)]
-struct SharedClock {
+pub(crate) struct SharedClock {
     playing: AtomicBool,
     beat_bits: AtomicU64,
+    pub(crate) metronome: AtomicBool,
 }
 
 impl SharedClock {
@@ -43,7 +45,7 @@ impl SharedClock {
         self.playing.store(playing, Ordering::Release);
     }
 
-    fn snapshot(&self) -> PlaybackSnapshot {
+    pub(crate) fn snapshot(&self) -> PlaybackSnapshot {
         let is_playing = self.playing.load(Ordering::Acquire);
         let current_quarter_beat = f64::from_bits(self.beat_bits.load(Ordering::Relaxed));
         PlaybackSnapshot {
@@ -53,31 +55,82 @@ impl SharedClock {
     }
 }
 
-struct AudioKernel {
-    sample_rate: u32,
-    synth: ActiveSynth,
-    timeline: Option<CompiledTimeline>,
+#[derive(Default)]
+struct ClickOsc {
+    remaining: usize,
+    phase: f32,
+    freq: f32,
+    total: usize,
+}
+
+impl ClickOsc {
+    fn trigger(&mut self, sample_rate: u32, downbeat: bool) {
+        self.freq = if downbeat { 1320.0 } else { 880.0 };
+        self.total = ((sample_rate as f32) * 0.032) as usize;
+        self.remaining = self.total;
+        self.phase = 0.0;
+    }
+
+    fn mix_into(&mut self, left: &mut [f32], right: &mut [f32], sample_rate: u32) {
+        if self.remaining == 0 {
+            return;
+        }
+        let dt = 1.0 / (sample_rate.max(8_000) as f32);
+        let tau = std::f32::consts::TAU;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            if self.remaining == 0 {
+                break;
+            }
+            let env = (self.remaining as f32) / (self.total.max(1) as f32);
+            let env = env * env * 0.28;
+            let s = (self.phase * tau).sin() * env;
+            self.phase = (self.phase + self.freq * dt) % 1.0;
+            *l = (*l + s).clamp(-1.0, 1.0);
+            *r = (*r + s).clamp(-1.0, 1.0);
+            self.remaining -= 1;
+        }
+    }
+}
+
+pub(crate) struct AudioKernel {
+    pub(crate) sample_rate: u32,
+    pub(crate) synth: ActiveSynth,
+    pub(crate) timeline: Option<CompiledTimeline>,
     next_event_idx: usize,
     current_beat: f64,
+    last_click_beat: Option<i64>,
+    click: ClickOsc,
     active_note_offs: Vec<(f64, u8)>,
-    clock: Arc<SharedClock>,
-    left_scratch: Vec<f32>,
-    right_scratch: Vec<f32>,
+    pub(crate) clock: Arc<SharedClock>,
+    pub(crate) left_scratch: Vec<f32>,
+    pub(crate) right_scratch: Vec<f32>,
 }
 
 impl AudioKernel {
-    fn new(sample_rate: u32, clock: Arc<SharedClock>) -> Self {
+    pub(crate) fn new(sample_rate: u32, clock: Arc<SharedClock>) -> Self {
         Self {
             sample_rate: sample_rate.max(8_000),
             synth: ActiveSynth::new_builtin(sample_rate),
             timeline: None,
             next_event_idx: 0,
             current_beat: 0.0,
+            last_click_beat: None,
+            click: ClickOsc::default(),
             active_note_offs: Vec::with_capacity(64),
             clock,
             left_scratch: vec![0.0; 2048],
             right_scratch: vec![0.0; 2048],
         }
+    }
+
+    pub(crate) fn start_timeline(&mut self, tl: CompiledTimeline) {
+        self.synth.all_notes_off();
+        self.active_note_offs.clear();
+        self.current_beat = 0.0;
+        self.last_click_beat = None;
+        self.next_event_idx = 0;
+        self.clock.set(true, tl.start_beat);
+        self.timeline = Some(tl);
     }
 
     fn drain_commands(&mut self, rx: &Receiver<AudioCommand>) -> bool {
@@ -91,20 +144,15 @@ impl AudioKernel {
                     self.synth.note_on(midi, velocity, duration_sec);
                 }
                 AudioCommand::StartTimeline(tl) => {
-                    self.synth.all_notes_off();
-                    self.active_note_offs.clear();
-                    self.current_beat = tl.start_beat;
-                    self.next_event_idx = tl
-                        .events
-                        .partition_point(|e| e.start_beat < tl.start_beat - 1e-6);
-                    self.clock.set(true, self.current_beat);
-                    self.timeline = Some(tl);
+                    self.start_timeline(tl);
                 }
                 AudioCommand::Stop => {
                     self.timeline = None;
                     self.active_note_offs.clear();
+                    self.last_click_beat = None;
                     self.synth.all_notes_off();
-                    self.clock.set(false, self.current_beat);
+                    self.clock
+                        .set(false, self.clock.snapshot().current_quarter_beat);
                 }
                 AudioCommand::LoadSoundFont(bytes) => {
                     if let Ok(sf_synth) =
@@ -112,6 +160,9 @@ impl AudioKernel {
                     {
                         self.synth = sf_synth;
                     }
+                }
+                AudioCommand::UseBuiltinPiano => {
+                    self.synth = ActiveSynth::new_builtin(self.sample_rate);
                 }
                 AudioCommand::Shutdown => return false,
             }
@@ -126,6 +177,16 @@ impl AudioKernel {
         let beats_per_sec = tl.bpm / 60.0;
         let delta_beats = (frames as f64 / self.sample_rate as f64) * beats_per_sec;
         let next_beat = self.current_beat + delta_beats;
+
+        // Trigger metronome woodblock click on integer quarter-beat boundaries if enabled.
+        if self.clock.metronome.load(Ordering::Relaxed) {
+            let beat_idx = self.current_beat.floor() as i64;
+            if self.last_click_beat != Some(beat_idx) {
+                self.last_click_beat = Some(beat_idx);
+                let bpb = (tl.beats_per_bar.max(1)) as i64;
+                self.click.trigger(self.sample_rate, beat_idx % bpb == 0);
+            }
+        }
 
         // Release notes whose duration ended within this block.
         let mut idx = 0;
@@ -153,22 +214,29 @@ impl AudioKernel {
 
         let tl_start = tl.start_beat;
         let tl_end = tl.total_beats + 0.15;
+        let score_beat = tl.score_beat_for_timeline_beat(next_beat);
         self.current_beat = next_beat;
         if self.current_beat >= tl_end {
             self.timeline = None;
             self.active_note_offs.clear();
+            self.last_click_beat = None;
             self.synth.all_notes_off();
             self.clock.set(false, tl_start);
         } else {
-            self.clock.set(true, self.current_beat);
+            self.clock.set(true, score_beat);
         }
     }
 
-    fn render_block(&mut self, frames: usize) -> (&[f32], &[f32]) {
+    pub(crate) fn render_block(&mut self, frames: usize) -> (&[f32], &[f32]) {
         let n = frames.min(self.left_scratch.len());
         self.advance_timeline(n);
         self.synth
             .render(&mut self.left_scratch[..n], &mut self.right_scratch[..n]);
+        self.click.mix_into(
+            &mut self.left_scratch[..n],
+            &mut self.right_scratch[..n],
+            self.sample_rate,
+        );
         (&self.left_scratch[..n], &self.right_scratch[..n])
     }
 }
@@ -262,6 +330,20 @@ impl AudioEngine {
         let _ = self
             .tx
             .send(AudioCommand::LoadSoundFont(Arc::new(sf2_bytes)));
+    }
+
+    /// Reverts back to the built-in 24-voice acoustic piano synthesizer.
+    pub fn reset_builtin_piano(&self) {
+        let _ = self.tx.send(AudioCommand::UseBuiltinPiano);
+    }
+
+    /// Enables or disables the zero-allocation woodblock metronome click during playback.
+    pub fn set_metronome(&self, enabled: bool) {
+        self.clock.metronome.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn metronome_enabled(&self) -> bool {
+        self.clock.metronome.load(Ordering::Relaxed)
     }
 
     /// Lock-free atomic read of playback status and current beat position.

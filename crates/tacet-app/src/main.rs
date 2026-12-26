@@ -1,6 +1,7 @@
 //! Tacet desktop studio entrypoint (GPUI 0.3 + CLI utilities).
 
 mod cli;
+mod icon_gen;
 mod inline_input;
 #[cfg(target_os = "macos")]
 mod macos_guard;
@@ -50,6 +51,29 @@ fn install_panic_log_hook() {
     }));
 }
 
+fn decode_file_url_path(url: &str) -> Option<PathBuf> {
+    let raw = url.strip_prefix("file://")?;
+    let stripped = raw.strip_prefix("localhost").unwrap_or(raw);
+    let mut bytes = Vec::with_capacity(stripped.len());
+    let src = stripped.as_bytes();
+    let mut i = 0;
+    while i < src.len() {
+        if src[i] == b'%' && i + 2 < src.len() {
+            if let Ok(hex) = std::str::from_utf8(&src[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    bytes.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        bytes.push(src[i]);
+        i += 1;
+    }
+    let path = PathBuf::from(String::from_utf8_lossy(&bytes).into_owned());
+    path.exists().then_some(path)
+}
+
 fn main() -> anyhow::Result<()> {
     install_panic_log_hook();
 
@@ -73,7 +97,17 @@ fn main() -> anyhow::Result<()> {
         None => ScoreDocument::sample_autumn_leaves_etude(),
     };
 
-    application().run(move |cx: &mut App| {
+    let (open_url_tx, open_url_rx) = async_channel::unbounded::<PathBuf>();
+    let app = application();
+    app.on_open_urls(move |urls| {
+        for url in urls {
+            if let Some(p) = decode_file_url_path(&url) {
+                let _ = open_url_tx.try_send(p);
+            }
+        }
+    });
+
+    app.run(move |cx: &mut App| {
         bind_inline_input_keys(cx);
         bind_studio_keys(cx);
         cx.on_action(|_: &QuitApp, cx| cx.quit());
@@ -110,6 +144,20 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     )
                 });
+                let studio_for_urls = studio.clone();
+                let url_rx = open_url_rx.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        while let Ok(path) = url_rx.recv().await {
+                            let _ = cx.update(|window, cx| {
+                                studio_for_urls.update(cx, |s, cx| {
+                                    let _ = s.open_path_in_tab(path, window, cx);
+                                });
+                                cx.activate(true);
+                            });
+                        }
+                    })
+                    .detach();
                 if ui_self_test {
                     ui_test::spawn_ui_self_test(studio.clone(), window, cx);
                 }

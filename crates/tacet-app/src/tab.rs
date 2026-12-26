@@ -35,6 +35,7 @@ pub struct EditorTab {
     pub file_path: Option<PathBuf>,
     pub untitled_num: Option<u32>,
     pub selection: ScoreSelection,
+    pub range_anchor: Option<usize>,
     pub inline_session: Option<InlineSessionState>,
     pub inline_cursor_byte: usize,
     pub engraved_cache: Option<(u64, StudioTheme, i32, Arc<EngravedScore>)>,
@@ -59,6 +60,7 @@ impl EditorTab {
             file_path: None,
             untitled_num: Some(untitled_num),
             selection: ScoreSelection::default(),
+            range_anchor: None,
             inline_session: None,
             inline_cursor_byte: 0,
             engraved_cache: None,
@@ -84,10 +86,20 @@ impl EditorTab {
             file_path,
             untitled_num: None,
             selection: ScoreSelection::default(),
+            range_anchor: None,
             inline_session: None,
             inline_cursor_byte: 0,
             engraved_cache: None,
             active_preset: preset,
+        }
+    }
+
+    /// Returns the inclusive measure range selected on this tab (`min..=max`).
+    pub fn selected_measure_range(&self) -> std::ops::RangeInclusive<usize> {
+        let cur = self.selection.measure_idx;
+        match self.range_anchor {
+            Some(a) => a.min(cur)..=a.max(cur),
+            None => cur..=cur,
         }
     }
 

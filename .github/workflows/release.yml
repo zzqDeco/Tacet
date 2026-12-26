@@ -74,7 +74,7 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
-      - name: Build release binary & verify
+      - name: Build release binary, package DMG & verify
         env:
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
@@ -82,12 +82,9 @@ jobs:
           ./target/release/tacet-app --version
           ./target/release/tacet-app --smoke-test
           ./target/release/tacet-app --ui-self-test
-          staging="tacet-${RELEASE_VERSION}-macos-arm64"
-          mkdir -p "$staging"
-          cp target/release/tacet-app "$staging/tacet"
-          cp README.md LICENSE assets/fonts/OFL-Bravura.txt assets/fonts/OFL-Petaluma.txt "$staging/"
-          tar -czf "${staging}.tar.gz" "$staging"
-          shasum -a 256 "${staging}.tar.gz" > SHA256SUMS.txt
+          chmod +x scripts/package-macos.sh
+          ./scripts/package-macos.sh "$RELEASE_VERSION" ./target/release/tacet-app dist
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
       - name: Create permanent tag and GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -103,8 +100,10 @@ jobs:
           else
             gh api --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$RELEASE_VERSION" -f "sha=$RELEASE_SHA" >/dev/null
           fi
-          archive="tacet-${RELEASE_VERSION}-macos-arm64.tar.gz"
-          gh release create "$RELEASE_VERSION" "$archive" SHA256SUMS.txt \
+          gh release create "$RELEASE_VERSION" \
+            "dist/Tacet-${RELEASE_VERSION}-macos-arm64.dmg" \
+            "dist/tacet-${RELEASE_VERSION}-macos-arm64.tar.gz" \
+            "dist/SHA256SUMS.txt" \
             --verify-tag \
             --title "Tacet $RELEASE_VERSION" \
             --generate-notes

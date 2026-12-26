@@ -166,6 +166,11 @@ pub struct ActionLabels {
     pub save: String,
     pub save_as: String,
     pub export_svg: String,
+    pub export_pdf: String,
+    pub export_musicxml: String,
+    pub export_mxl: String,
+    pub export_midi: String,
+    pub export_wav: String,
     pub export_abc: String,
     pub close_tab: String,
     pub reveal_in_finder: String,
@@ -186,21 +191,39 @@ pub struct ActionLabels {
     pub cycle_duration: String,
     pub toggle_dot: String,
     pub toggle_tie: String,
+    pub toggle_staccato: String,
+    pub toggle_accent: String,
+    pub toggle_tenuto: String,
+    pub toggle_fermata: String,
+    pub cycle_dynamic: String,
+    pub cycle_repeat: String,
+    pub toggle_volta_1: String,
+    pub toggle_volta_2: String,
+    pub toggle_lyrics: String,
+    pub cycle_clef: String,
+    pub add_staff_part: String,
+    pub remove_last_part: String,
+    pub switch_voice: String,
     pub key_fifths_up: String,
     pub key_fifths_down: String,
     pub cycle_meter: String,
     pub tempo_up: String,
     pub tempo_down: String,
     pub toggle_octave_guard: String,
+    pub reload_wasm_plugins: String,
     pub toggle_sidebar: String,
     pub toggle_focus_mode: String,
     pub toggle_source_view: String,
+    pub toggle_page_view: String,
     pub cycle_theme: String,
     pub zoom_in: String,
     pub zoom_out: String,
     pub zoom_reset: String,
     pub play_stop: String,
     pub play_from_start: String,
+    pub toggle_metronome: String,
+    pub load_soundfont: String,
+    pub use_builtin_piano: String,
     pub switch_language: String,
     pub quit: String,
 }
@@ -221,6 +244,7 @@ pub struct SidebarLabels {
 pub struct ModeThemeLabels {
     pub lily: String,
     pub jianpu: String,
+    pub fixed_do_wasm: String,
     pub vim: String,
     pub theme_classic: String,
     pub theme_realbook: String,
@@ -233,6 +257,7 @@ pub struct DialogLabels {
     pub dont_save: String,
     pub unsaved_prompt_detail: String,
     pub open_dialog_prompt: String,
+    pub open_soundfont_prompt: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -240,12 +265,17 @@ pub struct MessageTemplates {
     pub untitled_title: String,
     pub measure_indicator: String,
     pub ribbon_measure_tag: String,
+    pub lyrics_ribbon_tag: String,
+    pub voice_indicator: String,
+    pub page_footer: String,
     pub key_display: String,
     pub part_header: String,
     pub vim_status_badge: String,
     pub unsaved_prompt_title: String,
     pub notice_saved: String,
     pub notice_exported: String,
+    pub notice_wasm_reloaded: String,
+    pub notice_soundfont_loaded: String,
     pub notice_error: String,
 }
 
@@ -265,6 +295,10 @@ pub struct DiagnosticTemplates {
     pub expected_jianpu_degree: String,
     pub invalid_jianpu_degree: String,
     pub unexpected_jianpu_suffix: String,
+    pub unclosed_tuplet: String,
+    pub empty_tuplet: String,
+    pub wasm_plugin_fuel_exhausted: String,
+    pub wasm_plugin_trap: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -332,6 +366,31 @@ impl LocaleBundle {
     pub fn ribbon_measure_tag(&self, bar_1based: usize) -> String {
         let b = bar_1based.to_string();
         render_template(&self.templates.ribbon_measure_tag, &[("bar", &b)])
+    }
+
+    pub fn lyrics_ribbon_tag(&self, bar_1based: usize) -> String {
+        let b = bar_1based.to_string();
+        render_template(&self.templates.lyrics_ribbon_tag, &[("bar", &b)])
+    }
+
+    pub fn voice_indicator(&self, voice_1based: usize) -> String {
+        let v = voice_1based.to_string();
+        render_template(&self.templates.voice_indicator, &[("voice", &v)])
+    }
+
+    pub fn page_footer(&self, page: usize, total: usize) -> String {
+        let p = page.to_string();
+        let t = total.to_string();
+        render_template(&self.templates.page_footer, &[("page", &p), ("total", &t)])
+    }
+
+    pub fn notice_wasm_reloaded(&self, count: usize) -> String {
+        let c = count.to_string();
+        render_template(&self.templates.notice_wasm_reloaded, &[("count", &c)])
+    }
+
+    pub fn notice_soundfont_loaded(&self, name: &str) -> String {
+        render_template(&self.templates.notice_soundfont_loaded, &[("name", name)])
     }
 
     pub fn key_display(&self, key_name: &str) -> String {
@@ -416,6 +475,15 @@ impl LocaleBundle {
             DiagnosticKind::UnexpectedJianpuSuffix { suffix, token } => render_template(
                 &d.unexpected_jianpu_suffix,
                 &[("suffix", suffix), ("token", token)],
+            ),
+            DiagnosticKind::UnclosedTuplet => d.unclosed_tuplet.clone(),
+            DiagnosticKind::EmptyTuplet => d.empty_tuplet.clone(),
+            DiagnosticKind::WasmPluginFuelExhausted { plugin } => {
+                render_template(&d.wasm_plugin_fuel_exhausted, &[("plugin", plugin)])
+            }
+            DiagnosticKind::WasmPluginTrap { plugin, reason } => render_template(
+                &d.wasm_plugin_trap,
+                &[("plugin", plugin), ("reason", reason)],
             ),
             DiagnosticKind::Custom(msg) => msg.clone(),
         }
@@ -512,6 +580,15 @@ mod tests {
                 suffix: "?".to_owned(),
                 token: "1?".to_owned(),
             },
+            DiagnosticKind::UnclosedTuplet,
+            DiagnosticKind::EmptyTuplet,
+            DiagnosticKind::WasmPluginFuelExhausted {
+                plugin: "fixed-do-wasm".to_owned(),
+            },
+            DiagnosticKind::WasmPluginTrap {
+                plugin: "fixed-do-wasm".to_owned(),
+                reason: "oob".to_owned(),
+            },
             DiagnosticKind::Custom("custom plugin message".to_owned()),
         ];
 
@@ -532,12 +609,17 @@ mod tests {
                 b.untitled_title(2),
                 b.measure_indicator(3, 8),
                 b.ribbon_measure_tag(4),
+                b.lyrics_ribbon_tag(4),
+                b.voice_indicator(2),
+                b.page_footer(1, 3),
                 b.key_display("G"),
                 b.part_header(1, "Piano", "treble"),
                 b.vim_status_badge(8),
                 b.unsaved_prompt_title("Etude"),
                 b.notice_saved("etude.tacet"),
                 b.notice_exported("SVG", "etude.svg"),
+                b.notice_wasm_reloaded(2),
+                b.notice_soundfont_loaded("Piano.sf2"),
                 b.notice_error("Save", "disk full"),
             ];
             for s in rendered_templates {
@@ -549,15 +631,20 @@ mod tests {
                 );
             }
 
-            // Verify every DiagnosticKind variant formats cleanly with zero leftover braces.
+            // Verify every DiagnosticKind variant formats cleanly with zero leftover template braces.
             for kind in &diag_samples {
                 let s = b.format_diagnostic(kind);
                 assert!(!s.is_empty());
-                assert!(
-                    !s.contains('{') && !s.contains('}'),
-                    "unreplaced diagnostic placeholder in {}: {s}",
-                    loc.code()
-                );
+                if !matches!(
+                    kind,
+                    DiagnosticKind::UnclosedTuplet | DiagnosticKind::EmptyTuplet
+                ) {
+                    assert!(
+                        !s.contains('{') && !s.contains('}'),
+                        "unreplaced diagnostic placeholder in {}: {s}",
+                        loc.code()
+                    );
+                }
             }
 
             // Verify all 7 User Manual chapters are populated.

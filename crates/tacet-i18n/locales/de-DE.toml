@@ -23,6 +23,11 @@ open_file = "Datei öffnen…"
 save = "Sichern"
 save_as = "Sichern unter…"
 export_svg = "Vektor-SVG exportieren…"
+export_pdf = "Seitengerechtes PDF exportieren…"
+export_musicxml = "MusicXML exportieren…"
+export_mxl = "Komprimiertes MXL exportieren…"
+export_midi = "Standard-MIDI (.mid) exportieren…"
+export_wav = "Audio-WAV exportieren…"
 export_abc = "ABC-Notation exportieren…"
 close_tab = "Tab schließen"
 reveal_in_finder = "Im Finder zeigen"
@@ -43,21 +48,39 @@ transpose_octave_down = "Oktave tiefer"
 cycle_duration = "Notenwert wechseln"
 toggle_dot = "Punktierung umschalten"
 toggle_tie = "Haltebogen umschalten"
+toggle_staccato = "Staccato umschalten"
+toggle_accent = "Akzent umschalten"
+toggle_tenuto = "Tenuto umschalten"
+toggle_fermata = "Fermate umschalten"
+cycle_dynamic = "Dynamik wechseln (pp–ff)"
+cycle_repeat = "Wiederholungszeichen wechseln (|: / :|)"
+toggle_volta_1 = "1. Klammer [1.] umschalten"
+toggle_volta_2 = "2. Klammer [2.] umschalten"
+toggle_lyrics = "Inline-Liedtext eingeben"
+cycle_clef = "Schlüssel wechseln (Violin/Bass/Alt)"
+add_staff_part = "Notensystem / Klavierakkolade hinzufügen"
+remove_last_part = "Letztes Notensystem entfernen"
+switch_voice = "Stimme wechseln (V1 / V2)"
 key_fifths_up = "Tonart Richtung Kreuz (+♯)"
 key_fifths_down = "Tonart Richtung B (+♭)"
 cycle_meter = "Taktart wechseln"
 tempo_up = "Tempo erhöhen (+4 BPM)"
 tempo_down = "Tempo verringern (−4 BPM)"
 toggle_octave_guard = "Nachgelagerter Oktavschutz"
+reload_wasm_plugins = "WASM-Dialekt-Plugins neu laden"
 toggle_sidebar = "Datei-Seitenleiste"
 toggle_focus_mode = "Fokusmodus"
 toggle_source_view = "Projizierte Quellansicht"
+toggle_page_view = "A4-Druckvorschau"
 cycle_theme = "Design wechseln"
 zoom_in = "Vergrößern"
 zoom_out = "Verkleinern"
 zoom_reset = "Originalgröße (100%)"
 play_stop = "Wiedergabe / Stopp"
 play_from_start = "Ab Takt 1 abspielen"
+toggle_metronome = "Metronom-Klick"
+load_soundfont = "SoundFont (.sf2) laden…"
+use_builtin_piano = "Integriertes Klavier verwenden"
 switch_language = "Oberflächensprache wechseln"
 quit = "Tacet beenden"
 
@@ -74,6 +97,7 @@ untitled_composer = "Komponist"
 [modes]
 lily = "LilyPond relativ"
 jianpu = "Jianpu-Ziffernnotation"
+fixed_do_wasm = "Festes Do (WASM)"
 vim = "Vim-Schrittmodus"
 theme_classic = "Klassischer Stich (Bravura)"
 theme_realbook = "Real-Book-Jazz (Petaluma)"
@@ -83,18 +107,24 @@ theme_midnight = "Mitternachtsstudio"
 cancel = "Abbrechen"
 dont_save = "Nicht sichern"
 unsaved_prompt_detail = "Ungesicherte Änderungen in diesem Tab gehen verloren, wenn Sie nicht sichern."
-open_dialog_prompt = ".tacet- oder .abc-Partituren auswählen"
+open_dialog_prompt = ".tacet-, .abc-, .musicxml-, .mxl- oder .mid-Dateien wählen"
+open_soundfont_prompt = "SoundFont-Bibliothek (.sf2) auswählen"
 
 [templates]
 untitled_title = "Unbenannte Partitur {n}"
 measure_indicator = "Takt {current} / {total}"
 ribbon_measure_tag = "T{bar}"
+lyrics_ribbon_tag = "Liedtext · T{bar}"
+voice_indicator = "Stimme V{voice}"
+page_footer = "Seite {page} / {total}"
 key_display = "Tonart: {key}"
 part_header = "Stimme {index} · {name} ({clef})"
 vim_status_badge = "Vim-Schritt · 1/{denom}"
 unsaved_prompt_title = "Änderungen an „{title}“ sichern?"
 notice_saved = "Gesichert: {name}"
 notice_exported = "{kind} exportiert · {name}"
+notice_wasm_reloaded = "{count} WASM-Plugin(s) neu geladen"
+notice_soundfont_loaded = "SoundFont geladen · {name}"
 notice_error = "{action} fehlgeschlagen: {error}"
 
 [diagnostics]
@@ -112,6 +142,10 @@ sustain_dash_without_note = "Verlängerungsstrich '-' erfordert eine vorangehend
 expected_jianpu_degree = "Stufenziffer 1–7 in '{token}' erwartet"
 invalid_jianpu_degree = "Ungültige Jianpu-Stufe '{ch}' (1–7 erwartet)"
 unexpected_jianpu_suffix = "Unerwartetes Suffix '{suffix}' im Jianpu-Token '{token}'"
+unclosed_tuplet = "N-ole nicht geschlossen: schließendes '}' fehlt"
+empty_tuplet = "Leere N-ole: '{}' benötigt mindestens eine Note"
+wasm_plugin_fuel_exhausted = "WASM-Plugin '{plugin}' hat das Schrittlimit überschritten"
+wasm_plugin_trap = "WASM-Plugin '{plugin}' Fehler: {reason}"
 
 [[manual]]
 number = "Kapitel 1"
@@ -189,7 +223,10 @@ table = [
     ["1 2 4 8 16 32 & .", "Ganze bis Zweiunddreißigstel und Punktierung; ohne Zahl wird der vorige Wert übernommen."],
     ["r4 / <c e g>2", "Pausen und gleichzeitige Akkorde."],
     ["[Am7] / ~ / ( ... )", "Akkordsymbole, Haltebögen und Bindebögen."],
-    ["| oder Tab / Enter", "Springt zum nächsten Takt (fügt am Partiturende automatisch einen neuen Takt an)."],
+    ["3{c8 d e} / 5{c16 d e f g}", "Triolen, Quintolen und beliebige N-olen."],
+    ["|: / :| / [1. / [2.", "Wiederholungszeichen und 1./2. Klammer (bei Wiedergabe und Cursor berücksichtigt)."],
+    ["-. / -> / -- / -^ & \\pp..\\ff", "Artikulationen (Staccato, Akzent, Tenuto, Marcato) und Dynamik."],
+    ["| oder Tab / Enter", "Springt zum nächsten Takt (teilt/bindet Überhänge automatisch und hängt am Ende neue Takte an)."],
     ["⇧Tab", "Springt zum vorherigen Takt zurück."],
 ]
 code_example = """M1: [Am7] r4 e4/4( f# g)   |   M2: [D7] c'2. b8 a
@@ -212,6 +249,8 @@ table = [
     ["' und ,", "Hohe und tiefe Oktavmarkierungen."],
     ["#1 / b3 / 4#", "Chromatische Erhöhungen und Erniedrigungen."],
     ["[Cmaj7] / [Dm7]", "Akkordsymbole über der jeweiligen Zählzeit."],
+    ["3{1_ 2_ 3_} & |: :|", "N-olen, Wiederholungszeichen und [1. / [2. Klammern."],
+    ["Festes Do WASM (fixed-do-wasm)", "Mitgeliefertes WebAssembly-Sandbox-Plugin (1=C..7=B unabhängig von der Tonart); eigene .wasm/.wat-Dateien in ~/Library/Application Support/Tacet/dialects/ ablegen und über das Menü neu laden."],
 ]
 code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
 
@@ -254,12 +293,18 @@ table = [
     [".tacet (Kanonisches Format)", "Verlustfreies Textformat für Mehrstimmigkeit, Akkorde, Bögen, Dynamik, Artikulation und Metadaten — ideal für Git."],
     [".abc (ABC-Notation)", "Direkt öffnen über ⌘O oder exportieren über ⇧⌘E für den Austausch mit offenen Musikprogrammen."],
     [".svg (Vektor-Notensatz)", "Export per ⌘E mit eingebetteten SMuFL-Vektorpfaden — gestochen scharf ohne installierte Musikschriften."],
+    [".musicxml / .mxl (MusicXML 4.0)", "Bidirektionaler Import (⌘O) & Export inkl. komprimiertem .mxl (kompatibel mit Finale/Sibelius/MuseScore)."],
+    [".mid / .midi (Standard-MIDI)", "Format-0/1-Export und intelligenter Binär-/Triolen-Quantisierungsimport."],
+    [".pdf (Mehrseitiges A4-Vektor-PDF)", "Export via ⌘P oder --export-pdf mit Flate-komprimierten SMuFL-Vektoren und CJK-Systemkonturen. A4-Vorschau via ⌥⌘P."],
+    [".wav & .sf2 (Audio & SoundFont)", "Offline-WAV-Export (16-bit Stereo) via ⌥⌘E oder --export-wav; eigene .sf2-SoundFonts laden oder im Wiedergabe-Menü zurücksetzen."],
 ]
 code_example = """# Partitur öffnen oder Sprache vorgeben (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
 tacet score.tacet --lang de-DE
 
-# Druckreifes Vektor-SVG per Headless-CLI exportieren
-tacet --export-svg score.tacet output.svg"""
+# Headless-CLI-Exporte: SVG, Vektor-PDF und Stereo-WAV
+tacet --export-svg score.tacet output.svg
+tacet --export-pdf score.tacet output.pdf
+tacet --export-wav score.tacet output.wav"""
 
 [[manual.sections]]
 heading = "Einstellungen & Diagnoseprotokolle"
@@ -279,6 +324,8 @@ table = [
     ["⌘O", ".tacet / .abc öffnen (bereits offene Tabs werden fokussiert)"],
     ["⌘S / ⇧⌘S", "Sichern / Sichern unter…"],
     ["⌘E / ⇧⌘E", "Vektor-SVG exportieren / ABC exportieren"],
+    ["⌘P / ⌥⌘P", "Vektor-PDF exportieren / A4-Seitenansicht umschalten"],
+    ["⌥⌘E", "16-bit Stereo-WAV exportieren"],
     ["⌥⌘R", "Aktive Datei im Finder anzeigen"],
     ["⌘W", "Aktiven Tab schließen"],
     ["⌃Tab / ⇧⌘]", "Nächster offener Tab"],
@@ -292,8 +339,14 @@ table = [
     ["⌘Z / ⇧⌘Z (⌘Y)", "Widerrufen / Wiederholen"],
     ["⌘I", "Titel, Komponist und Tempo direkt bearbeiten"],
     ["⇧⌘M / ⇧⌘⌫", "Leeren Takt anfügen / Letzten Takt löschen"],
-    ["⌥↑ / ⌥↓", "Markierte Note diatonisch höher / tiefer transponieren"],
-    ["⌘↑ / ⌘↓", "Markierte Note eine Oktave höher / tiefer transponieren"],
+    ["⇧⌘P / ⌥⇧⌘⌫", "Akkoladen-System hinzufügen / Letztes System entfernen"],
+    ["⌃⌥C / ⌥V", "Schlüssel wechseln (Violin/Bass/Alt, oder Klick) / Stimme 1–2"],
+    ["⌘A / ⌘C / ⌘X / ⌘V", "Alle Takte / Kopieren / Ausschneiden / Einfügen (Shift+Klick / Shift+←→)"],
+    ["⌘L", "Inline-Liedtextzeile umschalten (automatische CJK-Zeichentrennung)"],
+    ["⌃⌥R / ⌃⌥1 / ⌃⌥2", "Wiederholungen / 1. Klammer / 2. Klammer umschalten"],
+    ["⌥S / ⌥A / ⌥- / ⌥F / ⌃⌥D", "Staccato / Akzent / Tenuto / Marcato / Dynamik (pp–ff)"],
+    ["⌥↑ / ⌥↓", "Markierte Note oder Bereich diatonisch höher / tiefer transponieren"],
+    ["⌘↑ / ⌘↓", "Markierte Note oder Bereich eine Oktave höher / tiefer transponieren"],
     ["⌥D", "Notenwert durchschalten (Viertel/Achtel/Halbe/Sechzehntel/Ganze)"],
     ["⌥. / ⌥T", "Punktierung / Haltebogen umschalten"],
     ["⌃⌥↑ / ⌃⌥↓", "Tonart im Quintenzirkel +♯ / +♭ verschieben"],
@@ -308,6 +361,7 @@ heading = "Eingabe, Darstellung, Wiedergabe & App"
 table = [
     ["⌘↵ / Leertaste", "Ab aktuellem Takt abspielen / stoppen"],
     ["⇧⌘↵", "Ab Takt 1 abspielen"],
+    ["⌥⌘K", "Metronom umschalten"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "LilyPond / Jianpu / Vim wechseln oder direkt wählen"],
     ["⇧⌘G", "Nachgelagerten Oktavschutz umschalten"],
     ["⌘/", "Notensatzansicht / Projizierte Quellansicht umschalten"],

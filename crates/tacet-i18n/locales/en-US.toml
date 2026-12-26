@@ -23,6 +23,11 @@ open_file = "Open File…"
 save = "Save"
 save_as = "Save As…"
 export_svg = "Export Vector SVG…"
+export_pdf = "Export Paginated PDF…"
+export_musicxml = "Export MusicXML…"
+export_mxl = "Export Compressed MXL…"
+export_midi = "Export Standard MIDI (.mid)…"
+export_wav = "Export Audio WAV…"
 export_abc = "Export ABC Notation…"
 close_tab = "Close Tab"
 reveal_in_finder = "Reveal in Finder"
@@ -43,21 +48,39 @@ transpose_octave_down = "Transpose Octave Down"
 cycle_duration = "Cycle Note Duration"
 toggle_dot = "Toggle Dot"
 toggle_tie = "Toggle Tie"
+toggle_staccato = "Toggle Staccato"
+toggle_accent = "Toggle Accent"
+toggle_tenuto = "Toggle Tenuto"
+toggle_fermata = "Toggle Fermata"
+cycle_dynamic = "Cycle Dynamic (pp–ff)"
+cycle_repeat = "Cycle Repeat Barline (|: / :|)"
+toggle_volta_1 = "Toggle 1st Ending [1.]"
+toggle_volta_2 = "Toggle 2nd Ending [2.]"
+toggle_lyrics = "Inline Lyrics Entry"
+cycle_clef = "Cycle Clef (Treble/Bass/Alto)"
+add_staff_part = "Add Staff / Grand Staff"
+remove_last_part = "Remove Last Staff"
+switch_voice = "Switch Staff Voice (V1 / V2)"
 key_fifths_up = "Key Signature (+♯)"
 key_fifths_down = "Key Signature (+♭)"
 cycle_meter = "Cycle Time Signature"
 tempo_up = "Increase Tempo (+4 BPM)"
 tempo_down = "Decrease Tempo (−4 BPM)"
 toggle_octave_guard = "Downstream Octave Guard"
+reload_wasm_plugins = "Reload WASM Dialect Plugins"
 toggle_sidebar = "File Drawer"
 toggle_focus_mode = "Focus Mode"
 toggle_source_view = "Projected Source View"
+toggle_page_view = "A4 Paginated Print View"
 cycle_theme = "Cycle Theme"
 zoom_in = "Zoom In"
 zoom_out = "Zoom Out"
 zoom_reset = "Actual Size (100%)"
 play_stop = "Play / Stop"
 play_from_start = "Play from Beginning"
+toggle_metronome = "Metronome Click"
+load_soundfont = "Load SoundFont (.sf2)…"
+use_builtin_piano = "Use Built-in Acoustic Piano"
 switch_language = "Cycle Interface Language"
 quit = "Quit Tacet"
 
@@ -74,6 +97,7 @@ untitled_composer = "Composer"
 [modes]
 lily = "Lily-Relative"
 jianpu = "Jianpu Movable-Do"
+fixed_do_wasm = "Fixed-Do Numeric (WASM)"
 vim = "Vim Step"
 theme_classic = "Classic Engraving (Bravura)"
 theme_realbook = "Real Book Jazz (Petaluma)"
@@ -83,18 +107,24 @@ theme_midnight = "Midnight Studio"
 cancel = "Cancel"
 dont_save = "Don't Save"
 unsaved_prompt_detail = "Your unsaved edits in this tab will be lost if you don't save."
-open_dialog_prompt = "Choose .tacet or .abc score files"
+open_dialog_prompt = "Choose .tacet, .abc, .musicxml, .mxl, or .mid score files"
+open_soundfont_prompt = "Choose a SoundFont (.sf2) instrument bank"
 
 [templates]
 untitled_title = "Untitled Score {n}"
 measure_indicator = "Bar {current} / {total}"
 ribbon_measure_tag = "M{bar}"
+lyrics_ribbon_tag = "Lyrics · M{bar}"
+voice_indicator = "Voice V{voice}"
+page_footer = "Page {page} / {total}"
 key_display = "Key of {key}"
 part_header = "Part {index} · {name} ({clef})"
 vim_status_badge = "Vim Step · 1/{denom}"
 unsaved_prompt_title = "Save changes to \"{title}\"?"
 notice_saved = "Saved {name}"
 notice_exported = "Exported {kind} · {name}"
+notice_wasm_reloaded = "Reloaded {count} WASM dialect plugin(s)"
+notice_soundfont_loaded = "Loaded SoundFont · {name}"
 notice_error = "{action} failed: {error}"
 
 [diagnostics]
@@ -112,6 +142,10 @@ sustain_dash_without_note = "Sustain '-' must follow an existing note"
 expected_jianpu_degree = "Expected scale degree 1–7 in '{token}'"
 invalid_jianpu_degree = "Invalid Jianpu degree '{ch}' (expected 1–7)"
 unexpected_jianpu_suffix = "Unexpected suffix '{suffix}' in Jianpu token '{token}'"
+unclosed_tuplet = "Unclosed tuplet: missing closing '}'"
+empty_tuplet = "Empty tuplet: '{}' requires at least one note"
+wasm_plugin_fuel_exhausted = "WASM dialect plugin '{plugin}' exceeded its fuel budget and was stopped safely"
+wasm_plugin_trap = "WASM dialect plugin '{plugin}' trapped: {reason}"
 
 [[manual]]
 number = "Chapter 1"
@@ -189,7 +223,10 @@ table = [
     ["1 2 4 8 16 32 & .", "Whole through 32nd durations and dot; omit digit to reuse previous duration."],
     ["r4 / <c e g>2", "Rests and simultaneous chords."],
     ["[Am7] / ~ / ( ... )", "Chord symbols, ties, and phrasing slurs."],
-    ["| or Tab or Enter", "Jump to next measure; auto-appends a new bar when on the last measure."],
+    ["3{c8 d e} / 5{c16 d e f g}", "Triplets, quintuplets, and arbitrary tuplet groups."],
+    ["|: / :| / [1. / [2.", "Repeat barlines and 1st/2nd volta endings (honored in playback & cursor)."],
+    ["-. / -> / -- / -^ & \\pp..\\ff", "Staccato, accent, tenuto, marcato articulations and dynamics."],
+    ["| or Tab or Enter", "Jump to next measure; auto-splits & ties overflow, and auto-appends at the end."],
     ["⇧Tab", "Jump to previous measure."],
 ]
 code_example = """M1: [Am7] r4 e4/4( f# g)   |   M2: [D7] c'2. b8 a
@@ -212,6 +249,8 @@ table = [
     ["' and ,", "High and low octave markers."],
     ["#1 / b3 / 4#", "Chromatic sharp and flat alterations."],
     ["[Cmaj7] / [Dm7]", "Lead-sheet chord symbols anchored above the beat."],
+    ["3{1_ 2_ 3_} & |: :|", "Tuplets, repeat barlines, and [1. / [2. volta endings."],
+    ["Fixed-Do WASM (fixed-do-wasm)", "Bundled sandboxed WebAssembly Fixed-Do plugin (1=C..7=B regardless of key); place custom .wasm/.wat plugins in ~/Library/Application Support/Tacet/dialects/ and reload from Authoring menu."],
 ]
 code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
 
@@ -254,12 +293,18 @@ table = [
     [".tacet (Canonical IR)", "Lossless text serialization preserving multi-part staves, chords, slurs, dynamics, articulations, and metadata—ideal for Git."],
     [".abc (ABC Notation)", "Open directly via ⌘O or export via ⇧⌘E for broad ecosystem interchange."],
     [".svg (Vector Engraving)", "Export via ⌘E with embedded SMuFL vector paths—renders sharply anywhere without installing music fonts."],
+    [".musicxml / .mxl (MusicXML 4.0)", "Bidirectional import (⌘O) and export including compressed .mxl packages for Finale/Sibelius/MuseScore."],
+    [".mid / .midi (Standard MIDI)", "Format 0/1 export and smart binary/triplet quantized import."],
+    [".pdf (Paginated Vector A4)", "Export via ⌘P or --export-pdf with Flate-compressed SMuFL vectors, Type1 serif text, and system CJK outlines. Toggle in-app A4 preview with ⌥⌘P."],
+    [".wav & .sf2 (Audio & SoundFont)", "Offline 16-bit stereo WAV export via ⌥⌘E or --export-wav; load custom .sf2 SoundFonts or reset to built-in piano from the Playback menu."],
 ]
 code_example = """# Launch with a score file or explicit locale (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
 tacet score.tacet --lang en-US
 
-# Headless CLI vector SVG engraving
-tacet --export-svg score.tacet output.svg"""
+# Headless CLI exports: SVG, multi-page vector PDF, and stereo WAV
+tacet --export-svg score.tacet output.svg
+tacet --export-pdf score.tacet output.pdf
+tacet --export-wav score.tacet output.wav"""
 
 [[manual.sections]]
 heading = "Preferences & Diagnostics"
@@ -279,6 +324,8 @@ table = [
     ["⌘O", "Open .tacet / .abc file (deduplicates already-open tabs)"],
     ["⌘S / ⇧⌘S", "Save / Save As…"],
     ["⌘E / ⇧⌘E", "Export Vector SVG / Export ABC"],
+    ["⌘P / ⌥⌘P", "Export Vector PDF / Toggle Paginated A4 Preview"],
+    ["⌥⌘E", "Export 16-bit Stereo WAV"],
     ["⌥⌘R", "Reveal active file in Finder"],
     ["⌘W", "Close active tab"],
     ["⌃Tab / ⇧⌘]", "Next open tab"],
@@ -292,8 +339,14 @@ table = [
     ["⌘Z / ⇧⌘Z (⌘Y)", "Undo / Redo"],
     ["⌘I", "Edit score title, composer, and tempo inline"],
     ["⇧⌘M / ⇧⌘⌫", "Append empty measure / Delete last measure"],
-    ["⌥↑ / ⌥↓", "Transpose selected note up / down one diatonic step"],
-    ["⌘↑ / ⌘↓", "Transpose selected note up / down one octave"],
+    ["⇧⌘P / ⌥⇧⌘⌫", "Add Grand Staff part / Remove last staff part"],
+    ["⌃⌥C / ⌥V", "Cycle clef (Treble/Bass/Alto, or click clef) / Switch Voice 1–2"],
+    ["⌘A / ⌘C / ⌘X / ⌘V", "Select all / Copy / Cut / Paste measures (Shift+Click & Shift+←/→)"],
+    ["⌘L", "Toggle inline lyric entry ribbon (auto-splits CJK characters)"],
+    ["⌃⌥R / ⌃⌥1 / ⌃⌥2", "Cycle repeat barlines / Toggle Volta 1 / Toggle Volta 2"],
+    ["⌥S / ⌥A / ⌥- / ⌥F / ⌃⌥D", "Staccato / Accent / Tenuto / Marcato / Cycle dynamic (pp–ff)"],
+    ["⌥↑ / ⌥↓", "Transpose selected note or range up / down one diatonic step"],
+    ["⌘↑ / ⌘↓", "Transpose selected note or range up / down one octave"],
     ["⌥D", "Cycle selected note duration (quarter/8th/half/16th/whole)"],
     ["⌥. / ⌥T", "Toggle dot / tie on selected note"],
     ["⌃⌥↑ / ⌃⌥↓", "Shift key signature +♯ / +♭ around circle of fifths"],
@@ -308,6 +361,7 @@ heading = "Authoring, View, Playback & App"
 table = [
     ["⌘↵ / Space", "Play / Stop from active measure"],
     ["⇧⌘↵", "Play from Measure 1"],
+    ["⌥⌘K", "Toggle woodblock metronome"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "Cycle or jump directly to Lily / Jianpu / Vim"],
     ["⇧⌘G", "Toggle Downstream Octave Guard"],
     ["⌘/", "Toggle Live Score / Projected Source View"],

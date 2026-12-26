@@ -7,8 +7,9 @@ use tacet_authoring_api::{
     TextDialect,
 };
 use tacet_ir::{
-    decompose_duration, duration_from_denom_and_dots, AnchoredChordSymbol, Clef, DiatonicStep,
-    EventKind, Measure, NoteData, Pitch, ScoreDocument, SlurRole,
+    decompose_duration, decompose_tuplet, duration_from_denom_and_dots, AnchoredChordSymbol,
+    ArticulationSet, Clef, DiatonicStep, DynamicMark, EventKind, Measure, MeasureRepeat, NoteData,
+    Pitch, ScoreDocument, SlurRole,
 };
 
 /// Anchored LilyPond-style relative-pitch authoring dialect (`lily-relative`).
@@ -53,15 +54,37 @@ impl TextDialect for LilyRelativeDialect {
         let mut last_dur_token: Option<(u32, u8)> = None;
         let mut offset = Ratio::new(0, 1);
 
+        if measure.repeat.start {
+            text.push_str("|:");
+        }
+        if let Some(v) = measure.repeat.volta {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push('[');
+            text.push_str(&v.to_string());
+            text.push_str(". ");
+            text = text.trim_end().to_owned();
+        }
+
         let Some(voice) = measure.voices.get(voice_idx) else {
+            if measure.repeat.end {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(":|");
+            }
             return ProjectedText {
                 text,
                 token_anchors,
             };
         };
 
-        for &ev_id in &voice.events {
+        let mut e_cursor = 0usize;
+        while e_cursor < voice.events.len() {
+            let ev_id = voice.events[e_cursor];
             let Some(ev) = doc.events.get(ev_id) else {
+                e_cursor += 1;
                 continue;
             };
 
@@ -77,12 +100,96 @@ impl TextDialect for LilyRelativeDialect {
                 }
             }
 
+            // Detect contiguous tuplet groups (e.g. 3 eighth-triplets -> `3{c8 d e}`).
+            if let Some((t_denom, actual, normal)) = decompose_tuplet(ev.duration) {
+                let group_len = actual as usize;
+                let mut end = e_cursor + 1;
+                while end < voice.events.len() && end - e_cursor < group_len {
+                    if let Some(ev2) = doc.events.get(voice.events[end]) {
+                        if decompose_tuplet(ev2.duration) == Some((t_denom, actual, normal)) {
+                            end += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if end - e_cursor >= 2 {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(&actual.to_string());
+                    text.push('{');
+                    let mut inner_last_dur: Option<(u32, u8)> = None;
+                    for &tid in &voice.events[e_cursor..end] {
+                        let Some(tev) = doc.events.get(tid) else {
+                            continue;
+                        };
+                        if !text.ends_with('{') {
+                            text.push(' ');
+                        }
+                        let start_byte = text.len();
+                        let emit_dur = inner_last_dur != Some((t_denom, 0));
+                        inner_last_dur = Some((t_denom, 0));
+                        let mut anchored_note = false;
+                        match &tev.kind {
+                            EventKind::Rest => text.push('r'),
+                            EventKind::Note(note) => {
+                                if is_first_pitched {
+                                    text.push_str(&format_anchored_pitch(note.pitch));
+                                    anchored_note = true;
+                                    is_first_pitched = false;
+                                } else {
+                                    text.push_str(&format_relative_pitch(ref_pitch, note.pitch));
+                                }
+                                ref_pitch = note.pitch;
+                            }
+                            EventKind::Chord(notes) => {
+                                text.push('<');
+                                for (idx, note) in notes.iter().enumerate() {
+                                    if idx > 0 {
+                                        text.push(' ');
+                                    }
+                                    if is_first_pitched && idx == 0 {
+                                        text.push_str(&format_anchored_pitch(note.pitch));
+                                        is_first_pitched = false;
+                                    } else {
+                                        text.push_str(&format_relative_pitch(
+                                            ref_pitch, note.pitch,
+                                        ));
+                                    }
+                                    ref_pitch = note.pitch;
+                                }
+                                text.push('>');
+                            }
+                        }
+                        if emit_dur || anchored_note {
+                            if anchored_note {
+                                text.push('/');
+                            }
+                            text.push_str(&t_denom.to_string());
+                        }
+                        if tev.tie_to_next {
+                            text.push('~');
+                        }
+                        let end_byte = text.len();
+                        token_anchors.push((start_byte..end_byte, tid));
+                        offset += tev.duration;
+                    }
+                    text.push('}');
+                    last_dur_token = Some((t_denom, 0));
+                    e_cursor = end;
+                    continue;
+                }
+            }
+
             if !text.is_empty() {
                 text.push(' ');
             }
             let start_byte = text.len();
 
-            let (denom, dots) = decompose_duration(ev.duration).unwrap_or((4, ev.dots));
+            let (denom, dots) = decompose_duration(ev.duration)
+                .or_else(|| decompose_tuplet(ev.duration).map(|(d, _, _)| (d, 0)))
+                .unwrap_or((4, ev.dots));
             let emit_dur = last_dur_token != Some((denom, dots));
             last_dur_token = Some((denom, dots));
 
@@ -145,6 +252,14 @@ impl TextDialect for LilyRelativeDialect {
             let end_byte = text.len();
             token_anchors.push((start_byte..end_byte, ev_id));
             offset += ev.duration;
+            e_cursor += 1;
+        }
+
+        if measure.repeat.end {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(":|");
         }
 
         ProjectedText {
@@ -165,9 +280,30 @@ impl TextDialect for LilyRelativeDialect {
         let mut sticky_denom: u32 = 4;
         let mut sticky_dots: u8 = 0;
         let mut total_duration = Ratio::new(0, 1);
+        let mut repeat_state = MeasureRepeat::default();
+        let mut saw_repeat = false;
 
         let tokens = scan_tokens(source);
         for (span, tok) in tokens {
+            if tok == "|:" {
+                repeat_state.start = true;
+                saw_repeat = true;
+                continue;
+            }
+            if tok == ":|" {
+                repeat_state.end = true;
+                saw_repeat = true;
+                continue;
+            }
+            if tok == "[1." || tok == "[2." {
+                repeat_state.volta = tok
+                    .chars()
+                    .nth(1)
+                    .and_then(|c| c.to_digit(10))
+                    .map(|d| d as u8);
+                saw_repeat = true;
+                continue;
+            }
             if tok.starts_with('[') && tok.ends_with(']') && tok.len() >= 2 {
                 let chord_label = tok[1..tok.len() - 1].trim();
                 if !chord_label.is_empty() {
@@ -177,6 +313,60 @@ impl TextDialect for LilyRelativeDialect {
                     });
                 }
                 continue;
+            }
+
+            // Tuplet group token: `3{c8 d e}` or `5{c16 d e f g}`.
+            if let Some((actual_s, rest)) = tok.split_once('{') {
+                if let Ok(actual) = actual_s.parse::<u32>() {
+                    if (2..=9).contains(&actual) {
+                        let Some(inner) = rest.strip_suffix('}') else {
+                            diagnostics.push(DialectDiagnostic::new(
+                                span,
+                                DiagnosticSeverity::Error,
+                                DiagnosticKind::UnclosedTuplet,
+                            ));
+                            continue;
+                        };
+                        let normal = if actual == 5 { 4 } else { 2 };
+                        let scale = Ratio::new(normal, actual);
+                        let inner_base = span.start + actual_s.len() + 1;
+                        let inner_tokens = scan_tokens(inner);
+                        if inner_tokens.is_empty() {
+                            diagnostics.push(DialectDiagnostic::new(
+                                span,
+                                DiagnosticSeverity::Error,
+                                DiagnosticKind::EmptyTuplet,
+                            ));
+                            continue;
+                        }
+                        for (ispan, itok) in inner_tokens {
+                            let abs_span = (inner_base + ispan.start)..(inner_base + ispan.end);
+                            match parse_event_token(
+                                itok,
+                                &mut ref_pitch,
+                                &mut sticky_denom,
+                                &mut sticky_dots,
+                                abs_span.clone(),
+                            ) {
+                                Ok(mut draft) => {
+                                    draft.duration *= scale;
+                                    let idx = events.len();
+                                    total_duration += draft.duration;
+                                    span_map.push((abs_span, idx));
+                                    events.push(draft);
+                                }
+                                Err(kind) => {
+                                    diagnostics.push(DialectDiagnostic::new(
+                                        abs_span,
+                                        DiagnosticSeverity::Error,
+                                        kind,
+                                    ));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
             }
 
             match parse_event_token(
@@ -211,6 +401,7 @@ impl TextDialect for LilyRelativeDialect {
         DialectParseOutput {
             events,
             chords: Some(chords),
+            repeat: saw_repeat.then_some(repeat_state),
             span_map,
             total_duration,
             diagnostics,
@@ -279,7 +470,7 @@ impl TextDialect for LilyRelativeDialect {
 
 fn default_seed_pitch(clef: Clef) -> Pitch {
     match clef {
-        Clef::Treble => Pitch::new(DiatonicStep::C, 0, 4),
+        Clef::Treble | Clef::Alto => Pitch::new(DiatonicStep::C, 0, 4),
         Clef::Bass => Pitch::new(DiatonicStep::C, 0, 3),
     }
 }
@@ -336,7 +527,20 @@ fn scan_tokens(source: &str) -> Vec<(Range<usize>, &str)> {
         }
         let start = i;
         if bytes[i] == b'[' {
-            while i < bytes.len() && bytes[i] != b']' {
+            // Handle volta endings `[1.` / `[2.` without scanning past whitespace.
+            if i + 2 < bytes.len() && matches!(bytes[i + 1], b'1'..=b'9') && bytes[i + 2] == b'.' {
+                i += 3;
+            } else {
+                while i < bytes.len() && bytes[i] != b']' {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+        } else if bytes[i].is_ascii_digit() && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'}' {
                 i += 1;
             }
             if i < bytes.len() {
@@ -370,6 +574,35 @@ fn parse_event_token(
     source_span: Range<usize>,
 ) -> Result<DraftEvent, DiagnosticKind> {
     let mut s = raw;
+    let mut dynamic: Option<DynamicMark> = None;
+    if let Some(idx) = s.rfind('\\') {
+        let dyn_name = &s[idx + 1..];
+        if let Some(d) = DynamicMark::from_name(dyn_name) {
+            dynamic = Some(d);
+            s = &s[..idx];
+        }
+    }
+
+    let mut articulations = ArticulationSet::empty();
+    loop {
+        if let Some(st) = s.strip_suffix("-.") {
+            articulations |= ArticulationSet::STACCATO;
+            s = st;
+        } else if let Some(st) = s.strip_suffix("->") {
+            articulations |= ArticulationSet::ACCENT;
+            s = st;
+        } else if let Some(st) = s.strip_suffix("--") {
+            articulations |= ArticulationSet::TENUTO;
+            s = st;
+        } else if let Some(st) = s.strip_suffix("-^") {
+            articulations |= ArticulationSet::FERMATA;
+            s = st;
+        } else {
+            break;
+        }
+    }
+    let art_opt = (!articulations.is_empty()).then_some(articulations);
+
     let slur = if let Some(st) = s.strip_suffix("()") {
         s = st;
         SlurRole::StartAndEnd
@@ -399,6 +632,8 @@ fn parse_event_token(
             kind: EventKind::Rest,
             tie_to_next,
             slur,
+            articulations: art_opt,
+            dynamic,
             source_span,
         });
     }
@@ -433,23 +668,12 @@ fn parse_event_token(
             kind: EventKind::Chord(chord_notes),
             tie_to_next,
             slur,
+            articulations: art_opt,
+            dynamic,
             source_span,
         });
     }
 
-    // Single note token: `<letter>[accidental][anchor_oct | '/,][denom][dots]`
-    // Disambiguation: explicit octave anchor uses `@<oct>` OR a single digit `0..=8` ONLY IF followed by another duration or `/` or if the letter+digit is e.g. `c5` vs `c4`!
-    // Wait: in LilyPond-relative, `c4` is pitch C with QUARTER duration (4)!
-    // How do we distinguish `c4` (quarter note C) from `c5` (C in octave 5)?
-    // Easy, crystal-clear musical rule:
-    //   Valid rhythmic denominators are `{1, 2, 4, 8, 16, 32}` (and `c4` = quarter note!).
-    //   Inline explicit octave anchor syntax supports BOTH:
-    //     1) `c@5` / `c@5/4` or `c=5` (unambiguous for ANY octave 0..=8!), AND
-    //     2) `c5` / `c3` / `c6` / `c7` (digits `0,3,5,6,7` that are NOT rhythmic denominators 1,2,4,8,16,32!),
-    //     3) `c4:8` or `c5:4` (explicit `pitchOct:duration` or `c5/8`!)
-    //   Wait: what if someone writes `c4` at the start of a measure (e.g. `c4 d e f`) vs `g4`?
-    //   In `c4 d e f`, `4` is sticky quarter duration (standard LilyPond!). If they want explicit octave 4 + quarter duration, `c@4:4` or `c4/4` (`c4` before `/` is ALWAYS octave 4, and after `/` is duration!).
-    // Let's handle BOTH `c4/8` (`/` separates explicit octave anchor from duration) AND `c@5` AND non-rhythm single digits `c3`/`c5`/`c6`!
     let (pitch, tail) = parse_pitch_head(s, *ref_pitch)?;
     *ref_pitch = pitch;
     let (denom, dots) = parse_optional_duration(tail, sticky_denom, sticky_dots)?;
@@ -459,6 +683,8 @@ fn parse_event_token(
         kind: EventKind::Note(NoteData::new(pitch)),
         tie_to_next,
         slur,
+        articulations: art_opt,
+        dynamic,
         source_span,
     })
 }

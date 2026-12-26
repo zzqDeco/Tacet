@@ -192,12 +192,27 @@ pub struct Voice {
     pub events: Vec<EventId>,
 }
 
+/// Optional repeat barlines and volta ending bracket on a measure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MeasureRepeat {
+    pub start: bool,
+    pub end: bool,
+    pub volta: Option<u8>,
+}
+
+impl MeasureRepeat {
+    pub fn is_empty(self) -> bool {
+        !self.start && !self.end && self.volta.is_none()
+    }
+}
+
 /// Single measure within a part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Measure {
     pub id: MeasureId,
     pub number: u32,
     pub attributes_change: Option<MeasureAttributes>,
+    pub repeat: MeasureRepeat,
     pub voices: Vec<Voice>,
     pub chords: Vec<AnchoredChordSymbol>,
     pub lyrics: Vec<LyricToken>,
@@ -276,6 +291,7 @@ impl ScoreDocument {
             id,
             number,
             attributes_change: None,
+            repeat: MeasureRepeat::default(),
             voices: vec![Voice::default()],
             chords: Vec::new(),
             lyrics: Vec::new(),

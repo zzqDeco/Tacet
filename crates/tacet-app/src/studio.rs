@@ -6,20 +6,28 @@ use std::sync::{Arc, Mutex};
 use gpui::{
     actions, div, point, prelude::*, px, App, Bounds, Context, Entity, FocusHandle, Focusable,
     KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, OsAction, PathPromptOptions, Pixels, Point, PromptLevel, Render, Window,
+    MouseUpEvent, OsAction, PathPromptOptions, Pixels, Point, PromptLevel, Render, SharedString,
+    Window,
 };
-use tacet_audio::{AudioEngine, MidiInputBridge};
+use tacet_audio::{render_score_to_wav, AudioEngine, MidiInputBridge};
 use tacet_authoring_api::{
     DialectContext, InlineSessionState, KeystrokeInput, ModalInputController, ScoreSelection,
     TextDialect,
 };
-use tacet_dialects::{DialectRegistry, VimStepController};
-use tacet_engraving::{engrave_score, render_to_svg, EngravedScore, HitTarget, PointSp};
-use tacet_format::{export_abc, to_tacet_string};
+use tacet_dialects::{
+    default_plugin_dir, seed_default_plugins_in_dir, DialectRegistry, VimStepController,
+};
+use tacet_engraving::{
+    engrave_score, paginate_score, render_to_pdf, render_to_svg, EngravedScore, HitTarget,
+    PageLayoutConfig, PointSp,
+};
+use tacet_format::{export_abc, export_midi, export_musicxml, export_mxl, to_tacet_string};
 use tacet_i18n::{bundle, Locale};
 use tacet_ir::{
-    decompose_duration, duration_from_denom_and_dots, EditOrigin, KeySignature, ScoreDocument,
-    ScoreMetadata, ScoreOp, ScoreTransaction, TimeSignature,
+    decompose_duration, duration_from_denom_and_dots, split_duration_into_standard_atoms,
+    AnchoredChordSymbol, ArticulationSet, Clef, DynamicMark, EditOrigin, EventKind, KeySignature,
+    LyricToken, MeasureRepeat, ScoreDocument, ScoreMetadata, ScoreOp, ScoreTransaction,
+    TimeSignature, TimedEvent, VoiceEventSpec,
 };
 
 use crate::cli::load_score_from_path;
@@ -33,6 +41,11 @@ use crate::theme::{prefers_serif_latin, StudioTheme};
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = tacet_studio, no_json)]
 pub struct SelectLocaleAction(pub Locale);
+
+/// Data-driven action selecting any native or WASM text authoring dialect by its ID.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = tacet_studio, no_json)]
+pub struct SelectDialectAction(pub SharedString);
 
 actions!(
     tacet_studio,
@@ -52,6 +65,11 @@ actions!(
         SaveTacetAction,
         SaveAsAction,
         ExportSvgAction,
+        ExportPdfAction,
+        ExportMusicXmlAction,
+        ExportMxlAction,
+        ExportMidiAction,
+        ExportWavAction,
         ExportAbcAction,
         CloseTabAction,
         NextTabAction,
@@ -72,8 +90,22 @@ actions!(
         AppendMeasureAction,
         DeleteLastMeasureAction,
         ToggleOctaveGuardAction,
+        ReloadWasmPluginsAction,
         ToggleDotAction,
         ToggleTieAction,
+        ToggleStaccatoAction,
+        ToggleAccentAction,
+        ToggleTenutoAction,
+        ToggleFermataAction,
+        CycleDynamicAction,
+        CycleRepeatAction,
+        ToggleVolta1Action,
+        ToggleVolta2Action,
+        ToggleLyricsRibbonAction,
+        CycleClefAction,
+        AddStaffPartAction,
+        RemoveLastPartAction,
+        SwitchVoiceAction,
         CycleDurationAction,
         KeyFifthsUpAction,
         KeyFifthsDownAction,
@@ -87,6 +119,8 @@ actions!(
         OpenInlineRibbon,
         SelectPrevMeasureAction,
         SelectNextMeasureAction,
+        ExtendRangePrevMeasureAction,
+        ExtendRangeNextMeasureAction,
         SelectPrevNoteAction,
         SelectNextNoteAction,
         TransposeStepUp,
@@ -95,9 +129,13 @@ actions!(
         TransposeOctaveDown,
         TogglePlayback,
         PlayFromStartAction,
+        ToggleMetronomeAction,
+        LoadSoundFontAction,
+        UseBuiltinPianoAction,
         ToggleSidebarAction,
         ToggleFocusModeAction,
         ToggleSourceView,
+        TogglePageViewAction,
         CycleTheme,
         ZoomInAction,
         ZoomOutAction,
@@ -123,6 +161,9 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("cmd-s", SaveTacetAction, None),
         KeyBinding::new("cmd-shift-s", SaveAsAction, None),
         KeyBinding::new("cmd-e", ExportSvgAction, None),
+        KeyBinding::new("cmd-p", ExportPdfAction, None),
+        KeyBinding::new("alt-cmd-p", TogglePageViewAction, None),
+        KeyBinding::new("alt-cmd-e", ExportWavAction, None),
         KeyBinding::new("cmd-shift-e", ExportAbcAction, None),
         KeyBinding::new("alt-cmd-r", RevealInFinderAction, None),
         KeyBinding::new("cmd-w", CloseTabAction, None),
@@ -151,6 +192,19 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-g", ToggleOctaveGuardAction, None),
         KeyBinding::new("alt-.", ToggleDotAction, None),
         KeyBinding::new("alt-t", ToggleTieAction, None),
+        KeyBinding::new("alt-s", ToggleStaccatoAction, None),
+        KeyBinding::new("alt-a", ToggleAccentAction, None),
+        KeyBinding::new("alt--", ToggleTenutoAction, None),
+        KeyBinding::new("alt-f", ToggleFermataAction, None),
+        KeyBinding::new("ctrl-alt-d", CycleDynamicAction, None),
+        KeyBinding::new("ctrl-alt-r", CycleRepeatAction, None),
+        KeyBinding::new("ctrl-alt-1", ToggleVolta1Action, None),
+        KeyBinding::new("ctrl-alt-2", ToggleVolta2Action, None),
+        KeyBinding::new("cmd-l", ToggleLyricsRibbonAction, None),
+        KeyBinding::new("ctrl-alt-c", CycleClefAction, None),
+        KeyBinding::new("cmd-shift-p", AddStaffPartAction, None),
+        KeyBinding::new("alt-cmd-shift-backspace", RemoveLastPartAction, None),
+        KeyBinding::new("alt-v", SwitchVoiceAction, None),
         KeyBinding::new("alt-d", CycleDurationAction, None),
         KeyBinding::new("ctrl-alt-up", KeyFifthsUpAction, None),
         KeyBinding::new("ctrl-alt-down", KeyFifthsDownAction, None),
@@ -176,9 +230,26 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("]", SelectNextMeasureAction, Some("TacetCanvas")),
         KeyBinding::new("left", SelectPrevNoteAction, Some("TacetCanvas")),
         KeyBinding::new("right", SelectNextNoteAction, Some("TacetCanvas")),
+        KeyBinding::new("shift-[", ExtendRangePrevMeasureAction, Some("TacetCanvas")),
+        KeyBinding::new("shift-]", ExtendRangeNextMeasureAction, Some("TacetCanvas")),
+        KeyBinding::new(
+            "shift-left",
+            ExtendRangePrevMeasureAction,
+            Some("TacetCanvas"),
+        ),
+        KeyBinding::new(
+            "shift-right",
+            ExtendRangeNextMeasureAction,
+            Some("TacetCanvas"),
+        ),
+        KeyBinding::new("cmd-c", Copy, Some("TacetCanvas")),
+        KeyBinding::new("cmd-x", Cut, Some("TacetCanvas")),
+        KeyBinding::new("cmd-v", Paste, Some("TacetCanvas")),
+        KeyBinding::new("cmd-a", SelectAll, Some("TacetCanvas")),
         // View & Playback
         KeyBinding::new("cmd-enter", TogglePlayback, None),
         KeyBinding::new("cmd-shift-enter", PlayFromStartAction, None),
+        KeyBinding::new("alt-cmd-k", ToggleMetronomeAction, None),
         KeyBinding::new("cmd-b", ToggleSidebarAction, None),
         KeyBinding::new("cmd-shift-f", ToggleFocusModeAction, None),
         KeyBinding::new("cmd-/", ToggleSourceView, None),
@@ -189,27 +260,30 @@ pub fn bind_studio_keys(cx: &mut App) {
     ]);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthoringMode {
     LilyRelative,
     JianpuMovableDo,
     VimStep,
+    ExternalWasm(String),
 }
 
 impl AuthoringMode {
-    pub fn next(self) -> Self {
+    pub fn next(&self) -> Self {
         match self {
             Self::LilyRelative => Self::JianpuMovableDo,
             Self::JianpuMovableDo => Self::VimStep,
             Self::VimStep => Self::LilyRelative,
+            Self::ExternalWasm(_) => Self::LilyRelative,
         }
     }
 
-    pub fn pref_key(self) -> &'static str {
+    pub fn pref_key(&self) -> &str {
         match self {
             Self::LilyRelative => "lily",
             Self::JianpuMovableDo => "jianpu",
             Self::VimStep => "vim",
+            Self::ExternalWasm(id) => id.as_str(),
         }
     }
 
@@ -217,26 +291,41 @@ impl AuthoringMode {
         match key {
             "jianpu" => Self::JianpuMovableDo,
             "vim" => Self::VimStep,
-            _ => Self::LilyRelative,
+            "lily" | "" => Self::LilyRelative,
+            other => Self::ExternalWasm(other.to_owned()),
         }
     }
 
-    pub fn localized_label(self, locale: Locale) -> &'static str {
+    pub fn localized_label(&self, locale: Locale, registry: &DialectRegistry) -> String {
         let m = &bundle(locale).modes;
         match self {
-            Self::LilyRelative => m.lily.as_str(),
-            Self::JianpuMovableDo => m.jianpu.as_str(),
-            Self::VimStep => m.vim.as_str(),
+            Self::LilyRelative => m.lily.clone(),
+            Self::JianpuMovableDo => m.jianpu.clone(),
+            Self::VimStep => m.vim.clone(),
+            Self::ExternalWasm(id) if id == "fixed-do-wasm" => m.fixed_do_wasm.clone(),
+            Self::ExternalWasm(id) => registry
+                .get_text_dialect(id)
+                .map(|d| d.capabilities().display_name.to_owned())
+                .unwrap_or_else(|| id.clone()),
         }
     }
 
-    pub fn dialect_id(self) -> Option<&'static str> {
+    pub fn dialect_id(&self) -> Option<&str> {
         match self {
             Self::LilyRelative => Some("lily-relative"),
             Self::JianpuMovableDo => Some("jianpu-movable-do"),
             Self::VimStep => None,
+            Self::ExternalWasm(id) => Some(id.as_str()),
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ClipboardMeasure {
+    events: Vec<TimedEvent>,
+    chords: Vec<AnchoredChordSymbol>,
+    lyrics: Vec<LyricToken>,
+    repeat: MeasureRepeat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,12 +375,16 @@ pub struct TacetStudio {
     vim_controller: VimStepController,
 
     pub(crate) ribbon_open: bool,
+    pub(crate) lyrics_mode: bool,
     pub(crate) source_view_mode: bool,
+    pub(crate) page_view_mode: bool,
     pub(crate) sidebar_open: bool,
     pub(crate) focus_mode: bool,
     pub(crate) about_manual_open: bool,
     pub(crate) manual_chapter_idx: usize,
     pub(crate) header_edit: Option<HeaderEditField>,
+    pub(crate) clipboard_measures: Vec<ClipboardMeasure>,
+    loaded_soundfont_bytes: Option<Vec<u8>>,
 
     pub(crate) inline_input: Entity<InlineTextInput>,
     pub(crate) title_input: Entity<InlineTextInput>,
@@ -392,7 +485,13 @@ impl TacetStudio {
         )
         .detach();
 
-        let registry = DialectRegistry::with_builtins();
+        let mut registry = DialectRegistry::with_builtins_and_bundled_wasm();
+        if launch.persist_prefs {
+            if let Some(dir) = default_plugin_dir() {
+                let _ = seed_default_plugins_in_dir(&dir);
+                registry.reload_wasm_plugins_from_dir(&dir);
+            }
+        }
         let audio = if launch.headless_audio {
             AudioEngine::new_headless()
         } else {
@@ -407,6 +506,7 @@ impl TacetStudio {
         };
         let initial_tab = EditorTab::from_document(1, initial_doc, file_path, initial_preset);
 
+        let initial_ribbon = authoring_mode != AuthoringMode::VimStep;
         let mut studio = Self {
             canvas_focus: cx.focus_handle(),
             tabs: vec![initial_tab],
@@ -417,13 +517,17 @@ impl TacetStudio {
             authoring_mode,
             downstream_compensation,
             vim_controller: VimStepController::default(),
-            ribbon_open: authoring_mode != AuthoringMode::VimStep,
+            ribbon_open: initial_ribbon,
+            lyrics_mode: false,
             source_view_mode: false,
+            page_view_mode: false,
             sidebar_open,
             focus_mode: false,
             about_manual_open: false,
             manual_chapter_idx: 0,
             header_edit: None,
+            clipboard_measures: Vec::new(),
+            loaded_soundfont_bytes: None,
             inline_input,
             title_input,
             composer_input,
@@ -440,7 +544,7 @@ impl TacetStudio {
             status_toast: String::new(),
         };
         studio.refresh_app_menus(cx);
-        studio.reopen_inline_session(window, cx, authoring_mode != AuthoringMode::VimStep);
+        studio.reopen_inline_session(window, cx, initial_ribbon);
         studio.sync_window_title(window);
         studio
     }
@@ -506,6 +610,11 @@ impl TacetStudio {
                 MenuItem::action(b.actions.save_as.as_str(), SaveAsAction),
                 MenuItem::separator(),
                 MenuItem::action(b.actions.export_svg.as_str(), ExportSvgAction),
+                MenuItem::action(b.actions.export_pdf.as_str(), ExportPdfAction),
+                MenuItem::action(b.actions.export_musicxml.as_str(), ExportMusicXmlAction),
+                MenuItem::action(b.actions.export_mxl.as_str(), ExportMxlAction),
+                MenuItem::action(b.actions.export_midi.as_str(), ExportMidiAction),
+                MenuItem::action(b.actions.export_wav.as_str(), ExportWavAction),
                 MenuItem::action(b.actions.export_abc.as_str(), ExportAbcAction),
                 MenuItem::separator(),
                 MenuItem::action(b.actions.reveal_in_finder.as_str(), RevealInFinderAction),
@@ -543,6 +652,23 @@ impl TacetStudio {
                 MenuItem::action(b.actions.cycle_duration.as_str(), CycleDurationAction),
                 MenuItem::action(b.actions.toggle_dot.as_str(), ToggleDotAction),
                 MenuItem::action(b.actions.toggle_tie.as_str(), ToggleTieAction),
+                MenuItem::action(b.actions.toggle_lyrics.as_str(), ToggleLyricsRibbonAction)
+                    .checked(self.lyrics_mode),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.toggle_staccato.as_str(), ToggleStaccatoAction),
+                MenuItem::action(b.actions.toggle_accent.as_str(), ToggleAccentAction),
+                MenuItem::action(b.actions.toggle_tenuto.as_str(), ToggleTenutoAction),
+                MenuItem::action(b.actions.toggle_fermata.as_str(), ToggleFermataAction),
+                MenuItem::action(b.actions.cycle_dynamic.as_str(), CycleDynamicAction),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.cycle_repeat.as_str(), CycleRepeatAction),
+                MenuItem::action(b.actions.toggle_volta_1.as_str(), ToggleVolta1Action),
+                MenuItem::action(b.actions.toggle_volta_2.as_str(), ToggleVolta2Action),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.cycle_clef.as_str(), CycleClefAction),
+                MenuItem::action(b.actions.add_staff_part.as_str(), AddStaffPartAction),
+                MenuItem::action(b.actions.remove_last_part.as_str(), RemoveLastPartAction),
+                MenuItem::action(b.actions.switch_voice.as_str(), SwitchVoiceAction),
                 MenuItem::separator(),
                 MenuItem::action(b.actions.key_fifths_up.as_str(), KeyFifthsUpAction),
                 MenuItem::action(b.actions.key_fifths_down.as_str(), KeyFifthsDownAction),
@@ -550,24 +676,50 @@ impl TacetStudio {
                 MenuItem::action(b.actions.tempo_up.as_str(), TempoUpAction),
                 MenuItem::action(b.actions.tempo_down.as_str(), TempoDownAction),
             ]),
-            Menu::new(b.menus.authoring.as_str()).items([
-                MenuItem::action(b.modes.lily.as_str(), SetModeLilyAction)
-                    .checked(self.authoring_mode == AuthoringMode::LilyRelative),
-                MenuItem::action(b.modes.jianpu.as_str(), SetModeJianpuAction)
-                    .checked(self.authoring_mode == AuthoringMode::JianpuMovableDo),
-                MenuItem::action(b.modes.vim.as_str(), SetModeVimAction)
-                    .checked(self.authoring_mode == AuthoringMode::VimStep),
-                MenuItem::action(b.actions.cycle_dialect.as_str(), CycleAuthoringMode),
-                MenuItem::separator(),
-                MenuItem::action(
-                    b.actions.toggle_octave_guard.as_str(),
-                    ToggleOctaveGuardAction,
-                )
-                .checked(self.downstream_compensation),
-            ]),
+            Menu::new(b.menus.authoring.as_str()).items({
+                let mut items: Vec<MenuItem> = self
+                    .registry
+                    .text_dialects()
+                    .iter()
+                    .map(|d| {
+                        let id = d.capabilities().id;
+                        let label = match id {
+                            "lily-relative" => b.modes.lily.as_str(),
+                            "jianpu-movable-do" => b.modes.jianpu.as_str(),
+                            "fixed-do-wasm" => b.modes.fixed_do_wasm.as_str(),
+                            _ => d.capabilities().display_name,
+                        };
+                        let checked = self.authoring_mode.dialect_id() == Some(id);
+                        MenuItem::action(label, SelectDialectAction(id.into())).checked(checked)
+                    })
+                    .collect();
+                items.push(
+                    MenuItem::action(b.modes.vim.as_str(), SetModeVimAction)
+                        .checked(self.authoring_mode == AuthoringMode::VimStep),
+                );
+                items.push(MenuItem::action(
+                    b.actions.cycle_dialect.as_str(),
+                    CycleAuthoringMode,
+                ));
+                items.push(MenuItem::separator());
+                items.push(
+                    MenuItem::action(
+                        b.actions.toggle_octave_guard.as_str(),
+                        ToggleOctaveGuardAction,
+                    )
+                    .checked(self.downstream_compensation),
+                );
+                items.push(MenuItem::action(
+                    b.actions.reload_wasm_plugins.as_str(),
+                    ReloadWasmPluginsAction,
+                ));
+                items
+            }),
             Menu::new(b.menus.view.as_str()).items([
                 MenuItem::action(b.actions.toggle_source_view.as_str(), ToggleSourceView)
                     .checked(self.source_view_mode),
+                MenuItem::action(b.actions.toggle_page_view.as_str(), TogglePageViewAction)
+                    .checked(self.page_view_mode),
                 MenuItem::action(b.actions.toggle_focus_mode.as_str(), ToggleFocusModeAction)
                     .checked(self.focus_mode),
                 MenuItem::action(b.actions.toggle_sidebar.as_str(), ToggleSidebarAction)
@@ -580,6 +732,12 @@ impl TacetStudio {
             Menu::new(b.menus.playback.as_str()).items([
                 MenuItem::action(b.actions.play_stop.as_str(), TogglePlayback),
                 MenuItem::action(b.actions.play_from_start.as_str(), PlayFromStartAction),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.toggle_metronome.as_str(), ToggleMetronomeAction)
+                    .checked(self.audio.metronome_enabled()),
+                MenuItem::action(b.actions.load_soundfont.as_str(), LoadSoundFontAction),
+                MenuItem::action(b.actions.use_builtin_piano.as_str(), UseBuiltinPianoAction)
+                    .checked(self.loaded_soundfont_bytes.is_none()),
             ]),
             Menu::new(b.menus.help.as_str()).items([MenuItem::action(
                 b.actions.about_tacet_manual.as_str(),
@@ -1531,6 +1689,27 @@ impl TacetStudio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.lyrics_mode {
+            match event {
+                InlineInputEvent::TextEdited { text, .. } => {
+                    self.apply_lyrics_edit(&text, window, cx);
+                }
+                InlineInputEvent::RequestNextMeasure | InlineInputEvent::RequestCommit => {
+                    self.advance_to_next_measure(false, window, cx);
+                }
+                InlineInputEvent::RequestPrevMeasure => {
+                    self.step_to_prev_measure(window, cx);
+                }
+                InlineInputEvent::RequestDismiss => {
+                    self.lyrics_mode = false;
+                    self.refresh_app_menus(cx);
+                    self.reopen_inline_session(window, cx, true);
+                    cx.notify();
+                }
+                InlineInputEvent::CursorMoved { .. } => {}
+            }
+            return;
+        }
         match event {
             InlineInputEvent::TextEdited { text, cursor_byte } => {
                 let Some(dialect) = self.active_text_dialect() else {
@@ -1607,6 +1786,12 @@ impl TacetStudio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Cross-measure auto-split & tie overflow when leaving a note-entry measure ribbon.
+        let mut overflow_mutated = false;
+        if !self.lyrics_mode && self.authoring_mode != AuthoringMode::VimStep {
+            overflow_mutated = self.auto_split_overflowing_measure();
+        }
+
         let mut appended = false;
         {
             let tab = self.active_tab_mut();
@@ -1632,14 +1817,852 @@ impl TacetStudio {
                 tab.selection.event_idx = Some(0);
             }
         }
-        if appended {
+        if appended || overflow_mutated {
             self.bump_doc_revision(window);
         }
         let should_focus = self.ribbon_open
             && !self.source_view_mode
             && self.authoring_mode != AuthoringMode::VimStep;
-        self.reopen_inline_session(window, cx, should_focus);
+        if self.lyrics_mode {
+            self.open_lyrics_for_current_measure(window, cx, should_focus);
+        } else {
+            self.reopen_inline_session(window, cx, should_focus);
+        }
         cx.notify();
+    }
+
+    /// Splits any duration overflowing the active measure's time signature across the barline,
+    /// tying the carried-over remainder into the start of the next measure automatically.
+    fn auto_split_overflowing_measure(&mut self) -> bool {
+        let tab = self.active_tab_mut();
+        let p_idx = tab.selection.part_idx;
+        let m_idx = tab.selection.measure_idx;
+        let v_idx = tab.selection.voice_idx;
+        let time = tab.document.effective_time(p_idx, m_idx);
+        let target_dur = time.measure_duration();
+        let total = tab.document.measure_voice_duration(p_idx, m_idx, v_idx);
+        if total <= target_dur {
+            return false;
+        }
+        let Some(m_cur) = tab
+            .document
+            .parts
+            .get(p_idx)
+            .and_then(|p| p.measures.get(m_idx))
+        else {
+            return false;
+        };
+        let Some(voice) = m_cur.voices.get(v_idx) else {
+            return false;
+        };
+        let m_cur_id = m_cur.id;
+        let mut cursor = num_rational::Ratio::new(0, 1);
+        let mut keep_specs = Vec::new();
+        let mut carry_specs = Vec::new();
+
+        for &ev_id in &voice.events {
+            let Some(ev) = tab.document.events.get(ev_id).cloned() else {
+                continue;
+            };
+            if cursor >= target_dur {
+                carry_specs.push(VoiceEventSpec {
+                    preserve_id: None,
+                    duration: ev.duration,
+                    dots: ev.dots,
+                    kind: ev.kind,
+                    tie_to_next: Some(ev.tie_to_next),
+                    slur: Some(ev.slur),
+                    articulations: Some(ev.articulations),
+                    dynamic: Some(ev.dynamic),
+                });
+            } else if cursor + ev.duration <= target_dur {
+                keep_specs.push(VoiceEventSpec {
+                    preserve_id: Some(ev_id),
+                    duration: ev.duration,
+                    dots: ev.dots,
+                    kind: ev.kind,
+                    tie_to_next: Some(ev.tie_to_next),
+                    slur: Some(ev.slur),
+                    articulations: Some(ev.articulations),
+                    dynamic: Some(ev.dynamic),
+                });
+            } else {
+                // Split straddling note/rest right on the barline!
+                let fit = target_dur - cursor;
+                let spill = ev.duration - fit;
+                let is_pitched = ev.kind.primary_pitch().is_some();
+                let fit_atoms = split_duration_into_standard_atoms(fit);
+                for (i, (atom, dots)) in fit_atoms.iter().enumerate() {
+                    let is_last = i + 1 == fit_atoms.len();
+                    keep_specs.push(VoiceEventSpec {
+                        preserve_id: (i == 0).then_some(ev_id),
+                        duration: *atom,
+                        dots: *dots,
+                        kind: ev.kind.clone(),
+                        tie_to_next: Some(is_pitched && (!is_last || true)),
+                        slur: Some(ev.slur),
+                        articulations: Some(ev.articulations),
+                        dynamic: Some(ev.dynamic),
+                    });
+                }
+                let spill_atoms = split_duration_into_standard_atoms(spill);
+                for (i, (atom, dots)) in spill_atoms.iter().enumerate() {
+                    let is_last = i + 1 == spill_atoms.len();
+                    carry_specs.push(VoiceEventSpec {
+                        preserve_id: None,
+                        duration: *atom,
+                        dots: *dots,
+                        kind: ev.kind.clone(),
+                        tie_to_next: Some(if is_last { ev.tie_to_next } else { is_pitched }),
+                        slur: Some(ev.slur),
+                        articulations: None,
+                        dynamic: None,
+                    });
+                }
+            }
+            cursor += ev.duration;
+        }
+
+        if carry_specs.is_empty() {
+            return false;
+        }
+
+        let mut ops = vec![ScoreOp::PatchMeasureVoice {
+            measure: m_cur_id,
+            voice_idx: v_idx,
+            specs: keep_specs,
+        }];
+        if m_idx + 1 >= tab.document.measure_count() {
+            let tx_append = ScoreTransaction::new(
+                "Auto-append overflow measure",
+                EditOrigin::DialectBuffer,
+                vec![ScoreOp::AppendEmptyMeasure],
+            );
+            let _ = tab.history.apply(&mut tab.document, tx_append);
+        }
+        if let Some(m_next_id) = tab
+            .document
+            .parts
+            .get(p_idx)
+            .and_then(|p| p.measures.get(m_idx + 1))
+            .map(|m| m.id)
+        {
+            ops.push(ScoreOp::PatchMeasureVoice {
+                measure: m_next_id,
+                voice_idx: v_idx,
+                specs: carry_specs,
+            });
+        }
+        tab.history
+            .apply(
+                &mut tab.document,
+                ScoreTransaction::new(
+                    "Auto-split & tie across barline",
+                    EditOrigin::DialectBuffer,
+                    ops,
+                ),
+            )
+            .is_ok()
+    }
+
+    // -------------------------------------------------------------------------
+    // Direction A Helpers: Lyrics, Articulations, Dynamics, Repeats, Clefs, Parts, Voices, Clipboard
+    // -------------------------------------------------------------------------
+
+    fn open_lyrics_for_current_measure(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        focus_input: bool,
+    ) {
+        let text = {
+            let tab = self.active_tab();
+            let Some(measure) = tab
+                .document
+                .parts
+                .get(tab.selection.part_idx)
+                .and_then(|p| p.measures.get(tab.selection.measure_idx))
+            else {
+                return;
+            };
+            measure
+                .lyrics
+                .iter()
+                .map(|l| {
+                    if l.hyphenated {
+                        format!("{}-", l.text)
+                    } else {
+                        l.text.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let end = text.len();
+        let mut focus_target = None;
+        self.inline_input.update(cx, |inp, cx| {
+            inp.theme = self.theme;
+            inp.set_text_and_cursor(text, end, window, cx);
+            if focus_input {
+                focus_target = Some(inp.focus_handle.clone());
+            }
+        });
+        if let Some(fh) = focus_target {
+            window.focus(&fh, cx);
+        }
+    }
+
+    fn apply_lyrics_edit(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let tokens: Vec<String> = if text.contains(char::is_whitespace) {
+            text.split_whitespace().map(str::to_owned).collect()
+        } else if text.chars().any(|c| (c as u32) >= 0x2E80) {
+            // Auto-split contiguous CJK / Kana / Hangul characters one syllable per note.
+            text.chars().map(|c| c.to_string()).collect()
+        } else if text.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![text.trim().to_owned()]
+        };
+
+        let applied = {
+            let tab = self.active_tab_mut();
+            let Some(measure) = tab
+                .document
+                .parts
+                .get(tab.selection.part_idx)
+                .and_then(|p| p.measures.get(tab.selection.measure_idx))
+            else {
+                return;
+            };
+            let measure_id = measure.id;
+            let pitched_indices: Vec<usize> = measure
+                .voices
+                .first()
+                .map(|v| {
+                    v.events
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, id)| {
+                            tab.document
+                                .events
+                                .get(*id)
+                                .and_then(|e| e.kind.primary_pitch().map(|_| i))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let mut lyrics = Vec::new();
+            for (slot, tok) in tokens.into_iter().enumerate() {
+                if tok == "_" {
+                    continue;
+                }
+                if let Some(&event_index) = pitched_indices.get(slot) {
+                    let hyphenated = tok.ends_with('-');
+                    let clean = tok.trim_end_matches('-').to_owned();
+                    if !clean.is_empty() {
+                        lyrics.push(LyricToken {
+                            event_index,
+                            text: clean,
+                            hyphenated,
+                        });
+                    }
+                }
+            }
+            tab.history
+                .apply(
+                    &mut tab.document,
+                    ScoreTransaction::new(
+                        "Edit lyrics",
+                        EditOrigin::DialectBuffer,
+                        vec![ScoreOp::SetLyrics {
+                            measure: measure_id,
+                            lyrics,
+                        }],
+                    ),
+                )
+                .is_ok()
+        };
+        if applied {
+            self.bump_doc_revision(window);
+            cx.notify();
+        }
+    }
+
+    fn toggle_articulation_on_selected(
+        &mut self,
+        flag: ArticulationSet,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ev_id) = self.active_selected_event_id() else {
+            return;
+        };
+        let applied = {
+            let tab = self.active_tab_mut();
+            let Some(m_id) = tab
+                .document
+                .parts
+                .get(tab.selection.part_idx)
+                .and_then(|p| p.measures.get(tab.selection.measure_idx))
+                .map(|m| m.id)
+            else {
+                return;
+            };
+            tab.history
+                .apply(
+                    &mut tab.document,
+                    ScoreTransaction::new(
+                        "Toggle articulation",
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::ToggleArticulation {
+                            measure: m_id,
+                            event: ev_id,
+                            flag,
+                        }],
+                    ),
+                )
+                .is_ok()
+        };
+        if applied {
+            self.bump_doc_revision(window);
+            cx.notify();
+        }
+    }
+
+    fn cycle_dynamic_on_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ev_id) = self.active_selected_event_id() else {
+            return;
+        };
+        let cycle = [
+            None,
+            Some(DynamicMark::PP),
+            Some(DynamicMark::P),
+            Some(DynamicMark::MP),
+            Some(DynamicMark::MF),
+            Some(DynamicMark::F),
+            Some(DynamicMark::FF),
+        ];
+        let applied = {
+            let tab = self.active_tab_mut();
+            let Some(m_id) = tab
+                .document
+                .parts
+                .get(tab.selection.part_idx)
+                .and_then(|p| p.measures.get(tab.selection.measure_idx))
+                .map(|m| m.id)
+            else {
+                return;
+            };
+            let cur = tab.document.events.get(ev_id).and_then(|e| e.dynamic);
+            let pos = cycle.iter().position(|&d| d == cur).unwrap_or(0);
+            let next_dyn = cycle[(pos + 1) % cycle.len()];
+            tab.history
+                .apply(
+                    &mut tab.document,
+                    ScoreTransaction::new(
+                        "Cycle dynamic",
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::SetDynamic {
+                            measure: m_id,
+                            event: ev_id,
+                            dynamic: next_dyn,
+                        }],
+                    ),
+                )
+                .is_ok()
+        };
+        if applied {
+            self.bump_doc_revision(window);
+            cx.notify();
+        }
+    }
+
+    fn cycle_repeat_on_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let applied = {
+            let tab = self.active_tab_mut();
+            let Some(m) = tab
+                .document
+                .parts
+                .get(tab.selection.part_idx)
+                .and_then(|p| p.measures.get(tab.selection.measure_idx))
+            else {
+                return;
+            };
+            let m_id = m.id;
+            let mut next = m.repeat;
+            match (next.start, next.end) {
+                (false, false) => next.start = true,
+                (true, false) => {
+                    next.start = false;
+                    next.end = true;
+                }
+                (false, true) => {
+                    next.start = true;
+                    next.end = true;
+                }
+                (true, true) => {
+                    next.start = false;
+                    next.end = false;
+                }
+            }
+            tab.history
+                .apply(
+                    &mut tab.document,
+                    ScoreTransaction::new(
+                        "Cycle repeat",
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::SetMeasureRepeat {
+                            measure: m_id,
+                            repeat: next,
+                        }],
+                    ),
+                )
+                .is_ok()
+        };
+        if applied {
+            self.bump_doc_revision(window);
+            self.sync_inline_from_ir(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn toggle_volta_on_selected(&mut self, volta: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let applied = {
+            let tab = self.active_tab_mut();
+            let Some(m) = tab
+                .document
+                .parts
+                .get(tab.selection.part_idx)
+                .and_then(|p| p.measures.get(tab.selection.measure_idx))
+            else {
+                return;
+            };
+            let m_id = m.id;
+            let mut next = m.repeat;
+            next.volta = if next.volta == Some(volta) {
+                None
+            } else {
+                Some(volta)
+            };
+            tab.history
+                .apply(
+                    &mut tab.document,
+                    ScoreTransaction::new(
+                        format!("Toggle volta {volta}"),
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::SetMeasureRepeat {
+                            measure: m_id,
+                            repeat: next,
+                        }],
+                    ),
+                )
+                .is_ok()
+        };
+        if applied {
+            self.bump_doc_revision(window);
+            self.sync_inline_from_ir(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn cycle_part_clef(
+        &mut self,
+        part_idx: usize,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let applied = {
+            let tab = self.active_tab_mut();
+            let Some(part) = tab.document.parts.get(part_idx) else {
+                return;
+            };
+            let next_clef = if forward {
+                part.initial_clef.next()
+            } else {
+                part.initial_clef.prev()
+            };
+            tab.history
+                .apply(
+                    &mut tab.document,
+                    ScoreTransaction::new(
+                        "Cycle clef",
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::SetPartClef {
+                            part_idx,
+                            clef: next_clef,
+                        }],
+                    ),
+                )
+                .is_ok()
+        };
+        if applied {
+            self.bump_doc_revision(window);
+            self.sync_inline_from_ir(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn add_staff_part(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let applied = {
+            let tab = self.active_tab_mut();
+            let next_num = tab.document.parts.len() + 1;
+            let clef = if next_num == 2 {
+                Clef::Bass
+            } else {
+                Clef::Treble
+            };
+            let name = if next_num == 2 {
+                "Left Hand".to_owned()
+            } else {
+                format!("Staff {next_num}")
+            };
+            tab.history
+                .apply(
+                    &mut tab.document,
+                    ScoreTransaction::new(
+                        "Add staff",
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::AddPart {
+                            id: format!("p{next_num}"),
+                            name,
+                            clef,
+                        }],
+                    ),
+                )
+                .is_ok()
+        };
+        if applied {
+            self.bump_doc_revision(window);
+            cx.notify();
+        }
+    }
+
+    fn remove_last_part(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab().document.parts.len() <= 1 {
+            return;
+        }
+        let applied = {
+            let tab = self.active_tab_mut();
+            let last_idx = tab.document.parts.len() - 1;
+            if tab
+                .history
+                .apply(
+                    &mut tab.document,
+                    ScoreTransaction::new(
+                        "Remove staff",
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::RemovePart { part_idx: last_idx }],
+                    ),
+                )
+                .is_ok()
+            {
+                if tab.selection.part_idx >= tab.document.parts.len() {
+                    tab.selection.part_idx = tab.document.parts.len() - 1;
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if applied {
+            self.bump_doc_revision(window);
+            self.reopen_inline_session(window, cx, self.ribbon_open);
+            cx.notify();
+        }
+    }
+
+    fn copy_selected_measures(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let copied = {
+            let tab = self.active_tab();
+            let p_idx = tab.selection.part_idx;
+            let v_idx = tab.selection.voice_idx;
+            let range = tab.selected_measure_range();
+            let mut out = Vec::new();
+            for m_idx in range {
+                if let Some(m) = tab
+                    .document
+                    .parts
+                    .get(p_idx)
+                    .and_then(|p| p.measures.get(m_idx))
+                {
+                    let events: Vec<TimedEvent> = m
+                        .voices
+                        .get(v_idx)
+                        .map(|v| {
+                            v.events
+                                .iter()
+                                .filter_map(|id| tab.document.events.get(*id).cloned())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    out.push(ClipboardMeasure {
+                        events,
+                        chords: m.chords.clone(),
+                        lyrics: m.lyrics.clone(),
+                        repeat: m.repeat,
+                    });
+                }
+            }
+            out
+        };
+        if copied.is_empty() {
+            return;
+        }
+        self.clipboard_measures = copied;
+        if cut {
+            let range = self.active_tab().selected_measure_range();
+            let tab = self.active_tab_mut();
+            let p_idx = tab.selection.part_idx;
+            let v_idx = tab.selection.voice_idx;
+            let mut ops = Vec::new();
+            for m_idx in range {
+                if let Some(m) = tab
+                    .document
+                    .parts
+                    .get(p_idx)
+                    .and_then(|p| p.measures.get(m_idx))
+                {
+                    let time = tab.document.effective_time(p_idx, m_idx);
+                    ops.push(ScoreOp::PatchMeasureVoice {
+                        measure: m.id,
+                        voice_idx: v_idx,
+                        specs: vec![VoiceEventSpec::simple(
+                            None,
+                            time.measure_duration(),
+                            0,
+                            EventKind::Rest,
+                        )],
+                    });
+                    ops.push(ScoreOp::SetChordSymbols {
+                        measure: m.id,
+                        chords: Vec::new(),
+                    });
+                    ops.push(ScoreOp::SetLyrics {
+                        measure: m.id,
+                        lyrics: Vec::new(),
+                    });
+                }
+            }
+            if !ops.is_empty()
+                && tab
+                    .history
+                    .apply(
+                        &mut tab.document,
+                        ScoreTransaction::new("Cut measures", EditOrigin::CanvasInteraction, ops),
+                    )
+                    .is_ok()
+            {
+                self.bump_doc_revision(window);
+                self.sync_inline_from_ir(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn paste_measures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clipboard_measures.is_empty() {
+            return;
+        }
+        let clip = self.clipboard_measures.clone();
+        let tab = self.active_tab_mut();
+        let p_idx = tab.selection.part_idx;
+        let v_idx = tab.selection.voice_idx;
+        let start_m = tab.selection.measure_idx;
+        let mut ops = Vec::new();
+        let needed = start_m + clip.len();
+        while tab.document.measure_count() < needed {
+            let _ = tab.history.apply(
+                &mut tab.document,
+                ScoreTransaction::new(
+                    "Append measure for paste",
+                    EditOrigin::CanvasInteraction,
+                    vec![ScoreOp::AppendEmptyMeasure],
+                ),
+            );
+        }
+        for (i, cm) in clip.into_iter().enumerate() {
+            let m_idx = start_m + i;
+            if let Some(m_id) = tab
+                .document
+                .parts
+                .get(p_idx)
+                .and_then(|p| p.measures.get(m_idx))
+                .map(|m| m.id)
+            {
+                let specs = cm
+                    .events
+                    .into_iter()
+                    .map(|e| VoiceEventSpec {
+                        preserve_id: None,
+                        duration: e.duration,
+                        dots: e.dots,
+                        kind: e.kind,
+                        tie_to_next: Some(e.tie_to_next),
+                        slur: Some(e.slur),
+                        articulations: Some(e.articulations),
+                        dynamic: Some(e.dynamic),
+                    })
+                    .collect();
+                ops.push(ScoreOp::PatchMeasureVoice {
+                    measure: m_id,
+                    voice_idx: v_idx,
+                    specs,
+                });
+                ops.push(ScoreOp::SetChordSymbols {
+                    measure: m_id,
+                    chords: cm.chords,
+                });
+                ops.push(ScoreOp::SetLyrics {
+                    measure: m_id,
+                    lyrics: cm.lyrics,
+                });
+                ops.push(ScoreOp::SetMeasureRepeat {
+                    measure: m_id,
+                    repeat: cm.repeat,
+                });
+            }
+        }
+        if !ops.is_empty()
+            && tab
+                .history
+                .apply(
+                    &mut tab.document,
+                    ScoreTransaction::new("Paste measures", EditOrigin::CanvasInteraction, ops),
+                )
+                .is_ok()
+        {
+            self.bump_doc_revision(window);
+            self.sync_inline_from_ir(window, cx);
+            cx.notify();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Direction B & D Dialog / Deterministic Exporters (PDF, MusicXML, MXL, MIDI, WAV, SF2)
+    // -------------------------------------------------------------------------
+
+    fn export_binary_dialog(
+        &mut self,
+        ext: &'static str,
+        kind_label: &'static str,
+        build: impl FnOnce(&ScoreDocument, StudioTheme, Option<&[u8]>, bool) -> anyhow::Result<Vec<u8>>
+            + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_id = self.active_tab().id;
+        let dir = self.default_save_dir();
+        let suggested = self.active_tab().suggested_filename(ext);
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        let studio = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(mut chosen))) = rx.await {
+                    if chosen.extension().is_none() {
+                        chosen.set_extension(ext);
+                    }
+                    let _ = cx.update(|_, cx| {
+                        let _ = studio.update(cx, |this, cx| {
+                            let Some(idx) = this.tabs.iter().position(|t| t.id == tab_id) else {
+                                return;
+                            };
+                            let doc = this.tabs[idx].document.clone();
+                            let sf2 = this.loaded_soundfont_bytes.as_deref();
+                            let metro = this.audio.metronome_enabled();
+                            match build(&doc, this.theme, sf2, metro)
+                                .and_then(|bytes| Ok(fs::write(&chosen, bytes)?))
+                            {
+                                Ok(()) => {
+                                    let name = chosen
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("output");
+                                    this.status_toast =
+                                        bundle(this.locale).notice_exported(kind_label, name);
+                                }
+                                Err(err) => {
+                                    this.status_toast = bundle(this.locale)
+                                        .notice_error(kind_label, &err.to_string());
+                                }
+                            }
+                            cx.notify();
+                        });
+                    });
+                }
+            })
+            .detach();
+    }
+
+    fn load_soundfont_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = bundle(self.locale).dialogs.open_soundfont_prompt.as_str();
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        let studio = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(paths))) = rx.await {
+                    if let Some(path) = paths.into_iter().next() {
+                        let _ = cx.update(|_, cx| {
+                            let _ = studio.update(cx, |this, cx| match fs::read(&path) {
+                                Ok(bytes) => {
+                                    this.audio.load_soundfont(bytes.clone());
+                                    this.loaded_soundfont_bytes = Some(bytes);
+                                    let name = path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("bank.sf2");
+                                    this.status_toast =
+                                        bundle(this.locale).notice_soundfont_loaded(name);
+                                    this.refresh_app_menus(cx);
+                                    cx.notify();
+                                }
+                                Err(err) => {
+                                    let b = bundle(this.locale);
+                                    this.status_toast = b.notice_error(
+                                        b.actions.load_soundfont.as_str(),
+                                        &err.to_string(),
+                                    );
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    }
+                }
+            })
+            .detach();
+    }
+
+    pub(crate) fn export_bytes_to_dir(
+        &mut self,
+        ext: &str,
+        kind_label: &str,
+        bytes: Vec<u8>,
+        dir: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        let out_path = dir.join(self.active_tab().suggested_filename(ext));
+        match fs::write(&out_path, bytes) {
+            Ok(()) => {
+                let name = out_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("output");
+                self.status_toast = bundle(self.locale).notice_exported(kind_label, name);
+                cx.notify();
+                Some(out_path)
+            }
+            Err(err) => {
+                self.status_toast = bundle(self.locale).notice_error(kind_label, &err.to_string());
+                cx.notify();
+                None
+            }
+        }
     }
 
     fn step_to_prev_measure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1754,8 +2777,9 @@ impl TacetStudio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.lyrics_mode = false;
         self.authoring_mode = mode;
-        if mode == AuthoringMode::VimStep {
+        if self.authoring_mode == AuthoringMode::VimStep {
             self.ribbon_open = false;
             window.focus(&self.canvas_focus, cx);
         } else {
@@ -2048,10 +3072,86 @@ impl TacetStudio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ev_id) = self.active_selected_event_id() else {
-            return;
-        };
-        let transposed = {
+        let has_range = self.active_tab().range_anchor.is_some();
+        let transposed = if has_range {
+            let tab = self.active_tab_mut();
+            let part_idx = tab.selection.part_idx;
+            let voice_idx = tab.selection.voice_idx;
+            let range = tab.selected_measure_range();
+            let mut ops = Vec::new();
+            let mut preview_pitch = None;
+            for m_idx in range {
+                let Some(measure) = tab
+                    .document
+                    .parts
+                    .get(part_idx)
+                    .and_then(|p| p.measures.get(m_idx))
+                else {
+                    continue;
+                };
+                let Some(voice) = measure.voices.get(voice_idx) else {
+                    continue;
+                };
+                let measure_id = measure.id;
+                let key = tab.document.effective_key(part_idx, m_idx);
+                for &ev_id in &voice.events {
+                    let Some(ev) = tab.document.events.get(ev_id) else {
+                        continue;
+                    };
+                    match &ev.kind {
+                        tacet_ir::EventKind::Note(note) => {
+                            let new_pitch = if octaves != 0 {
+                                note.pitch.transpose_octaves(octaves)
+                            } else {
+                                note.pitch.transpose_diatonic(steps, key)
+                            };
+                            if preview_pitch.is_none() {
+                                preview_pitch = Some(new_pitch);
+                            }
+                            ops.push(ScoreOp::MutatePitch {
+                                measure: measure_id,
+                                event: ev_id,
+                                note_idx: 0,
+                                new_pitch,
+                            });
+                        }
+                        tacet_ir::EventKind::Chord(notes) => {
+                            for (note_idx, note) in notes.iter().enumerate() {
+                                let new_pitch = if octaves != 0 {
+                                    note.pitch.transpose_octaves(octaves)
+                                } else {
+                                    note.pitch.transpose_diatonic(steps, key)
+                                };
+                                if preview_pitch.is_none() {
+                                    preview_pitch = Some(new_pitch);
+                                }
+                                ops.push(ScoreOp::MutatePitch {
+                                    measure: measure_id,
+                                    event: ev_id,
+                                    note_idx,
+                                    new_pitch,
+                                });
+                            }
+                        }
+                        tacet_ir::EventKind::Rest => {}
+                    }
+                }
+            }
+            if ops.is_empty() {
+                None
+            } else {
+                let tx =
+                    ScoreTransaction::new("Transpose range", EditOrigin::CanvasInteraction, ops);
+                if tab.history.apply(&mut tab.document, tx).is_ok() {
+                    preview_pitch
+                } else {
+                    None
+                }
+            }
+        } else {
+            let Some(ev_id) = self.active_selected_event_id() else {
+                return;
+            };
             let tab = self.active_tab_mut();
             let Some(measure) = tab
                 .document
@@ -2062,34 +3162,55 @@ impl TacetStudio {
                 return;
             };
             let measure_id = measure.id;
-            let Some(pitch) = tab
-                .document
-                .events
-                .get(ev_id)
-                .and_then(|e| e.kind.primary_pitch())
-            else {
-                return;
-            };
             let key = tab
                 .document
                 .effective_key(tab.selection.part_idx, tab.selection.measure_idx);
-            let new_pitch = if octaves != 0 {
-                pitch.transpose_octaves(octaves)
-            } else {
-                pitch.transpose_diatonic(steps, key)
+            let Some(ev) = tab.document.events.get(ev_id) else {
+                return;
             };
-            let tx = ScoreTransaction::new(
-                format!("Transpose -> {new_pitch}"),
-                EditOrigin::CanvasInteraction,
-                vec![ScoreOp::MutatePitch {
-                    measure: measure_id,
-                    event: ev_id,
-                    note_idx: 0,
-                    new_pitch,
-                }],
-            );
+            let mut ops = Vec::new();
+            let mut preview_pitch = None;
+            match &ev.kind {
+                tacet_ir::EventKind::Note(note) => {
+                    let new_pitch = if octaves != 0 {
+                        note.pitch.transpose_octaves(octaves)
+                    } else {
+                        note.pitch.transpose_diatonic(steps, key)
+                    };
+                    preview_pitch = Some(new_pitch);
+                    ops.push(ScoreOp::MutatePitch {
+                        measure: measure_id,
+                        event: ev_id,
+                        note_idx: 0,
+                        new_pitch,
+                    });
+                }
+                tacet_ir::EventKind::Chord(notes) => {
+                    for (note_idx, note) in notes.iter().enumerate() {
+                        let new_pitch = if octaves != 0 {
+                            note.pitch.transpose_octaves(octaves)
+                        } else {
+                            note.pitch.transpose_diatonic(steps, key)
+                        };
+                        if preview_pitch.is_none() {
+                            preview_pitch = Some(new_pitch);
+                        }
+                        ops.push(ScoreOp::MutatePitch {
+                            measure: measure_id,
+                            event: ev_id,
+                            note_idx,
+                            new_pitch,
+                        });
+                    }
+                }
+                tacet_ir::EventKind::Rest => return,
+            }
+            let desc = preview_pitch
+                .map(|p| format!("Transpose -> {p}"))
+                .unwrap_or_else(|| "Transpose".to_owned());
+            let tx = ScoreTransaction::new(desc, EditOrigin::CanvasInteraction, ops);
             if tab.history.apply(&mut tab.document, tx).is_ok() {
-                Some(new_pitch)
+                preview_pitch
             } else {
                 None
             }
@@ -2191,12 +3312,14 @@ impl TacetStudio {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_system_click(
         &mut self,
         system_idx: usize,
         local_pos: Point<Pixels>,
         click_count: usize,
         alt_held: bool,
+        shift_held: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2217,6 +3340,9 @@ impl TacetStudio {
         };
 
         match hit {
+            HitTarget::Clef { part_idx, .. } => {
+                self.cycle_part_clef(part_idx, !shift_held, window, cx);
+            }
             HitTarget::Note {
                 part_idx,
                 measure_idx,
@@ -2225,8 +3351,20 @@ impl TacetStudio {
                 event_id,
                 ..
             } => {
+                if shift_held {
+                    let tab = self.active_tab_mut();
+                    if tab.range_anchor.is_none() {
+                        tab.range_anchor = Some(tab.selection.measure_idx);
+                    }
+                    tab.selection.measure_idx = measure_idx;
+                    tab.selection.part_idx = part_idx;
+                    window.focus(&self.canvas_focus, cx);
+                    cx.notify();
+                    return;
+                }
                 let pitch = {
                     let tab = self.active_tab_mut();
+                    tab.range_anchor = None;
                     tab.selection = ScoreSelection {
                         part_idx,
                         measure_idx,
@@ -2259,7 +3397,11 @@ impl TacetStudio {
                 }
                 if self.authoring_mode != AuthoringMode::VimStep {
                     self.ribbon_open = true;
-                    self.reopen_inline_session(window, cx, true);
+                    if self.lyrics_mode {
+                        self.open_lyrics_for_current_measure(window, cx, true);
+                    } else {
+                        self.reopen_inline_session(window, cx, true);
+                    }
                 } else {
                     window.focus(&self.canvas_focus, cx);
                 }
@@ -2270,8 +3412,20 @@ impl TacetStudio {
                 measure_idx,
                 ..
             } => {
+                if shift_held {
+                    let tab = self.active_tab_mut();
+                    if tab.range_anchor.is_none() {
+                        tab.range_anchor = Some(tab.selection.measure_idx);
+                    }
+                    tab.selection.measure_idx = measure_idx;
+                    tab.selection.part_idx = part_idx;
+                    window.focus(&self.canvas_focus, cx);
+                    cx.notify();
+                    return;
+                }
                 {
                     let tab = self.active_tab_mut();
+                    tab.range_anchor = None;
                     tab.selection = ScoreSelection {
                         part_idx,
                         measure_idx,
@@ -2281,7 +3435,11 @@ impl TacetStudio {
                 }
                 if self.authoring_mode != AuthoringMode::VimStep {
                     self.ribbon_open = true;
-                    self.reopen_inline_session(window, cx, true);
+                    if self.lyrics_mode {
+                        self.open_lyrics_for_current_measure(window, cx, true);
+                    } else {
+                        self.reopen_inline_session(window, cx, true);
+                    }
                 } else {
                     window.focus(&self.canvas_focus, cx);
                 }
@@ -2306,22 +3464,27 @@ impl TacetStudio {
             f32::from(local_pos.x) / self.px_per_sp,
             f32::from(local_pos.y) / self.px_per_sp,
         );
-        if let Some(HitTarget::Note {
-            part_idx,
-            measure_idx,
-            voice_idx,
-            event_idx,
-            event_id,
-            ..
-        }) = sys.hit_test(pt_sp)
-        {
-            self.active_tab_mut().selection = ScoreSelection {
+        match sys.hit_test(pt_sp) {
+            Some(HitTarget::Clef { part_idx, .. }) => {
+                self.cycle_part_clef(part_idx, false, window, cx);
+            }
+            Some(HitTarget::Note {
                 part_idx,
                 measure_idx,
                 voice_idx,
-                event_idx: Some(event_idx),
-            };
-            self.cycle_duration_on(part_idx, measure_idx, event_id, window, cx);
+                event_idx,
+                event_id,
+                ..
+            }) => {
+                self.active_tab_mut().selection = ScoreSelection {
+                    part_idx,
+                    measure_idx,
+                    voice_idx,
+                    event_idx: Some(event_idx),
+                };
+                self.cycle_duration_on(part_idx, measure_idx, event_id, window, cx);
+            }
+            _ => {}
         }
     }
 
@@ -2803,7 +3966,11 @@ impl TacetStudio {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(palette.text_muted)
                             .whitespace_nowrap()
-                            .child(b.ribbon_measure_tag(tab.selection.measure_idx + 1)),
+                            .child(if self.lyrics_mode {
+                                b.lyrics_ribbon_tag(tab.selection.measure_idx + 1)
+                            } else {
+                                b.ribbon_measure_tag(tab.selection.measure_idx + 1)
+                            }),
                     )
                     .child(self.inline_input.clone())
                     .child(
@@ -3297,6 +4464,99 @@ impl TacetStudio {
             )
     }
 
+    fn render_paginated_view(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.theme.palette();
+        let b = bundle(self.locale);
+        let tab = self.active_tab();
+        let cfg = PageLayoutConfig::default();
+        let pages = paginate_score(&tab.document, self.theme.music_font_theme(), cfg);
+        let preview_scale = 1.25f32;
+
+        let page_cards: Vec<_> = pages
+            .into_iter()
+            .map(|page| {
+                let page_w = px(page.width_pt * preview_scale);
+                let page_h = px(page.height_pt * preview_scale);
+                let title_serif = prefers_serif_latin(&page.title);
+                let sys_nodes: Vec<_> = page
+                    .systems
+                    .into_iter()
+                    .map(|(_, sys)| ScoreSystemElement {
+                        system: Arc::new(sys),
+                        font_theme: page.font_theme,
+                        palette,
+                        px_per_sp: page.pt_per_sp * preview_scale,
+                        active_measure_frame: None,
+                        selected_measure_frames: Vec::new(),
+                        active_note_id: None,
+                        playback_cursor_sp: None,
+                        system_bounds_sink: self.system_origins.clone(),
+                    })
+                    .collect();
+
+                div()
+                    .w(page_w)
+                    .min_h(page_h)
+                    .p(px(page.margin_pt * preview_scale))
+                    .rounded_md()
+                    .shadow_lg()
+                    .bg(palette.page_bg)
+                    .border_1()
+                    .border_color(palette.border)
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_2()
+                            .when(page.page_number == 1, |el| {
+                                el.child(
+                                    div()
+                                        .text_2xl()
+                                        .when(title_serif, |t| t.font_family("Georgia"))
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(palette.text_primary)
+                                        .child(page.title.clone()),
+                                )
+                                .when(
+                                    !page.composer.is_empty(),
+                                    |el2| {
+                                        el2.child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(palette.text_muted)
+                                                .child(page.composer.clone()),
+                                        )
+                                    },
+                                )
+                            })
+                            .children(sys_nodes),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .pt_3()
+                            .flex()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(palette.text_muted)
+                            .child(b.page_footer(page.page_number, page.total_pages)),
+                    )
+            })
+            .collect();
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_6()
+            .children(page_cards)
+    }
+
     fn toggle_source_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.source_view_mode = !self.source_view_mode;
         if self.source_view_mode {
@@ -3353,7 +4613,10 @@ impl Render for TacetStudio {
 
         let center_content = if self.source_view_mode {
             self.render_projected_source_view(cx).into_any_element()
+        } else if self.page_view_mode {
+            self.render_paginated_view(cx).into_any_element()
         } else {
+            let selected_range = tab.selected_measure_range();
             let mut system_blocks = Vec::with_capacity(engraved.systems.len());
             for sys in &engraved.systems {
                 let sys_idx = sys.system_idx;
@@ -3365,6 +4628,18 @@ impl Render for TacetStudio {
                 } else {
                     None
                 };
+                let selected_measure_frames: Vec<_> =
+                    if *selected_range.start() != *selected_range.end() {
+                        sys.measure_range
+                            .clone()
+                            .filter(|m_i| selected_range.contains(m_i))
+                            .filter_map(|m_i| {
+                                sys.measure_frame(selected_part, m_i).map(|f| f.bounds_sp)
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 let sys_cursor = playback_cursor
                     .filter(|(idx, _)| *idx == sys_idx)
                     .map(|(_, rect)| rect);
@@ -3375,6 +4650,7 @@ impl Render for TacetStudio {
                     palette,
                     px_per_sp: self.px_per_sp,
                     active_measure_frame,
+                    selected_measure_frames,
                     active_note_id: if contains_selected {
                         active_event_id
                     } else {
@@ -3409,6 +4685,7 @@ impl Render for TacetStudio {
                                 local,
                                 ev.click_count,
                                 ev.modifiers.alt,
+                                ev.modifiers.shift,
                                 window,
                                 cx,
                             );
@@ -3675,10 +4952,12 @@ impl Render for TacetStudio {
         };
 
         let b = bundle(self.locale);
+        let active_voice_idx = self.active_tab().selection.voice_idx;
         let mode_badge = if self.authoring_mode == AuthoringMode::VimStep {
             b.vim_status_badge(self.vim_controller.active_denom())
         } else {
-            self.authoring_mode.localized_label(self.locale).to_owned()
+            self.authoring_mode
+                .localized_label(self.locale, &self.registry)
         };
 
         // Whisper-quiet status footer (zero guide/tutorial copy).
@@ -3704,6 +4983,9 @@ impl Render for TacetStudio {
                     .gap_3()
                     .child(b.measure_indicator(selected_measure + 1, doc_measure_count))
                     .child(mode_badge)
+                    .when(active_voice_idx > 0, |el| {
+                        el.child(b.voice_indicator(active_voice_idx + 1))
+                    })
                     .when(zoom_pct != 100, |el| el.child(format!("{zoom_pct}%"))),
             )
             .child(
@@ -3809,8 +5091,207 @@ impl Render for TacetStudio {
             .on_action(cx.listener(|this, _: &ExportSvgAction, window, cx| {
                 this.export_svg_dialog(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ExportPdfAction, window, cx| {
+                this.export_binary_dialog(
+                    "pdf",
+                    "PDF",
+                    |doc, theme, _, _| {
+                        Ok(render_to_pdf(
+                            doc,
+                            theme.music_font_theme(),
+                            PageLayoutConfig::default(),
+                        ))
+                    },
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &ExportMusicXmlAction, window, cx| {
+                this.export_binary_dialog(
+                    "musicxml",
+                    "MusicXML",
+                    |doc, _, _, _| Ok(export_musicxml(doc).into_bytes()),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &ExportMxlAction, window, cx| {
+                this.export_binary_dialog(
+                    "mxl",
+                    "MXL",
+                    |doc, _, _, _| Ok(export_mxl(doc)?),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &ExportMidiAction, window, cx| {
+                this.export_binary_dialog(
+                    "mid",
+                    "MIDI",
+                    |doc, _, _, _| Ok(export_midi(doc)),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &ExportWavAction, window, cx| {
+                this.export_binary_dialog(
+                    "wav",
+                    "WAV",
+                    |doc, _, sf2, metro| render_score_to_wav(doc, sf2, 44_100, metro),
+                    window,
+                    cx,
+                );
+            }))
             .on_action(cx.listener(|this, _: &ExportAbcAction, window, cx| {
                 this.export_abc_dialog(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, action: &SelectDialectAction, window, cx| {
+                    let id = action.0.as_ref();
+                    let mode = match id {
+                        "lily-relative" => AuthoringMode::LilyRelative,
+                        "jianpu-movable-do" => AuthoringMode::JianpuMovableDo,
+                        other => AuthoringMode::ExternalWasm(other.to_owned()),
+                    };
+                    this.lyrics_mode = false;
+                    this.set_authoring_mode(mode, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ReloadWasmPluginsAction, _, cx| {
+                if let Some(dir) = default_plugin_dir() {
+                    let _ = seed_default_plugins_in_dir(&dir);
+                    let count = this.registry.reload_wasm_plugins_from_dir(&dir);
+                    this.status_toast = bundle(this.locale).notice_wasm_reloaded(count);
+                    this.refresh_app_menus(cx);
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleStaccatoAction, window, cx| {
+                this.toggle_articulation_on_selected(ArticulationSet::STACCATO, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAccentAction, window, cx| {
+                this.toggle_articulation_on_selected(ArticulationSet::ACCENT, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTenutoAction, window, cx| {
+                this.toggle_articulation_on_selected(ArticulationSet::TENUTO, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFermataAction, window, cx| {
+                this.toggle_articulation_on_selected(ArticulationSet::FERMATA, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleDynamicAction, window, cx| {
+                this.cycle_dynamic_on_selected(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleRepeatAction, window, cx| {
+                this.cycle_repeat_on_selected(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleVolta1Action, window, cx| {
+                this.toggle_volta_on_selected(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleVolta2Action, window, cx| {
+                this.toggle_volta_on_selected(2, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleLyricsRibbonAction, window, cx| {
+                    this.lyrics_mode = !this.lyrics_mode;
+                    this.ribbon_open = true;
+                    this.refresh_app_menus(cx);
+                    if this.lyrics_mode {
+                        this.open_lyrics_for_current_measure(window, cx, true);
+                    } else {
+                        this.reopen_inline_session(window, cx, true);
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CycleClefAction, window, cx| {
+                let p_idx = this.active_tab().selection.part_idx;
+                this.cycle_part_clef(p_idx, true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AddStaffPartAction, window, cx| {
+                this.add_staff_part(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RemoveLastPartAction, window, cx| {
+                this.remove_last_part(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchVoiceAction, window, cx| {
+                {
+                    let tab = this.active_tab_mut();
+                    tab.selection.voice_idx = if tab.selection.voice_idx == 0 { 1 } else { 0 };
+                    tab.selection.event_idx = Some(0);
+                }
+                this.lyrics_mode = false;
+                if this.ribbon_open && this.authoring_mode != AuthoringMode::VimStep {
+                    this.reopen_inline_session(window, cx, true);
+                }
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &ExtendRangePrevMeasureAction, _, cx| {
+                    let tab = this.active_tab_mut();
+                    if tab.range_anchor.is_none() {
+                        tab.range_anchor = Some(tab.selection.measure_idx);
+                    }
+                    tab.selection.measure_idx = tab.selection.measure_idx.saturating_sub(1);
+                    cx.notify();
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendRangeNextMeasureAction, _, cx| {
+                    let tab = this.active_tab_mut();
+                    if tab.range_anchor.is_none() {
+                        tab.range_anchor = Some(tab.selection.measure_idx);
+                    }
+                    let max_m = tab.document.measure_count().saturating_sub(1);
+                    tab.selection.measure_idx = (tab.selection.measure_idx + 1).min(max_m);
+                    cx.notify();
+                }),
+            )
+            .on_action(cx.listener(|this, _: &Copy, window, cx| {
+                if this.canvas_focus.is_focused(window) {
+                    this.copy_selected_measures(false, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Cut, window, cx| {
+                if this.canvas_focus.is_focused(window) {
+                    this.copy_selected_measures(true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Paste, window, cx| {
+                if this.canvas_focus.is_focused(window) {
+                    this.paste_measures(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
+                if this.canvas_focus.is_focused(window) {
+                    let tab = this.active_tab_mut();
+                    let last = tab.document.measure_count().saturating_sub(1);
+                    tab.range_anchor = Some(0);
+                    tab.selection.measure_idx = last;
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMetronomeAction, _, cx| {
+                let next = !this.audio.metronome_enabled();
+                this.audio.set_metronome(next);
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &LoadSoundFontAction, window, cx| {
+                this.load_soundfont_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &UseBuiltinPianoAction, _, cx| {
+                this.audio.reset_builtin_piano();
+                this.loaded_soundfont_bytes = None;
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &TogglePageViewAction, _, cx| {
+                this.page_view_mode = !this.page_view_mode;
+                if this.page_view_mode {
+                    this.source_view_mode = false;
+                }
+                this.refresh_app_menus(cx);
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseTabAction, window, cx| {
                 let idx = this.active_tab_idx;

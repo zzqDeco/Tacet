@@ -246,6 +246,7 @@ impl Pitch {
         let bottom_line_diatonic = match clef {
             Clef::Treble => 7 * 4 + DiatonicStep::E as i32, // E4 = 30
             Clef::Bass => 7 * 2 + DiatonicStep::G as i32,   // G2 = 18
+            Clef::Alto => 7 * 3 + DiatonicStep::F as i32,   // F3 = 24 (middle line = C4)
         };
         self.diatonic_index() - bottom_line_diatonic
     }

@@ -10,14 +10,14 @@ pub mod transaction;
 pub const IR_SCHEMA_VERSION: u32 = 1;
 
 pub use duration::{
-    decompose_duration, duration_from_denom_and_dots, duration_to_quarters, eighth,
-    format_duration_token, half, parse_duration_token, quarter, sixteenth, thirty_second, whole,
-    MusicalDuration,
+    decompose_duration, decompose_tuplet, duration_from_denom_and_dots, duration_to_quarters,
+    eighth, format_duration_token, half, parse_duration_token, quarter, sixteenth,
+    split_duration_into_standard_atoms, thirty_second, tuplet_duration, whole, MusicalDuration,
 };
 pub use model::{
     AnchoredChordSymbol, ArticulationSet, DynamicMark, EventId, EventKind, LyricToken, Measure,
-    MeasureAttributes, MeasureId, NoteData, Part, ScoreDocument, ScoreMetadata, SlurRole,
-    TimedEvent, Voice,
+    MeasureAttributes, MeasureId, MeasureRepeat, NoteData, Part, ScoreDocument, ScoreMetadata,
+    SlurRole, TimedEvent, Voice,
 };
 pub use pitch::{DiatonicStep, IrError, Pitch};
 pub use theory::{Clef, KeySignature, TimeSignature};

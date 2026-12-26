@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, HashMap};
 use num_rational::Ratio;
 use smufl::Glyph;
 use tacet_ir::{
-    decompose_duration, duration_to_quarters, ArticulationSet, Clef, DiatonicStep, EventId,
-    EventKind, KeySignature, MusicalDuration, ScoreDocument, SlurRole, TimeSignature,
+    decompose_duration, decompose_tuplet, duration_to_quarters, ArticulationSet, Clef,
+    DiatonicStep, EventId, EventKind, KeySignature, MusicalDuration, ScoreDocument, SlurRole,
+    TimeSignature,
 };
 
 use crate::fonts::{time_sig_digit_glyph, EngravingMetrics};
@@ -155,7 +156,21 @@ fn size_measure(doc: &ScoreDocument, m_idx: usize) -> MeasureSizing {
 
     let timepoints: Vec<MusicalDuration> = slot_min_widths.keys().copied().collect();
     let slot_widths_sp: Vec<f32> = slot_min_widths.values().copied().collect();
-    let content_width_sp: f32 = slot_widths_sp.iter().sum::<f32>().max(6.5) + 1.6;
+    let repeat_pad_sp = doc.parts[0]
+        .measures
+        .get(m_idx)
+        .map(|m| {
+            let mut p = 0.0;
+            if m.repeat.start {
+                p += 1.25;
+            }
+            if m.repeat.end {
+                p += 1.25;
+            }
+            p
+        })
+        .unwrap_or(0.0);
+    let content_width_sp: f32 = slot_widths_sp.iter().sum::<f32>().max(6.5) + 1.6 + repeat_pad_sp;
 
     let inline_attr_width_sp = if m_idx > 0 {
         let attrs = doc.parts[0]
@@ -346,6 +361,13 @@ fn build_system(
         let mut cx = LEFT_INDENT_SP + 0.7;
         let clef = doc.effective_clef(p_idx, measure_range.start);
         draw_clef(&mut primitives, clef, cx, staff_y);
+        hit_regions.push((
+            RectSp::new(cx - 0.3, staff_y - 0.6, 2.6, STAFF_HEIGHT_SP + 1.2),
+            HitTarget::Clef {
+                part_idx: p_idx,
+                clef,
+            },
+        ));
         cx += 2.7;
 
         let key = doc.effective_key(p_idx, measure_range.start);
@@ -382,7 +404,13 @@ fn build_system(
         let measure_x_end = cursor_x + measure_w;
 
         // Compute exact X coordinates for each timepoint inside this measure.
-        let content_start_x = measure_x_start + attr_w + 0.9 * stretch.min(1.1);
+        let rep = doc.parts[0]
+            .measures
+            .get(m_idx)
+            .map(|m| m.repeat)
+            .unwrap_or_default();
+        let rep_left_pad = if rep.start { 1.25 } else { 0.0 };
+        let content_start_x = measure_x_start + attr_w + rep_left_pad + 0.9 * stretch.min(1.1);
         let mut tp_x: HashMap<MusicalDuration, f32> = HashMap::new();
         let mut slot_x = content_start_x;
         for (tp, slot_w) in sizing.timepoints.iter().zip(&sizing.slot_widths_sp) {
@@ -479,8 +507,14 @@ fn build_system(
                         continue;
                     };
                     let x = tp_x.get(&offset).copied().unwrap_or(content_start_x);
-                    let (base_denom, dots) =
-                        decompose_duration(ev.duration).unwrap_or((4, ev.dots));
+                    let (base_denom, dots, tuplet_info) =
+                        if let Some((d, dots)) = decompose_duration(ev.duration) {
+                            (d, dots, None)
+                        } else if let Some((d, actual, normal)) = decompose_tuplet(ev.duration) {
+                            (d, 0, Some((actual, normal)))
+                        } else {
+                            (4, ev.dots, None)
+                        };
 
                     // Dynamic marking below staff.
                     if let Some(dyn_mark) = ev.dynamic {
@@ -726,6 +760,7 @@ fn build_system(
                                 base_denom,
                                 beat_bucket,
                                 stem_up,
+                                tuplet: tuplet_info,
                             });
                         }
                     }
@@ -741,12 +776,113 @@ fn build_system(
                     voice_count > 1,
                     v_idx,
                 );
+                draw_tuplet_markings(&mut primitives, &placed_events, staff_y);
             }
         }
 
-        // Draw right barline for this measure (final double barline on last measure of score).
+        // Start repeat barline + dots if marked.
+        if rep.start {
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(
+                    measure_x_start,
+                    top_staff_y,
+                    metrics.thick_barline_thickness,
+                    bottom_staff_y - top_staff_y,
+                ),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+            let thin_x =
+                measure_x_start + metrics.thick_barline_thickness + metrics.barline_separation;
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(
+                    thin_x,
+                    top_staff_y,
+                    metrics.barline_thickness,
+                    bottom_staff_y - top_staff_y,
+                ),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+            for &sy in &staff_tops {
+                let dot_x = thin_x + metrics.barline_thickness + 0.35;
+                for dot_y in [sy + 1.5, sy + 2.5] {
+                    primitives.push(DrawPrimitive::SmuflGlyph {
+                        pos_sp: PointSp::new(dot_x, dot_y),
+                        glyph: Glyph::RepeatDot,
+                        codepoint: Glyph::RepeatDot.codepoint(),
+                        scale: 1.0,
+                        role: ColorRole::Ink,
+                        event_id: None,
+                    });
+                }
+            }
+        }
+
+        // Volta ending bracket (`1.`, `2.`) above top staff.
+        if let Some(volta) = rep.volta {
+            let vy = top_staff_y - 3.35;
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(measure_x_start, vy, 0.14, 1.15),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(measure_x_start, vy, measure_w - 0.2, 0.14),
+                role: ColorRole::Ink,
+                pixel_snap_y: true,
+            });
+            primitives.push(DrawPrimitive::TextLabel {
+                pos_sp: PointSp::new(measure_x_start + 0.45, vy + 1.1),
+                text: format!("{volta}."),
+                size_sp: 1.15,
+                bold: true,
+                italic: false,
+                role: ColorRole::Ink,
+            });
+        }
+
+        // Draw right barline for this measure (end-repeat, final double barline, or thin single barline).
         let is_final = m_idx + 1 == total_measures;
-        if is_final {
+        if rep.end {
+            let thin_x = measure_x_end
+                - metrics.thick_barline_thickness
+                - metrics.barline_separation
+                - metrics.barline_thickness;
+            for &sy in &staff_tops {
+                let dot_x = thin_x - 0.65;
+                for dot_y in [sy + 1.5, sy + 2.5] {
+                    primitives.push(DrawPrimitive::SmuflGlyph {
+                        pos_sp: PointSp::new(dot_x, dot_y),
+                        glyph: Glyph::RepeatDot,
+                        codepoint: Glyph::RepeatDot.codepoint(),
+                        scale: 1.0,
+                        role: ColorRole::Ink,
+                        event_id: None,
+                    });
+                }
+            }
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(
+                    thin_x,
+                    top_staff_y,
+                    metrics.barline_thickness,
+                    bottom_staff_y - top_staff_y,
+                ),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(
+                    measure_x_end - metrics.thick_barline_thickness,
+                    top_staff_y,
+                    metrics.thick_barline_thickness,
+                    bottom_staff_y - top_staff_y,
+                ),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+        } else if is_final {
             let thin_x = measure_x_end
                 - metrics.thick_barline_thickness
                 - metrics.barline_separation
@@ -815,6 +951,96 @@ struct PlacedNoteInfo {
     base_denom: u32,
     beat_bucket: u32,
     stem_up: bool,
+    tuplet: Option<(u8, u8)>,
+}
+
+fn tuplet_numeral_glyph(actual: u8) -> Glyph {
+    match actual {
+        2 => Glyph::Tuplet2,
+        3 => Glyph::Tuplet3,
+        4 => Glyph::Tuplet4,
+        5 => Glyph::Tuplet5,
+        6 => Glyph::Tuplet6,
+        7 => Glyph::Tuplet7,
+        8 => Glyph::Tuplet8,
+        9 => Glyph::Tuplet9,
+        _ => Glyph::Tuplet3,
+    }
+}
+
+fn draw_tuplet_markings(
+    primitives: &mut Vec<DrawPrimitive>,
+    notes: &[PlacedNoteInfo],
+    staff_top_y: f32,
+) {
+    let mut i = 0usize;
+    while i < notes.len() {
+        let Some((actual, normal)) = notes[i].tuplet else {
+            i += 1;
+            continue;
+        };
+        let target_len = actual as usize;
+        let mut j = i + 1;
+        while j < notes.len() && j - i < target_len && notes[j].tuplet == Some((actual, normal)) {
+            j += 1;
+        }
+        let group = &notes[i..j];
+        if group.len() >= 2 {
+            let first = group.first().unwrap();
+            let last = group.last().unwrap();
+            let stem_up = group.iter().filter(|n| n.stem_up).count() * 2 >= group.len();
+            let y_bracket = if stem_up {
+                let min_top = group.iter().map(|n| n.top_y).fold(f32::MAX, f32::min);
+                (min_top - 4.35).min(staff_top_y - 0.85)
+            } else {
+                let max_bot = group.iter().map(|n| n.bot_y).fold(f32::MIN, f32::max);
+                (max_bot + 4.55).max(staff_top_y + STAFF_HEIGHT_SP + 1.2)
+            };
+            let x0 = first.x;
+            let x1 = last.x + last.head_w;
+            let mid_x = (x0 + x1) * 0.5;
+            let tick_h = if stem_up { 0.45 } else { -0.45 };
+
+            // Left bracket arm + tick
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(x0, y_bracket.min(y_bracket + tick_h), 0.12, tick_h.abs()),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(x0, y_bracket, (mid_x - 0.7 - x0).max(0.2), 0.12),
+                role: ColorRole::Ink,
+                pixel_snap_y: true,
+            });
+            // Right bracket arm + tick
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(mid_x + 0.7, y_bracket, (x1 - (mid_x + 0.7)).max(0.2), 0.12),
+                role: ColorRole::Ink,
+                pixel_snap_y: true,
+            });
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(
+                    x1 - 0.12,
+                    y_bracket.min(y_bracket + tick_h),
+                    0.12,
+                    tick_h.abs(),
+                ),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+            // SMuFL tuplet numeral
+            let glyph = tuplet_numeral_glyph(actual);
+            primitives.push(DrawPrimitive::SmuflGlyph {
+                pos_sp: PointSp::new(mid_x - 0.35, y_bracket + 0.42),
+                glyph,
+                codepoint: glyph.codepoint(),
+                scale: 0.92,
+                role: ColorRole::Ink,
+                event_id: None,
+            });
+        }
+        i = j;
+    }
 }
 
 fn draw_stems_and_beams(
@@ -1120,6 +1346,7 @@ fn draw_clef(primitives: &mut Vec<DrawPrimitive>, clef: Clef, x: f32, staff_top_
     let (glyph, line_pos) = match clef {
         Clef::Treble => (Glyph::GClef, 2), // G4 line
         Clef::Bass => (Glyph::FClef, 6),   // F3 line
+        Clef::Alto => (Glyph::CClef, 4),   // C4 middle line
     };
     primitives.push(DrawPrimitive::SmuflGlyph {
         pos_sp: PointSp::new(x, staff_pos_to_y(staff_top_y, line_pos)),
@@ -1145,11 +1372,13 @@ fn draw_key_signature(
         match clef {
             Clef::Treble => (Glyph::AccidentalSharp, [8, 5, 9, 6, 3, 7, 4]),
             Clef::Bass => (Glyph::AccidentalSharp, [6, 3, 7, 4, 1, 5, 2]),
+            Clef::Alto => (Glyph::AccidentalSharp, [7, 4, 8, 5, 2, 6, 3]),
         }
     } else {
         match clef {
             Clef::Treble => (Glyph::AccidentalFlat, [4, 7, 3, 6, 2, 5, 1]),
             Clef::Bass => (Glyph::AccidentalFlat, [2, 5, 1, 4, 0, 3, -1]),
+            Clef::Alto => (Glyph::AccidentalFlat, [3, 6, 2, 5, 1, 4, 0]),
         }
     };
     let count = key.fifths.unsigned_abs() as usize;

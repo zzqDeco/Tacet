@@ -4,14 +4,19 @@ pub mod engine;
 pub mod midi;
 pub mod scheduler;
 pub mod synth;
+pub mod wav;
 
 /// Default synthesis sample rate fallback for headless environments.
 pub const DEFAULT_SAMPLE_RATE: u32 = 44_100;
 
 pub use engine::{AudioEngine, PlaybackSnapshot};
 pub use midi::MidiInputBridge;
-pub use scheduler::{compile_score_timeline, CompiledTimeline, ScheduledMidiEvent};
+pub use scheduler::{
+    compile_score_timeline, expand_playback_measure_order, CompiledTimeline, ScheduledMidiEvent,
+    TimelineSegment,
+};
 pub use synth::{ActiveSynth, BuiltinPianoSynth};
+pub use wav::render_score_to_wav;
 
 #[cfg(test)]
 mod tests {
@@ -84,5 +89,19 @@ mod tests {
         engine.stop();
         thread::sleep(Duration::from_millis(40));
         assert!(!engine.playback_snapshot().is_playing);
+    }
+
+    #[test]
+    fn offline_wav_renderer_and_repeat_expansion_work() {
+        let mut doc = ScoreDocument::sample_ode_to_joy();
+        doc.parts[0].measures[0].repeat.start = true;
+        doc.parts[0].measures[1].repeat.end = true;
+        let order = expand_playback_measure_order(&doc, 0);
+        assert_eq!(order, vec![0, 1, 0, 1, 2, 3, 4, 5, 6, 7]);
+
+        let wav = render_score_to_wav(&doc, None, 22_050, true).expect("render wav");
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert!(wav.len() > 20_000);
     }
 }

@@ -2,6 +2,9 @@
 
 pub mod abc;
 pub mod canonical;
+pub mod midi;
+pub mod musicxml;
+pub mod mxl_zip;
 
 use thiserror::Error;
 
@@ -19,6 +22,8 @@ pub enum FormatError {
 
 pub use abc::{export_abc, import_abc};
 pub use canonical::{from_tacet_str, to_tacet_string};
+pub use midi::{export_midi, import_midi};
+pub use musicxml::{export_musicxml, export_mxl, import_musicxml, import_mxl};
 
 #[cfg(test)]
 mod tests {
@@ -36,6 +41,7 @@ mod tests {
             for (ma, mb) in pa.measures.iter().zip(&pb.measures) {
                 assert_eq!(ma.number, mb.number);
                 assert_eq!(ma.attributes_change, mb.attributes_change);
+                assert_eq!(ma.repeat, mb.repeat);
                 assert_eq!(ma.chords, mb.chords);
                 assert_eq!(ma.lyrics, mb.lyrics);
                 assert_eq!(ma.voices.len(), mb.voices.len());
@@ -115,6 +121,43 @@ K:G
         assert_eq!(
             doc.events[m1_events[3]].kind.primary_pitch(),
             Some(Pitch::new(DiatonicStep::F, 1, 5))
+        );
+    }
+
+    #[test]
+    fn musicxml_and_mxl_roundtrip_preserve_structure_chords_and_lyrics() {
+        for sample in [
+            ScoreDocument::sample_ode_to_joy(),
+            ScoreDocument::sample_autumn_leaves_etude(),
+            ScoreDocument::sample_minuet_two_part(),
+        ] {
+            let xml = export_musicxml(&sample);
+            assert!(xml.contains("<score-partwise"));
+            let imported = import_musicxml(&xml).expect("import MusicXML");
+            assert_eq!(imported.meta.title, sample.meta.title);
+            assert_eq!(imported.parts.len(), sample.parts.len());
+            assert_eq!(imported.measure_count(), sample.measure_count());
+
+            let mxl = export_mxl(&sample).expect("export MXL");
+            let from_zip = import_mxl(&mxl).expect("import MXL");
+            assert_eq!(from_zip.meta.title, sample.meta.title);
+            assert_eq!(from_zip.measure_count(), sample.measure_count());
+        }
+    }
+
+    #[test]
+    fn midi_export_and_quantized_import_roundtrip_samples() {
+        let ode = ScoreDocument::sample_ode_to_joy();
+        let mid = export_midi(&ode);
+        assert_eq!(&mid[0..4], b"MThd");
+        let imported = import_midi(&mid).expect("import MIDI");
+        assert_eq!(imported.meta.title, "Ode to Joy");
+        assert_eq!(imported.parts.len(), 1);
+        assert_eq!(imported.measure_count(), 8);
+        let ev0 = imported.parts[0].measures[0].voices[0].events[0];
+        assert_eq!(
+            imported.events[ev0].kind.primary_pitch(),
+            Some(Pitch::new(DiatonicStep::E, 0, 4))
         );
     }
 }
