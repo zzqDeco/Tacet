@@ -28,7 +28,7 @@ impl Default for UserPreferences {
             theme: "classic".to_owned(),
             authoring_mode: "lily".to_owned(),
             downstream_compensation: true,
-            sidebar_open: true,
+            sidebar_open: false,
             recent_files: Vec::new(),
         }
     }
