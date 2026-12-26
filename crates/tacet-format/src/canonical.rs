@@ -1,0 +1,385 @@
+use std::collections::BTreeMap;
+
+use num_rational::Ratio;
+use serde::{Deserialize, Serialize};
+use tacet_ir::{
+    decompose_duration, format_duration_token, parse_duration_token, AnchoredChordSymbol,
+    ArticulationSet, Clef, DynamicMark, EventKind, KeySignature, LyricToken, MeasureAttributes,
+    MusicalDuration, NoteData, Pitch, ScoreDocument, ScoreMetadata, SlurRole, TimeSignature,
+    TimedEvent,
+};
+
+use crate::FormatError;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct TacetFile {
+    score: ScoreSection,
+    #[serde(default)]
+    part: Vec<PartSection>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ScoreSection {
+    version: u32,
+    title: String,
+    #[serde(default)]
+    composer: String,
+    key: String,
+    time: String,
+    tempo: u16,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PartSection {
+    id: String,
+    name: String,
+    clef: String,
+    #[serde(default)]
+    measures: BTreeMap<String, MeasureSection>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct MeasureSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clef: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tempo: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chords: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    voices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lyrics: Option<String>,
+}
+
+/// Serializes a canonical `ScoreDocument` into a clean, Git-diff-friendly `.tacet` TOML string.
+pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
+    let mut parts = Vec::with_capacity(doc.parts.len());
+
+    for part in &doc.parts {
+        let mut measures = BTreeMap::new();
+        for measure in &part.measures {
+            let mut voices = Vec::with_capacity(measure.voices.len());
+            for voice in &measure.voices {
+                let tokens: Vec<String> = voice
+                    .events
+                    .iter()
+                    .filter_map(|id| doc.events.get(*id))
+                    .map(encode_event_token)
+                    .collect();
+                voices.push(tokens.join(" "));
+            }
+
+            let chords = if measure.chords.is_empty() {
+                None
+            } else {
+                let encoded: Vec<String> = measure
+                    .chords
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "{}/{}:{}",
+                            c.beat_offset.numer(),
+                            c.beat_offset.denom(),
+                            c.text
+                        )
+                    })
+                    .collect();
+                Some(encoded.join(" "))
+            };
+
+            let lyrics = if measure.lyrics.is_empty() {
+                None
+            } else {
+                let encoded: Vec<String> = measure
+                    .lyrics
+                    .iter()
+                    .map(|l| {
+                        let suffix = if l.hyphenated { "-" } else { "" };
+                        format!("{}:{}{}", l.event_index, l.text, suffix)
+                    })
+                    .collect();
+                Some(encoded.join(" "))
+            };
+
+            let attrs = measure.attributes_change.unwrap_or_default();
+            // Zero-pad keys to 4 digits so BTreeMap emits measures in natural ascending order.
+            let key_num = format!("{:04}", measure.number);
+            measures.insert(
+                key_num,
+                MeasureSection {
+                    clef: attrs.clef.map(|c| c.as_str().to_owned()),
+                    key: attrs.key.map(|k| k.display_name().to_owned()),
+                    time: attrs.time.map(|t| t.to_string()),
+                    tempo: attrs.tempo_bpm,
+                    chords,
+                    voices,
+                    lyrics,
+                },
+            );
+        }
+
+        parts.push(PartSection {
+            id: part.id.clone(),
+            name: part.name.clone(),
+            clef: part.initial_clef.as_str().to_owned(),
+            measures,
+        });
+    }
+
+    let file = TacetFile {
+        score: ScoreSection {
+            version: crate::TACET_FORMAT_VERSION,
+            title: doc.meta.title.clone(),
+            composer: doc.meta.composer.clone(),
+            key: doc.meta.initial_key.display_name().to_owned(),
+            time: doc.meta.initial_time.to_string(),
+            tempo: doc.meta.initial_tempo_bpm,
+        },
+        part: parts,
+    };
+
+    toml::to_string_pretty(&file).map_err(|e| FormatError::Serialize(e.to_string()))
+}
+
+/// Parses a `.tacet` canonical TOML document back into a `ScoreDocument`.
+pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
+    let parsed: TacetFile = toml::from_str(input).map_err(|e| FormatError::Parse(e.to_string()))?;
+
+    let initial_key = KeySignature::from_name(&parsed.score.key)
+        .map_err(|e| FormatError::Parse(e.to_string()))?;
+    let initial_time = TimeSignature::from_str_meter(&parsed.score.time)
+        .map_err(|e| FormatError::Parse(e.to_string()))?;
+
+    let mut doc = ScoreDocument::new(ScoreMetadata {
+        title: parsed.score.title,
+        composer: parsed.score.composer,
+        initial_key,
+        initial_time,
+        initial_tempo_bpm: parsed.score.tempo.max(20),
+    });
+
+    for part_sec in parsed.part {
+        let clef = Clef::from_name(&part_sec.clef).unwrap_or(Clef::Treble);
+        let p_idx = doc.add_part(part_sec.id, part_sec.name, clef);
+
+        let mut ordered_measures: Vec<(u32, MeasureSection)> = part_sec
+            .measures
+            .into_iter()
+            .filter_map(|(k, v)| k.trim().parse::<u32>().ok().map(|n| (n, v)))
+            .collect();
+        ordered_measures.sort_by_key(|(n, _)| *n);
+
+        for (m_idx, (num, m_sec)) in ordered_measures.into_iter().enumerate() {
+            doc.alloc_measure(p_idx);
+            doc.parts[p_idx].measures[m_idx].number = num;
+
+            let attrs = MeasureAttributes {
+                clef: m_sec.clef.as_deref().and_then(Clef::from_name),
+                key: m_sec
+                    .key
+                    .as_deref()
+                    .and_then(|s| KeySignature::from_name(s).ok()),
+                time: m_sec
+                    .time
+                    .as_deref()
+                    .and_then(|s| TimeSignature::from_str_meter(s).ok()),
+                tempo_bpm: m_sec.tempo,
+            };
+            if attrs.clef.is_some()
+                || attrs.key.is_some()
+                || attrs.time.is_some()
+                || attrs.tempo_bpm.is_some()
+            {
+                doc.parts[p_idx].measures[m_idx].attributes_change = Some(attrs);
+            }
+
+            for (v_idx, voice_str) in m_sec.voices.iter().enumerate() {
+                for tok in voice_str.split_whitespace() {
+                    let ev = decode_event_token(tok)?;
+                    doc.push_event(p_idx, m_idx, v_idx, ev);
+                }
+            }
+
+            if let Some(chords_str) = m_sec.chords {
+                let mut chords = Vec::new();
+                for tok in chords_str.split_whitespace() {
+                    if let Some((offset_str, label)) = tok.split_once(':') {
+                        let offset =
+                            parse_ratio_offset(offset_str).unwrap_or_else(|| Ratio::new(0, 1));
+                        chords.push(AnchoredChordSymbol {
+                            beat_offset: offset,
+                            text: label.to_owned(),
+                        });
+                    }
+                }
+                doc.parts[p_idx].measures[m_idx].chords = chords;
+            }
+
+            if let Some(lyrics_str) = m_sec.lyrics {
+                let mut lyrics = Vec::new();
+                for tok in lyrics_str.split_whitespace() {
+                    if let Some((idx_s, raw)) = tok.split_once(':') {
+                        if let Ok(event_index) = idx_s.parse::<usize>() {
+                            let hyphenated = raw.ends_with('-');
+                            let text = raw.trim_end_matches('-').to_owned();
+                            lyrics.push(LyricToken {
+                                event_index,
+                                text,
+                                hyphenated,
+                            });
+                        }
+                    }
+                }
+                doc.parts[p_idx].measures[m_idx].lyrics = lyrics;
+            }
+        }
+    }
+
+    Ok(doc)
+}
+
+fn parse_ratio_offset(s: &str) -> Option<MusicalDuration> {
+    if let Some((n_s, d_s)) = s.split_once('/') {
+        let n: u32 = n_s.parse().ok()?;
+        let d: u32 = d_s.parse().ok()?;
+        if d == 0 {
+            return None;
+        }
+        Some(Ratio::new(n, d))
+    } else {
+        let beats: u32 = s.parse().ok()?;
+        Some(Ratio::new(beats, 4))
+    }
+}
+
+/// Canonical token encoding:
+/// `<head>/<dur>[~][<slur>][!<arts>][@<dyn>]`
+/// where `<head>` is `r` | `c4` | `{c4,e4,g4}`, `<slur>` is `(` | `)` | `()`,
+/// `<arts>` is chars from `s` (staccato), `a` (accent), `t` (tenuto), `f` (fermata).
+fn encode_event_token(ev: &TimedEvent) -> String {
+    let head = match &ev.kind {
+        EventKind::Rest => "r".to_owned(),
+        EventKind::Note(n) => n.pitch.to_canonical_string(),
+        EventKind::Chord(notes) => {
+            let inner: Vec<String> = notes
+                .iter()
+                .map(|n| n.pitch.to_canonical_string())
+                .collect();
+            format!("{{{}}}", inner.join(","))
+        }
+    };
+    let dur_tok = format_duration_token(ev.duration, ev.dots);
+    let mut out = format!("{head}/{dur_tok}");
+    if ev.tie_to_next {
+        out.push('~');
+    }
+    match ev.slur {
+        SlurRole::None => {}
+        SlurRole::Start => out.push('('),
+        SlurRole::End => out.push(')'),
+        SlurRole::StartAndEnd => out.push_str("()"),
+    }
+    if !ev.articulations.is_empty() {
+        out.push('!');
+        if ev.articulations.contains(ArticulationSet::STACCATO) {
+            out.push('s');
+        }
+        if ev.articulations.contains(ArticulationSet::ACCENT) {
+            out.push('a');
+        }
+        if ev.articulations.contains(ArticulationSet::TENUTO) {
+            out.push('t');
+        }
+        if ev.articulations.contains(ArticulationSet::FERMATA) {
+            out.push('f');
+        }
+    }
+    if let Some(d) = ev.dynamic {
+        out.push('@');
+        out.push_str(d.as_str());
+    }
+    out
+}
+
+fn decode_event_token(token: &str) -> Result<TimedEvent, FormatError> {
+    let (head, mut rest) = token
+        .split_once('/')
+        .ok_or_else(|| FormatError::Parse(format!("invalid canonical event token: {token}")))?;
+
+    let mut dynamic = None;
+    if let Some((before_dyn, dyn_part)) = rest.split_once('@') {
+        dynamic = DynamicMark::from_name(dyn_part);
+        rest = before_dyn;
+    }
+
+    let mut articulations = ArticulationSet::empty();
+    if let Some((before_art, art_part)) = rest.split_once('!') {
+        for ch in art_part.chars() {
+            match ch {
+                's' => articulations |= ArticulationSet::STACCATO,
+                'a' => articulations |= ArticulationSet::ACCENT,
+                't' => articulations |= ArticulationSet::TENUTO,
+                'f' => articulations |= ArticulationSet::FERMATA,
+                _ => {}
+            }
+        }
+        rest = before_art;
+    }
+
+    let slur = if let Some(stripped) = rest.strip_suffix("()") {
+        rest = stripped;
+        SlurRole::StartAndEnd
+    } else if let Some(stripped) = rest.strip_suffix('(') {
+        rest = stripped;
+        SlurRole::Start
+    } else if let Some(stripped) = rest.strip_suffix(')') {
+        rest = stripped;
+        SlurRole::End
+    } else {
+        SlurRole::None
+    };
+
+    let tie_to_next = if let Some(stripped) = rest.strip_suffix('~') {
+        rest = stripped;
+        true
+    } else {
+        false
+    };
+
+    let (duration, dots) = parse_duration_token(rest)
+        .ok_or_else(|| FormatError::Parse(format!("invalid duration in token: {token}")))?;
+
+    let kind = if head == "r" {
+        EventKind::Rest
+    } else if head.starts_with('{') && head.ends_with('}') {
+        let inner = &head[1..head.len() - 1];
+        let mut notes = Vec::new();
+        for p_str in inner.split(',') {
+            let pitch =
+                Pitch::from_canonical_str(p_str).map_err(|e| FormatError::Parse(e.to_string()))?;
+            notes.push(NoteData::new(pitch));
+        }
+        EventKind::Chord(notes)
+    } else {
+        let pitch =
+            Pitch::from_canonical_str(head).map_err(|e| FormatError::Parse(e.to_string()))?;
+        EventKind::Note(NoteData::new(pitch))
+    };
+
+    let normalized_dots = decompose_duration(duration).map(|(_, d)| d).unwrap_or(dots);
+
+    Ok(TimedEvent {
+        duration,
+        dots: normalized_dots,
+        kind,
+        articulations,
+        dynamic,
+        tie_to_next,
+        slur,
+    })
+}
