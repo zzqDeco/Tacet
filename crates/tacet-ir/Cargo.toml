@@ -1,0 +1,13 @@
+[package]
+name = "tacet-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bitflags.workspace = true
+num-rational.workspace = true
+serde.workspace = true
+slotmap.workspace = true
+thiserror.workspace = true

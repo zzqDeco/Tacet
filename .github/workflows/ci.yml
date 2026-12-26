@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  headless-core:
+    name: Headless Core (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: headless-core
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy core crates
+        run: cargo clippy -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects --all-targets -- -D warnings
+      - name: Test core crates
+        run: cargo test -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects
+
+  macos-studio:
+    name: Full Studio Workspace (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-studio
+      - name: Clippy full workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test full workspace
+        run: cargo test --workspace
+      - name: Build and smoke-test studio binary
+        run: |
+          cargo build --workspace
+          ./target/debug/tacet-app --version
+          ./target/debug/tacet-app --smoke-test

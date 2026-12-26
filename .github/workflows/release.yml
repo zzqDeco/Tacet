@@ -1,0 +1,97 @@
+name: Release
+
+on:
+  push:
+    branches: ["release/v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate immutable release branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require new semantic release branch matching current main
+        id: check
+        env:
+          CREATED: ${{ github.event.created }}
+          FORCED: ${{ github.event.forced }}
+          REF_NAME: ${{ github.ref_name }}
+          SOURCE_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          [[ "$CREATED" == true && "$FORCED" == false ]] || { echo 'Published release branches are permanent archives; cut a new version.' >&2; exit 1; }
+          [[ "$REF_NAME" =~ ^release/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo 'Release branch must match release/vMAJOR.MINOR.PATCH.' >&2; exit 1; }
+          version=${REF_NAME#release/}
+          main_sha=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          [[ "$SOURCE_SHA" == "$main_sha" ]] || { echo 'Release source must exactly match current main.' >&2; exit 1; }
+          if gh api "repos/$GH_REPO/git/ref/tags/$version" >/dev/null 2>&1; then
+            echo 'Release tag already exists and must never be rewritten.' >&2
+            exit 1
+          fi
+          printf 'version=%s\nsha=%s\n' "$version" "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: [validate]
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: Build & publish GitHub Release
+    needs: [validate, verify]
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-release
+      - name: Build release binary & verify
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          cargo build --release -p tacet-app
+          ./target/release/tacet-app --version
+          ./target/release/tacet-app --smoke-test
+          staging="tacet-${RELEASE_VERSION}-macos-arm64"
+          mkdir -p "$staging"
+          cp target/release/tacet-app "$staging/tacet"
+          cp README.md LICENSE assets/fonts/OFL-Bravura.txt assets/fonts/OFL-Petaluma.txt "$staging/"
+          tar -czf "${staging}.tar.gz" "$staging"
+          shasum -a 256 "${staging}.tar.gz" > SHA256SUMS.txt
+      - name: Create permanent tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          RELEASE_SHA: ${{ needs.validate.outputs.sha }}
+        run: |
+          branch_sha=$(gh api "repos/$GH_REPO/git/ref/heads/release/$RELEASE_VERSION" --jq .object.sha)
+          [[ "$branch_sha" == "$RELEASE_SHA" ]] || { echo 'Release archive moved during build.' >&2; exit 1; }
+          if gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_VERSION" >/dev/null 2>&1; then
+            tag_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_VERSION" --jq .object.sha)
+            [[ "$tag_sha" == "$RELEASE_SHA" ]] || exit 1
+          else
+            gh api --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$RELEASE_VERSION" -f "sha=$RELEASE_SHA" >/dev/null
+          fi
+          archive="tacet-${RELEASE_VERSION}-macos-arm64.tar.gz"
+          gh release create "$RELEASE_VERSION" "$archive" SHA256SUMS.txt \
+            --verify-tag \
+            --title "Tacet $RELEASE_VERSION" \
+            --generate-notes
