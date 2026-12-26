@@ -205,6 +205,7 @@ impl InlineTextInput {
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         self.move_to(0, window, cx);
         self.select_to(self.content.len(), window, cx);
         self.emit_cursor(cx);
@@ -259,12 +260,14 @@ impl InlineTextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.replace_text_in_range(None, &text.replace('\n', " "), window, cx);
         }
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         let sel = self.safe_byte_range(&self.selected_range);
         if !sel.is_empty() {
             if let Some(slice) = self.content.get(sel) {
@@ -274,6 +277,7 @@ impl InlineTextInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         let sel = self.safe_byte_range(&self.selected_range);
         if !sel.is_empty() {
             if let Some(slice) = self.content.get(sel) {

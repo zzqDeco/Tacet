@@ -23,6 +23,11 @@ open_file = "打开文件…"
 save = "保存"
 save_as = "另存为…"
 export_svg = "导出矢量 SVG…"
+export_pdf = "导出分页 PDF…"
+export_musicxml = "导出 MusicXML…"
+export_mxl = "导出压缩 MXL…"
+export_midi = "导出标准 MIDI (.mid)…"
+export_wav = "导出音频 WAV…"
 export_abc = "导出 ABC 文本谱…"
 close_tab = "关闭标签页"
 reveal_in_finder = "在 Finder 中显示"
@@ -43,21 +48,39 @@ transpose_octave_down = "降低八度"
 cycle_duration = "循环切换音符时值"
 toggle_dot = "切换附点"
 toggle_tie = "切换延音线"
+toggle_staccato = "切换跳音 (Staccato)"
+toggle_accent = "切换重音 (Accent)"
+toggle_tenuto = "切换保持音 (Tenuto)"
+toggle_fermata = "切换延长号 (Fermata)"
+cycle_dynamic = "循环切换力度记号 (pp–ff)"
+cycle_repeat = "循环切换反复记号 (|: / :|)"
+toggle_volta_1 = "切换一房子 [1.]"
+toggle_volta_2 = "切换二房子 [2.]"
+toggle_lyrics = "内联歌词录入"
+cycle_clef = "切换谱号（高/低/中音）"
+add_staff_part = "新增声部 / 钢琴大谱表"
+remove_last_part = "移除最后一个声部"
+switch_voice = "切换同谱表声部 (V1 / V2)"
 key_fifths_up = "调号升号方向 (+♯)"
 key_fifths_down = "调号降号方向 (+♭)"
 cycle_meter = "循环切换拍号"
 tempo_up = "加快速度 (+4 BPM)"
 tempo_down = "减慢速度 (−4 BPM)"
 toggle_octave_guard = "下游八度防崩保护"
+reload_wasm_plugins = "重载 WASM 方言插件"
 toggle_sidebar = "文件侧边栏"
 toggle_focus_mode = "专注模式"
 toggle_source_view = "全谱源码视图"
+toggle_page_view = "A4 分页打印预览"
 cycle_theme = "切换配色与字体主题"
 zoom_in = "放大谱面"
 zoom_out = "缩小谱面"
 zoom_reset = "实际大小 (100%)"
 play_stop = "播放 / 停止"
 play_from_start = "从第 1 小节播放"
+toggle_metronome = "节拍器提示音"
+load_soundfont = "加载 SoundFont (.sf2)…"
+use_builtin_piano = "恢复内置原声钢琴"
 switch_language = "循环切换界面语言"
 quit = "退出 Tacet"
 
@@ -74,6 +97,7 @@ untitled_composer = "作曲者"
 [modes]
 lily = "LilyPond 相对"
 jianpu = "简谱 首调"
+fixed_do_wasm = "固定调简谱 (WASM)"
 vim = "Vim 步进"
 theme_classic = "古典雕版 (Bravura)"
 theme_realbook = "爵士手写 (Petaluma)"
@@ -83,18 +107,24 @@ theme_midnight = "午夜工作台"
 cancel = "取消"
 dont_save = "不保存"
 unsaved_prompt_detail = "如果不保存，该标签页中未写入磁盘的修改将会丢失。"
-open_dialog_prompt = "选择 .tacet 或 .abc 乐谱文件"
+open_dialog_prompt = "选择 .tacet / .abc / .musicxml / .mxl / .mid 乐谱文件"
+open_soundfont_prompt = "选择 SoundFont (.sf2) 音色库"
 
 [templates]
 untitled_title = "未命名乐谱 {n}"
 measure_indicator = "第 {current} / {total} 小节"
 ribbon_measure_tag = "第 {bar} 小节"
+lyrics_ribbon_tag = "歌词 · 第 {bar} 小节"
+voice_indicator = "声部 V{voice}"
+page_footer = "第 {page} / {total} 页"
 key_display = "1 = {key}"
 part_header = "声部 {index} · {name}（{clef}）"
 vim_status_badge = "Vim 步进 · 1/{denom}"
 unsaved_prompt_title = "保存对“{title}”的更改吗？"
 notice_saved = "已保存 {name}"
 notice_exported = "已导出 {kind} · {name}"
+notice_wasm_reloaded = "已重载 {count} 个 WASM 方言插件"
+notice_soundfont_loaded = "已加载音色库 · {name}"
 notice_error = "{action}失败：{error}"
 
 [diagnostics]
@@ -112,6 +142,10 @@ sustain_dash_without_note = "延音线 '-' 前必须有可延长的音符"
 expected_jianpu_degree = "简谱音级记号无效：'{token}' 中缺少 1–7"
 invalid_jianpu_degree = "无效的简谱音级 '{ch}'（请输入 1–7）"
 unexpected_jianpu_suffix = "简谱记号 '{token}' 尾部存在无法识别字符 '{suffix}'"
+unclosed_tuplet = "连音组未闭合：缺少右花括号 '}'"
+empty_tuplet = "连音组为空：'{}' 中至少需要一个音符"
+wasm_plugin_fuel_exhausted = "WASM 方言插件 '{plugin}' 超出执行步数上限，已安全终止"
+wasm_plugin_trap = "WASM 方言插件 '{plugin}' 执行异常：{reason}"
 
 [[manual]]
 number = "第一章"
@@ -189,7 +223,10 @@ table = [
     ["1 2 4 8 16 32 与 .", "全/二/四/八/十六/三十二分音符与附点；省略数字时自动沿用上一音符时值。"],
     ["r4 / <c e g>2", "休止符与柱式和弦。"],
     ["[Am7] / ~ / ( ... )", "上方和弦标记、延音线与连音线（圆滑线）。"],
-    ["| 或 Tab 或 Enter", "跳至下一小节；位于全曲最后小节时自动追加一个新空白小节。"],
+    ["3{c8 d e} / 5{c16 d e f g}", "三连音、五连音等任意连音符组。"],
+    ["|: / :| / [1. / [2.", "反复起止记号与一、二房子标记（回放与光标自动按序展开）。"],
+    ["-. / -> / -- / -^ 与 \\pp..\\ff", "跳音、重音、保持音、强重音奏法与力度记号。"],
+    ["| 或 Tab 或 Enter", "跳至下一小节；小节溢出时自动跨小节拆拍并添加延音线，末小节自动追加新小节。"],
     ["⇧Tab", "返回上一小节继续编辑。"],
 ]
 code_example = """M1: [Am7] r4 e4/4( f# g)   |   M2: [D7] c'2. b8 a
@@ -212,6 +249,8 @@ table = [
     ["' 与 ,", "高八度点与低八度点（可叠写如 1''）。"],
     ["#1 / b3 / 4#", "临时升降变音记号。"],
     ["[Cmaj7] / [Dm7]", "附着于该拍位置上方的爵士/流行和弦标记。"],
+    ["3{1_ 2_ 3_} 与 |: :|", "连音符组、反复小节线与 [1. / [2. 房子标记。"],
+    ["固定调 WASM 插件 (fixed-do-wasm)", "内置沙盒 WebAssembly 固定调数字谱插件（无论调号如何均 1=C..7=B）；自定义 .wasm/.wat 插件可放入 ~/Library/Application Support/Tacet/dialects/ 并在菜单栏「输入 -> 重新加载 WASM 插件」热加载。"],
 ]
 code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
 
@@ -254,12 +293,18 @@ table = [
     [".tacet（默认规范格式）", "完整无损保存多声部、和弦、连线、力度、奏法与调拍元数据的文本格式，友好适配 Git 版本管理。"],
     [".abc（ABC 乐谱格式）", "支持 ⌘O 直接导入与 ⇧⌘E 导出，便于与其他开源乐谱工具交换。"],
     [".svg（独立矢量导出）", "通过 ⌘E 导出；所有 SMuFL 音符字形均已转换为纯矢量路径，任意浏览器与排版软件无需安装字体即可高清打开。"],
+    [".musicxml / .mxl（MusicXML 4.0）", "支持 ⌘O 双向导入与菜单栏导出，含压缩 .mxl 封包，无障碍衔接 Finale/Sibelius/MuseScore。"],
+    [".mid / .midi（标准 MIDI）", "支持 Format 0/1 导出与智能二/三连音量化导入。"],
+    [".pdf（多页纯矢量 A4 排版）", "通过 ⌘P 或 --export-pdf 导出；含 Flate 压缩矢量 SMuFL 字形、Type1 西文字体与系统 CJK 矢量轮廓。⌥⌘P 可在应用内切换分页 A4 预览。"],
+    [".wav 与 .sf2（音频导出与音色库）", "通过 ⌥⌘E 或 --export-wav 离线渲染 16-bit 立体声 WAV；菜单栏「回放」支持加载自定义 .sf2 SoundFont 音色库或切回内置钢琴。"],
 ]
 code_example = """# 命令行打开指定乐谱或强制语言（支持 zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE）
 tacet score.tacet --lang zh-CN
 
-# 无头命令行直接导出出版级矢量 SVG
-tacet --export-svg score.tacet output.svg"""
+# 无头命令行导出 SVG / 多页矢量 PDF / 立体声 WAV
+tacet --export-svg score.tacet output.svg
+tacet --export-pdf score.tacet output.pdf
+tacet --export-wav score.tacet output.wav"""
 
 [[manual.sections]]
 heading = "偏好设置与诊断日志"
@@ -279,6 +324,8 @@ table = [
     ["⌘O", "打开 .tacet / .abc 文件（已打开文件自动聚焦去重）"],
     ["⌘S / ⇧⌘S", "保存 / 另存为…"],
     ["⌘E / ⇧⌘E", "导出矢量 SVG / 导出 ABC 文本谱"],
+    ["⌘P / ⌥⌘P", "导出多页纯矢量 PDF / 切换 A4 分页打印预览"],
+    ["⌥⌘E", "离线导出 16-bit 立体声 WAV 音频"],
     ["⌥⌘R", "在 Finder 中显示当前文件"],
     ["⌘W", "关闭当前标签页"],
     ["⌃Tab / ⇧⌘]", "切换到下一个标签页"],
@@ -292,8 +339,14 @@ table = [
     ["⌘Z / ⇧⌘Z (⌘Y)", "撤销 / 重做"],
     ["⌘I", "原地编辑乐谱标题、作曲者与速度"],
     ["⇧⌘M / ⇧⌘⌫", "末尾新增小节 / 删除最后一个小节"],
-    ["⌥↑ / ⌥↓", "选中音符沿调号升高 / 降低自然音阶"],
-    ["⌘↑ / ⌘↓", "选中音符升高 / 降低八度"],
+    ["⇧⌘P / ⌥⇧⌘⌫", "添加大谱表声部 / 移除末个谱表声部"],
+    ["⌃⌥C / ⌥V", "循环谱号（高/低/中音谱号，或直接点击谱号） / 切换第 1/2 声部"],
+    ["⌘A / ⌘C / ⌘X / ⌘V", "全选小节区间 / 复制 / 剪切 / 粘贴乐句（支持 Shift+点击与 Shift+←/→）"],
+    ["⌘L", "在当前系统下方打开 / 关闭内联歌词输入条（中文自动逐字对齐）"],
+    ["⌃⌥R / ⌃⌥1 / ⌃⌥2", "循环反复记号 / 切换 1 房子 / 切换 2 房子"],
+    ["⌥S / ⌥A / ⌥- / ⌥F / ⌃⌥D", "跳音 / 重音 / 保持音 / 强重音 / 循环力度记号（pp–ff）"],
+    ["⌥↑ / ⌥↓", "选中音符或选区沿调号升高 / 降低自然音阶"],
+    ["⌘↑ / ⌘↓", "选中音符或选区升高 / 降低八度"],
     ["⌥D", "循环切换选中音符时值（四分/八分/二分/十六分/全音符）"],
     ["⌥. / ⌥T", "为选中音符切换附点 / 延音线"],
     ["⌃⌥↑ / ⌃⌥↓", "调号沿五度圈升号 (+♯) / 降号 (+♭) 移调"],
@@ -308,6 +361,7 @@ heading = "输入模式、视图、播放与系统"
 table = [
     ["⌘↵ / Space", "从当前小节开始播放 / 停止播放"],
     ["⇧⌘↵", "从第 1 小节从头播放"],
+    ["⌥⌘K", "开启 / 关闭木鱼节拍器"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "循环或直达 LilyPond / 首调简谱 / Vim 步进"],
     ["⇧⌘G", "开启 / 关闭下游八度防崩保护"],
     ["⌘/", "切换实时五线谱与全谱投影源码视图"],

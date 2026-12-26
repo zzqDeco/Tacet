@@ -2,18 +2,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use tacet_audio::{AudioEngine, BuiltinPianoSynth};
+use tacet_audio::{render_score_to_wav, AudioEngine, BuiltinPianoSynth};
 use tacet_authoring_api::{
     DialectContext, InlineSessionState, KeystrokeInput, ModalInputController, ScoreSelection,
     TextDialect,
 };
-use tacet_dialects::{JianpuDialect, LilyRelativeDialect, VimStepController};
-use tacet_engraving::{engrave_score, render_to_svg, MusicFontTheme, PointSp};
-use tacet_format::{export_abc, from_tacet_str, import_abc, to_tacet_string};
+use tacet_dialects::{JianpuDialect, LilyRelativeDialect, VimStepController, WasmDialectPlugin};
+use tacet_engraving::{
+    engrave_score, render_to_pdf, render_to_svg, MusicFontTheme, PageLayoutConfig, PointSp,
+};
+use tacet_format::{
+    export_abc, export_midi, export_musicxml, export_mxl, from_tacet_str, import_abc, import_midi,
+    import_musicxml, import_mxl, to_tacet_string,
+};
 use tacet_i18n::Locale;
 use tacet_ir::{
     Clef, DiatonicStep, DocumentHistory, KeySignature, Pitch, ScoreDocument, TimeSignature,
 };
+
+use crate::icon_gen::generate_macos_iconset;
 
 /// CLI dispatch mode parsed prior to opening a GUI window.
 pub enum CliAction {
@@ -37,7 +44,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
-             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT.tacet|INPUT.abc> <OUTPUT.svg>\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -95,6 +102,79 @@ pub fn handle_cli_args() -> Result<CliAction> {
         println!("Exported SVG -> {output}");
         return Ok(CliAction::ExitOk);
     }
+    if let Some(pos) = args.iter().position(|a| a == "--export-pdf") {
+        let input = args
+            .get(pos + 1)
+            .context("--export-pdf requires <INPUT> <OUTPUT.pdf>")?;
+        let output = args
+            .get(pos + 2)
+            .context("--export-pdf requires <INPUT> <OUTPUT.pdf>")?;
+        let doc = load_score_from_path(Path::new(input))?;
+        let pdf = render_to_pdf(&doc, MusicFontTheme::Bravura, PageLayoutConfig::default());
+        fs::write(output, pdf).with_context(|| format!("failed to write PDF to {output}"))?;
+        println!("Exported PDF -> {output}");
+        return Ok(CliAction::ExitOk);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--export-musicxml") {
+        let input = args
+            .get(pos + 1)
+            .context("--export-musicxml requires <INPUT> <OUTPUT.musicxml>")?;
+        let output = args
+            .get(pos + 2)
+            .context("--export-musicxml requires <INPUT> <OUTPUT.musicxml>")?;
+        let doc = load_score_from_path(Path::new(input))?;
+        fs::write(output, export_musicxml(&doc))
+            .with_context(|| format!("failed to write MusicXML to {output}"))?;
+        println!("Exported MusicXML -> {output}");
+        return Ok(CliAction::ExitOk);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--export-mxl") {
+        let input = args
+            .get(pos + 1)
+            .context("--export-mxl requires <INPUT> <OUTPUT.mxl>")?;
+        let output = args
+            .get(pos + 2)
+            .context("--export-mxl requires <INPUT> <OUTPUT.mxl>")?;
+        let doc = load_score_from_path(Path::new(input))?;
+        fs::write(output, export_mxl(&doc)?)
+            .with_context(|| format!("failed to write MXL to {output}"))?;
+        println!("Exported MXL -> {output}");
+        return Ok(CliAction::ExitOk);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--export-midi") {
+        let input = args
+            .get(pos + 1)
+            .context("--export-midi requires <INPUT> <OUTPUT.mid>")?;
+        let output = args
+            .get(pos + 2)
+            .context("--export-midi requires <INPUT> <OUTPUT.mid>")?;
+        let doc = load_score_from_path(Path::new(input))?;
+        fs::write(output, export_midi(&doc))
+            .with_context(|| format!("failed to write MIDI to {output}"))?;
+        println!("Exported MIDI -> {output}");
+        return Ok(CliAction::ExitOk);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--export-wav") {
+        let input = args
+            .get(pos + 1)
+            .context("--export-wav requires <INPUT> <OUTPUT.wav>")?;
+        let output = args
+            .get(pos + 2)
+            .context("--export-wav requires <INPUT> <OUTPUT.wav>")?;
+        let doc = load_score_from_path(Path::new(input))?;
+        let wav = render_score_to_wav(&doc, None, 44_100, false)?;
+        fs::write(output, wav).with_context(|| format!("failed to write WAV to {output}"))?;
+        println!("Exported WAV -> {output}");
+        return Ok(CliAction::ExitOk);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--generate-iconset") {
+        let out_dir = args
+            .get(pos + 1)
+            .context("--generate-iconset requires <OUT_DIR.iconset>")?;
+        generate_macos_iconset(Path::new(out_dir))?;
+        println!("Generated iconset -> {out_dir}");
+        return Ok(CliAction::ExitOk);
+    }
 
     Ok(CliAction::LaunchGui {
         path: positional,
@@ -102,19 +182,39 @@ pub fn handle_cli_args() -> Result<CliAction> {
     })
 }
 
-/// Loads either a `.tacet` canonical score or an `.abc` file from disk.
+/// Loads a `.tacet`, `.abc`, `.musicxml`/`.xml`, `.mxl`, or `.mid`/`.midi` score from disk.
 pub fn load_score_from_path(path: &Path) -> Result<ScoreDocument> {
-    let raw =
-        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if ext == "abc" {
-        Ok(import_abc(&raw)?)
-    } else {
-        Ok(from_tacet_str(&raw)?)
+    match ext.as_str() {
+        "mxl" => {
+            let bytes =
+                fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+            Ok(import_mxl(&bytes)?)
+        }
+        "mid" | "midi" => {
+            let bytes =
+                fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+            Ok(import_midi(&bytes)?)
+        }
+        "musicxml" | "xml" => {
+            let raw = fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            Ok(import_musicxml(&raw)?)
+        }
+        "abc" => {
+            let raw = fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            Ok(import_abc(&raw)?)
+        }
+        _ => {
+            let raw = fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            Ok(from_tacet_str(&raw)?)
+        }
     }
 }
 
@@ -220,8 +320,42 @@ fn run_headless_smoke_test() -> Result<()> {
     let engine = AudioEngine::new_headless();
     engine.preview_note(60);
 
+    // 5. v0.4.0 codecs & plugins: MusicXML/MXL, MIDI, PDF, WASM Fixed-Do, WAV.
+    let ode = ScoreDocument::sample_ode_to_joy();
+    let xml = export_musicxml(&ode);
+    let _ = import_musicxml(&xml)?;
+    let mxl = export_mxl(&ode)?;
+    let _ = import_mxl(&mxl)?;
+    let mid = export_midi(&ode);
+    let _ = import_midi(&mid)?;
+    let pdf = render_to_pdf(&ode, MusicFontTheme::Bravura, PageLayoutConfig::default());
+    if !pdf.starts_with(b"%PDF-1.4\n") {
+        bail!("PDF export header invalid");
+    }
+    let wasm = WasmDialectPlugin::bundled_fixed_do()
+        .map_err(|e| anyhow::anyhow!("bundled fixed-do wasm error: {e}"))?;
+    let w_res = wasm.parse_measure(
+        &DialectContext {
+            active_clef: Clef::Treble,
+            active_key: KeySignature::new(1),
+            active_time: TimeSignature::new(4, 4),
+            prev_ending_pitch: None,
+            downstream_compensation: false,
+        },
+        "1 2 3 4",
+    );
+    if w_res.events.len() != 4
+        || w_res.events[0].kind.primary_pitch() != Some(Pitch::new(DiatonicStep::C, 0, 4))
+    {
+        bail!("WASM fixed-do plugin failed to map degree 1 -> C4 in G major");
+    }
+    let wav = render_score_to_wav(&ode, None, 22_050, true)?;
+    if !wav.starts_with(b"RIFF") || wav.len() < 10_000 {
+        bail!("WAV export invalid");
+    }
+
     println!(
-        "tacet {} smoke-test OK: 3 sample scores, .tacet & ABC round-trips, Bravura+Petaluma SMuFL engraving+SVG, lily-relative downstream guard, jianpu movable-do, vim-step, Undo/Redo, piano DSP ({} peak={peak:.3})",
+        "tacet {} smoke-test OK: 3 sample scores, .tacet/ABC/MusicXML/MXL/MIDI round-trips, Bravura+Petaluma SMuFL+SVG+PDF, lily-relative/jianpu/fixed-do-wasm/vim-step, Undo/Redo, WAV & piano DSP ({} peak={peak:.3})",
         env!("CARGO_PKG_VERSION"),
         engine.backend_label
     );

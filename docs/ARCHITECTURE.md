@@ -27,11 +27,11 @@ Tacet/
 └── crates/
     ├── tacet-ir             # Canonical ScoreDocument, Pitch, Ratio durations, ScoreTransaction, Undo History
     ├── tacet-authoring-api  # TextDialect, ModalInputController, LensMask, InlineSessionState
-    ├── tacet-dialects       # Built-in authoring frontends: lily-relative, jianpu-movable-do, vim-step
+    ├── tacet-dialects       # Built-in frontends (lily-relative, jianpu-movable-do, vim-step) + sandboxed wasmi WASM plugin runtime
     ├── tacet-i18n           # Decoupled TOML resource bundles (zh-CN, en-US, ja-JP, ko-KR, fr-FR, de-DE) & DiagnosticKind formatting
-    ├── tacet-format         # Lossless .tacet canonical TOML format + ABC Notation import/export
-    ├── tacet-engraving      # Pure-Rust SMuFL 5-stage layout engine, DisplayList, HitMap, SVG exporter
-    ├── tacet-audio          # Lock-free cpal acoustic piano DSP + rustysynth SF2 + midir MIDI input + atomic clock
+    ├── tacet-format         # Lossless .tacet TOML format + ABC, MusicXML 4.0 / .mxl ZIP, and MIDI Format 0/1 codecs
+    ├── tacet-engraving      # Pure-Rust SMuFL layout engine, DisplayList, HitMap, SVG, A4 pagination & vector PDF exporter
+    ├── tacet-audio          # Lock-free cpal piano DSP + metronome + rustysynth SF2 + offline WAV + midir MIDI + atomic clock
     └── tacet-app            # GPUI 0.3 native 120 FPS desktop studio + CLI (--version, --smoke-test, --export-svg)
 ```
 

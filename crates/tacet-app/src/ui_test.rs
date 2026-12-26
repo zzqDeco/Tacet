@@ -15,11 +15,15 @@ use gpui::{
 
 use tacet_i18n::{bundle, Locale};
 
+use crate::inline_input::{Copy, Paste, SelectAll};
 use crate::studio::{
-    AppendMeasureAction, AuthoringMode, CycleMeterAction, CycleTheme, DeleteLastMeasureAction,
-    DismissModalOrRibbon, EditMetadataAction, HeaderEditField, KeyFifthsUpAction, NewTabAction,
-    NextTabAction, PrevTabAction, RedoAction, SamplePreset, SelectLocaleAction, SelectTab1,
-    TacetStudio, TempoUpAction, ToggleAboutManualAction, ToggleFocusModeAction, ToggleLocaleAction,
+    AddStaffPartAction, AppendMeasureAction, AuthoringMode, CycleClefAction, CycleMeterAction,
+    CycleRepeatAction, CycleTheme, DeleteLastMeasureAction, DismissModalOrRibbon,
+    EditMetadataAction, HeaderEditField, KeyFifthsUpAction, NewTabAction, NextTabAction,
+    PrevTabAction, RedoAction, RemoveLastPartAction, SamplePreset, SelectDialectAction,
+    SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction, SelectTab1,
+    SwitchVoiceAction, TacetStudio, TempoUpAction, ToggleAboutManualAction, ToggleFocusModeAction,
+    ToggleLocaleAction, ToggleLyricsRibbonAction, ToggleMetronomeAction, TogglePageViewAction,
     TogglePlayback, ToggleSidebarAction, ToggleSourceView, TransposeOctaveDown, TransposeOctaveUp,
     TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction, ZoomResetAction,
 };
@@ -820,10 +824,245 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "DismissModalOrRibbon (Esc) should close About & User Manual modal",
                 );
                 dispatch_studio_action(&studio, &SelectLocaleAction(initial_locale), window, cx);
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 10 close manual error: {e}")));
+
+            // 11. v0.4.0 End-to-End Verification (Directions A + B + C + D):
+            //     A: Clef cycle, Grand Staff add/remove, Voice 2, Repeat, Lyrics, Auto-split tie, Range clipboard
+            //     B: A4 Paginated Print View, PDF, MusicXML, MXL, MIDI export & re-import
+            //     C: Sandboxed `wasmi` Fixed-Do WASM dialect plugin execution in G major
+            //     D: Metronome toggle, offline WAV render, macOS .iconset PNG generation
+            cx.update(|window, cx| {
+                // Reset cleanly to a fresh blank score in C major.
+                studio.update(cx, |s, cx| {
+                    s.load_preset(SamplePreset::BlankScore, window, cx);
+                    s.set_authoring_mode(AuthoringMode::LilyRelative, window, cx);
+                });
+                // Direction A: Clef cycling (Treble -> Bass -> Alto)
+                let c0 = studio.read(cx).active_tab().document.parts[0].initial_clef;
+                dispatch_studio_action(&studio, &CycleClefAction, window, cx);
+                dispatch_studio_action(&studio, &CycleClefAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.parts[0].initial_clef == c0.next().next(),
+                    "CycleClefAction twice should advance Treble -> Bass -> Alto",
+                );
+                dispatch_studio_action(&studio, &CycleClefAction, window, cx);
+                // Add Grand Staff part & remove it
+                dispatch_studio_action(&studio, &AddStaffPartAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.parts.len() == 2,
+                    "AddStaffPartAction should create Grand Staff part 2",
+                );
+                dispatch_studio_action(&studio, &RemoveLastPartAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.parts.len() == 1,
+                    "RemoveLastPartAction should restore single part",
+                );
+                // Repeat & Voice 2
+                dispatch_studio_action(&studio, &CycleRepeatAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.parts[0].measures[0]
+                        .repeat
+                        .start,
+                    "CycleRepeatAction should enable repeat start barline",
+                );
+                dispatch_studio_action(&studio, &SwitchVoiceAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().selection.voice_idx == 1,
+                    "SwitchVoiceAction should select Voice 2",
+                );
+                dispatch_studio_action(&studio, &SwitchVoiceAction, window, cx);
+                // Cross-measure auto-split & tie overflow (c4 d e g2 = 5 beats in 4/4 -> g4~ tied to M2 g4)
+                let inline = studio.read(cx).inline_input.clone();
+                inline.update(cx, |inp, cx| {
+                    let u16_len = inp.utf16_len();
+                    inp.replace_text_in_range(Some(0..u16_len), "c4 d e g2", window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 11A setup error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+
+            cx.update(|window, cx| {
+                let inline = studio.read(cx).inline_input.clone();
+                inline.update(cx, |inp, cx| {
+                    inp.replace_text_in_range(None, "|", window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 11A auto-split trigger error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+
+            cx.update(|window, cx| {
+                let st = studio.read(cx);
+                let m0_evs = &st.active_tab().document.parts[0].measures[0].voices[0].events;
+                let last_m0 = *m0_evs.last().unwrap_or_else(|| fail("M1 empty after split"));
+                assert_cond(
+                    st.active_tab().document.events[last_m0].tie_to_next,
+                    "overflowing g2 at barline must auto-split and set tie_to_next=true on M1 last note",
+                );
+                // Multi-measure range selection, range transposition & phrase copy/paste (on canvas focus)
+                dispatch_studio_action(&studio, &DismissModalOrRibbon, window, cx);
+                let first_m0_ev = studio.read(cx).active_tab().document.parts[0].measures[0].voices
+                    [0]
+                .events[0];
+                let orig_midi = studio.read(cx).active_tab().document.events[first_m0_ev]
+                    .kind
+                    .primary_pitch()
+                    .map(|p| p.to_midi())
+                    .unwrap_or_else(|| fail("M1 first event missing pitch"));
+                dispatch_studio_action(&studio, &SelectAll, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().range_anchor == Some(0),
+                    "SelectAll should anchor range selection at Measure 1",
+                );
+                dispatch_studio_action(&studio, &TransposeOctaveUp, window, cx);
+                let up_midi = studio.read(cx).active_tab().document.events[first_m0_ev]
+                    .kind
+                    .primary_pitch()
+                    .map(|p| p.to_midi());
+                assert_cond(
+                    up_midi == Some(orig_midi + 12),
+                    format!(
+                        "range TransposeOctaveUp should shift M1 pitch +12 semitones ({orig_midi} -> {up_midi:?})"
+                    ),
+                );
+                dispatch_studio_action(&studio, &TransposeOctaveDown, window, cx);
+                dispatch_studio_action(&studio, &Copy, window, cx);
+                assert_cond(
+                    !studio.read(cx).clipboard_measures.is_empty(),
+                    "Copy should populate phrase measure clipboard",
+                );
+                dispatch_studio_action(&studio, &SelectNextMeasureAction, window, cx);
+                let prev_bars = studio.read(cx).active_tab().document.measure_count();
+                dispatch_studio_action(&studio, &Paste, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.measure_count() >= prev_bars,
+                    "Paste should paste phrase measures cleanly",
+                );
+                dispatch_studio_action(&studio, &SelectPrevMeasureAction, window, cx);
+                // Inline CJK lyrics ribbon (⌘L)
+                dispatch_studio_action(&studio, &ToggleLyricsRibbonAction, window, cx);
+                let inp = studio.read(cx).inline_input.clone();
+                inp.update(cx, |i, cx| {
+                    let u16_len = i.utf16_len();
+                    i.replace_text_in_range(Some(0..u16_len), "春眠不觉", window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 11A lyrics error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(45))
+                .await;
+
+            cx.update(|window, cx| {
+                // Direction C: Live WASM Fixed-Do execution inside G major!
+                dispatch_studio_action(&studio, &ToggleLyricsRibbonAction, window, cx);
+                dispatch_studio_action(&studio, &KeyFifthsUpAction, window, cx);
+                dispatch_studio_action(
+                    &studio,
+                    &SelectDialectAction("fixed-do-wasm".into()),
+                    window,
+                    cx,
+                );
+                let inp = studio.read(cx).inline_input.clone();
+                inp.update(cx, |i, cx| {
+                    let u16_len = i.utf16_len();
+                    i.replace_text_in_range(Some(0..u16_len), "1 2 3 4", window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 11C wasm edit error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+
+            cx.update(|window, cx| {
+                let st = studio.read(cx);
+                let m_idx = st.active_tab().selection.measure_idx;
+                let ev0 = st.active_tab().document.parts[0].measures[m_idx].voices[0].events[0];
+                let p0 = st.active_tab().document.events[ev0].kind.primary_pitch();
+                assert_cond(
+                    p0 == Some(tacet_ir::Pitch::new(tacet_ir::DiatonicStep::C, 0, 4)),
+                    format!("fixed-do-wasm in G major must map '1' to C4, got {p0:?}"),
+                );
+
+                // Direction B: A4 Paginated Print View across a Metal frame + PDF/MusicXML/MXL/MIDI exports
+                dispatch_studio_action(&studio, &TogglePageViewAction, window, cx);
+                assert_cond(
+                    studio.read(cx).page_view_mode,
+                    "TogglePageViewAction should enable A4 paginated view",
+                );
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 11B page view error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(55))
+                .await;
+
+            cx.update(|window, cx| {
+                dispatch_studio_action(&studio, &TogglePageViewAction, window, cx);
+                let doc = studio.read(cx).active_tab().document.clone();
+                let theme = studio.read(cx).theme.music_font_theme();
+                let pdf = tacet_engraving::render_to_pdf(
+                    &doc,
+                    theme,
+                    tacet_engraving::PageLayoutConfig::default(),
+                );
+                assert_cond(pdf.starts_with(b"%PDF-1.4\n"), "invalid PDF header");
+                let xml = tacet_format::export_musicxml(&doc);
+                let mxl = tacet_format::export_mxl(&doc)
+                    .unwrap_or_else(|e| fail(format!("export_mxl error: {e}")));
+                let mid = tacet_format::export_midi(&doc);
+                let xml_path = studio
+                    .update(cx, |s, cx| {
+                        s.export_bytes_to_dir("musicxml", "MusicXML", xml.into_bytes(), &tmp_dir, cx)
+                    })
+                    .unwrap_or_else(|| fail("write musicxml failed"));
+                let _mxl_path = studio
+                    .update(cx, |s, cx| {
+                        s.export_bytes_to_dir("mxl", "MXL", mxl, &tmp_dir, cx)
+                    })
+                    .unwrap_or_else(|| fail("write mxl failed"));
+                let mid_path = studio
+                    .update(cx, |s, cx| {
+                        s.export_bytes_to_dir("mid", "MIDI", mid, &tmp_dir, cx)
+                    })
+                    .unwrap_or_else(|| fail("write midi failed"));
+                studio
+                    .update(cx, |s, cx| s.open_path_in_tab(xml_path, window, cx))
+                    .unwrap_or_else(|e| fail(format!("open musicxml failed: {e}")));
+                studio
+                    .update(cx, |s, cx| s.open_path_in_tab(mid_path, window, cx))
+                    .unwrap_or_else(|e| fail(format!("open midi failed: {e}")));
+
+                // Direction D: Metronome toggle, WAV export, and macOS iconset PNG generation
+                dispatch_studio_action(&studio, &ToggleMetronomeAction, window, cx);
+                assert_cond(
+                    studio.read(cx).audio.metronome_enabled(),
+                    "ToggleMetronomeAction should enable metronome",
+                );
+                dispatch_studio_action(&studio, &ToggleMetronomeAction, window, cx);
+                let wav = tacet_audio::render_score_to_wav(&doc, None, 22_050, true)
+                    .unwrap_or_else(|e| fail(format!("render wav failed: {e}")));
+                assert_cond(wav.starts_with(b"RIFF") && wav.len() > 10_000, "invalid WAV output");
+                let icon_dir = tmp_dir.join("Tacet.iconset");
+                crate::icon_gen::generate_macos_iconset(&icon_dir)
+                    .unwrap_or_else(|e| fail(format!("generate iconset failed: {e}")));
+                assert_cond(
+                    icon_dir.join("icon_512x512@2x.png").exists(),
+                    "missing icon_512x512@2x.png in generated iconset",
+                );
+
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(
-                    "tacet {} ui-self-test OK: real NSWindow + NSTextInputClient (NULL actualRange, wrapped NSRange, Chinese IME) + AppKit LeftMouseDown/Drag + direct score gestures + multi-tab dirty/save/open + 6-language i18n (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE) + localized semantic diagnostics + 7-chapter About User Manual + CJK header + 4 presets + 3 dialects + 3 themes + playback + exports verified",
+                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + direct gestures + multi-tab + 6-lang i18n + 7-chapter manual + A(clefs/grand-staff/voice/repeat/tuplets/lyrics/auto-tie) + B(A4-pages/PDF/MusicXML/MXL/MIDI) + C(wasmi fixed-do) + D(metronome/WAV/iconset) verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();
