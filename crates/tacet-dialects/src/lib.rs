@@ -1,4 +1,281 @@
 //! Built-in authoring dialects (`lily-relative`, `jianpu-movable-do`) and modal controllers (`vim-step`).
 
-/// Number of built-in authoring modules planned for v0.1.0.
+pub mod jianpu;
+pub mod lily_relative;
+pub mod vim_step;
+
+use std::sync::Arc;
+
+use tacet_authoring_api::{ModalInputController, TextDialect};
+
+pub use jianpu::JianpuDialect;
+pub use lily_relative::LilyRelativeDialect;
+pub use vim_step::VimStepController;
+
+/// Number of built-in authoring modules shipped in v0.1.0.
 pub const BUILTIN_AUTHORING_MODULES: usize = 3;
+
+/// Registry of pluggable text dialects and modal controllers.
+pub struct DialectRegistry {
+    text_dialects: Vec<Arc<dyn TextDialect>>,
+}
+
+impl DialectRegistry {
+    pub fn with_builtins() -> Self {
+        Self {
+            text_dialects: vec![Arc::new(LilyRelativeDialect), Arc::new(JianpuDialect)],
+        }
+    }
+
+    pub fn text_dialects(&self) -> &[Arc<dyn TextDialect>] {
+        &self.text_dialects
+    }
+
+    pub fn get_text_dialect(&self, id: &str) -> Option<Arc<dyn TextDialect>> {
+        self.text_dialects
+            .iter()
+            .find(|d| d.capabilities().id == id)
+            .cloned()
+    }
+
+    pub fn new_vim_controller() -> Box<dyn ModalInputController> {
+        Box::new(VimStepController::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tacet_authoring_api::{
+        DialectContext, InlineSessionState, KeystrokeInput, ScoreSelection, TextDialect,
+    };
+    use tacet_ir::{
+        ArticulationSet, Clef, DiatonicStep, DocumentHistory, DynamicMark, KeySignature, Pitch,
+        ScoreDocument, TimeSignature,
+    };
+
+    fn c_major_ctx() -> DialectContext {
+        DialectContext {
+            active_clef: Clef::Treble,
+            active_key: KeySignature::new(0),
+            active_time: TimeSignature::new(4, 4),
+            prev_ending_pitch: None,
+            downstream_compensation: true,
+        }
+    }
+
+    #[test]
+    fn lily_relative_climbs_octaves_without_modifiers_and_supports_inline_anchor() {
+        let dialect = LilyRelativeDialect;
+        let ctx = c_major_ctx();
+        let parsed = dialect.parse_measure(&ctx, "c4 d e f g a b c d5 c");
+        assert!(parsed.diagnostics.is_empty() || parsed.events.len() == 10);
+        let pitches: Vec<Pitch> = parsed
+            .events
+            .iter()
+            .filter_map(|e| e.kind.primary_pitch())
+            .collect();
+        // Starting from default C4 seed: C4 D4 E4 F4 G4 A4 B4 C5, then inline anchor D5 -> C5
+        assert_eq!(pitches[0], Pitch::new(DiatonicStep::C, 0, 4));
+        assert_eq!(pitches[7], Pitch::new(DiatonicStep::C, 0, 5));
+        assert_eq!(pitches[8], Pitch::new(DiatonicStep::D, 0, 5));
+        assert_eq!(pitches[9], Pitch::new(DiatonicStep::C, 0, 5));
+    }
+
+    #[test]
+    fn lily_relative_downstream_compensation_prevents_octave_avalanche() {
+        let dialect = LilyRelativeDialect;
+        let ctx = DialectContext {
+            active_clef: Clef::Treble,
+            active_key: KeySignature::new(0),
+            active_time: TimeSignature::new(4, 4),
+            prev_ending_pitch: Some(Pitch::new(DiatonicStep::G, 0, 4)),
+            downstream_compensation: true,
+        };
+
+        // Original measure: `g4 c d e` -> G4, C5, D5, E5 (C5 is a 4th above G4!)
+        let old_src = "g4 c d e";
+        let prev = dialect.parse_measure(&ctx, old_src);
+        let old_pitches: Vec<Pitch> = prev
+            .events
+            .iter()
+            .filter_map(|e| e.kind.primary_pitch())
+            .collect();
+        assert_eq!(
+            old_pitches,
+            vec![
+                Pitch::new(DiatonicStep::G, 0, 4),
+                Pitch::new(DiatonicStep::C, 0, 5),
+                Pitch::new(DiatonicStep::D, 0, 5),
+                Pitch::new(DiatonicStep::E, 0, 5),
+            ]
+        );
+
+        // User edits first note from `g4` to `e4`! Without compensation, `c` after `e4` would drop to C4!
+        let new_src = "e4 c d e";
+        let (compensated, cursor) = dialect
+            .on_midstream_edit(&ctx, old_src, new_src, 1, &prev)
+            .expect("mid-stream edit crossing fourth boundary must trigger compensation");
+        assert_eq!(compensated, "e4 c' d e");
+        assert_eq!(cursor, 1);
+
+        let after = dialect.parse_measure(&ctx, &compensated);
+        let new_pitches: Vec<Pitch> = after
+            .events
+            .iter()
+            .filter_map(|e| e.kind.primary_pitch())
+            .collect();
+        // Downstream notes C5, D5, E5 stayed 100% invariant!
+        assert_eq!(
+            new_pitches,
+            vec![
+                Pitch::new(DiatonicStep::E, 0, 4),
+                Pitch::new(DiatonicStep::C, 0, 5),
+                Pitch::new(DiatonicStep::D, 0, 5),
+                Pitch::new(DiatonicStep::E, 0, 5),
+            ]
+        );
+    }
+
+    #[test]
+    fn jianpu_movable_do_roundtrips_in_g_major_and_c_major() {
+        let jianpu = JianpuDialect;
+        let g_ctx = DialectContext {
+            active_clef: Clef::Treble,
+            active_key: KeySignature::from_name("G").unwrap(),
+            active_time: TimeSignature::new(4, 4),
+            prev_ending_pitch: None,
+            downstream_compensation: false,
+        };
+
+        // In G major: `1 3_ #4_ 5 -` -> G4/4 (1 beat) + B4/8 (0.5) + C#5/8 (0.5) + D5/2 (2 beats) = 4/4!
+        let parsed = jianpu.parse_measure(&g_ctx, "[G] 1 3_ #4_ 5 -");
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "diagnostics: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(parsed.events.len(), 4);
+        assert_eq!(parsed.chords.as_ref().unwrap()[0].text, "G");
+        assert_eq!(
+            parsed.events[0].kind.primary_pitch(),
+            Some(Pitch::new(DiatonicStep::G, 0, 4))
+        );
+        assert_eq!(
+            parsed.events[2].kind.primary_pitch(),
+            Some(Pitch::new(DiatonicStep::C, 1, 5))
+        );
+        assert_eq!(
+            parsed.events[3].kind.primary_pitch(),
+            Some(Pitch::new(DiatonicStep::D, 0, 5))
+        );
+        assert_eq!(parsed.events[3].duration, tacet_ir::half());
+    }
+
+    #[test]
+    fn cross_dialect_editing_preserves_unprojected_dynamics_and_articulations() {
+        let mut doc = ScoreDocument::sample_ode_to_joy();
+        let mut history = DocumentHistory::default();
+        let lily = LilyRelativeDialect;
+        let jianpu = JianpuDialect;
+
+        // Measure 0 has MF on event 0 and TENUTO on event 3.
+        let orig_ev0 = doc.parts[0].measures[0].voices[0].events[0];
+        let orig_ev3 = doc.parts[0].measures[0].voices[0].events[3];
+        assert_eq!(doc.events[orig_ev0].dynamic, Some(DynamicMark::MF));
+        assert!(doc.events[orig_ev3]
+            .articulations
+            .contains(ArticulationSet::TENUTO));
+
+        // 1. Alice edits Measure 0 using Jianpu movable-do (`3 3 4 5` -> `[C] 3 4 5 6`)
+        let mut j_session = InlineSessionState::open(&jianpu, &doc, 0, 0, 0, true).unwrap();
+        assert!(j_session.raw_buffer.contains("[C]"));
+        assert!(j_session.raw_buffer.contains("3 3 4 5"));
+
+        let (_, _, tx_opt, preview) =
+            j_session.apply_user_edit(&jianpu, &doc, "[C] 3 4 5 6".to_owned(), 11, true);
+        assert!(preview.is_some());
+        history.apply(&mut doc, tx_opt.unwrap()).unwrap();
+
+        // 2. Bob opens the exact same Measure 0 using Lily-Relative!
+        let l_session = InlineSessionState::open(&lily, &doc, 0, 0, 0, true).unwrap();
+        assert!(
+            l_session.raw_buffer.contains("e4/4 f g a"),
+            "unexpected lily projection: {}",
+            l_session.raw_buffer
+        );
+
+        // 3. Unprojected MF & TENUTO survived intact across Jianpu -> IR -> Lily-Relative!
+        assert_eq!(doc.events[orig_ev0].dynamic, Some(DynamicMark::MF));
+        assert!(doc.events[orig_ev3]
+            .articulations
+            .contains(ArticulationSet::TENUTO));
+
+        // 4. Charlie uses VimStepController to transpose event 0 up a step (`k`)
+        let mut vim = VimStepController::default();
+        let mut sel = ScoreSelection {
+            part_idx: 0,
+            measure_idx: 0,
+            voice_idx: 0,
+            event_idx: Some(0),
+        };
+        let outcome = vim.handle_key(
+            &KeystrokeInput {
+                key: "k".to_owned(),
+                shift: false,
+                alt: false,
+                cmd_or_ctrl: false,
+            },
+            &mut sel,
+            &doc,
+        );
+        assert!(outcome.handled);
+        history
+            .apply(&mut doc, outcome.transaction.unwrap())
+            .unwrap();
+        assert_eq!(
+            doc.events[orig_ev0].kind.primary_pitch(),
+            Some(Pitch::new(DiatonicStep::F, 0, 4))
+        );
+    }
+
+    #[test]
+    fn all_sample_scores_roundtrip_through_lily_and_jianpu_dialects() {
+        let registry = DialectRegistry::with_builtins();
+        for doc in [
+            ScoreDocument::sample_ode_to_joy(),
+            ScoreDocument::sample_autumn_leaves_etude(),
+            ScoreDocument::sample_minuet_two_part(),
+        ] {
+            for dialect in registry.text_dialects() {
+                for p_idx in 0..doc.parts.len() {
+                    for m_idx in 0..doc.parts[p_idx].measures.len() {
+                        let ctx = DialectContext::from_document(&doc, p_idx, m_idx, 0, true);
+                        let measure = &doc.parts[p_idx].measures[m_idx];
+                        let proj = dialect.project_measure(&ctx, measure, &doc, 0);
+                        let parsed = dialect.parse_measure(&ctx, &proj.text);
+                        let expected_pitches: Vec<Option<Pitch>> = measure.voices[0]
+                            .events
+                            .iter()
+                            .map(|id| doc.events[*id].kind.primary_pitch())
+                            .collect();
+                        let actual_pitches: Vec<Option<Pitch>> = parsed
+                            .events
+                            .iter()
+                            .map(|e| e.kind.primary_pitch())
+                            .collect();
+                        assert_eq!(
+                            actual_pitches,
+                            expected_pitches,
+                            "roundtrip mismatch in {} M{} ({}) -> '{}'",
+                            doc.meta.title,
+                            m_idx + 1,
+                            dialect.capabilities().id,
+                            proj.text
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

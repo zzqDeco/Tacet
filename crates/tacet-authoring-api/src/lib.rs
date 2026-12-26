@@ -1,4 +1,494 @@
 //! Pluggable authoring protocol traits (`TextDialect`, `ModalInputController`) and non-destructive lens patching.
 
+use std::ops::Range;
+
+use bitflags::bitflags;
+use num_rational::Ratio;
+use tacet_ir::{
+    duration_to_quarters, AnchoredChordSymbol, Clef, EditOrigin, EventId, EventKind, KeySignature,
+    Measure, MeasureId, MusicalDuration, Pitch, ScoreDocument, ScoreOp, ScoreTransaction, SlurRole,
+    TimeSignature, VoiceEventSpec,
+};
+use thiserror::Error;
+
 /// Protocol API revision.
 pub const AUTHORING_PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Debug, Error)]
+pub enum AuthoringError {
+    #[error("dialect not found: {0}")]
+    DialectNotFound(String),
+    #[error("measure not found")]
+    MeasureNotFound,
+}
+
+bitflags! {
+    /// Musical aspects a dialect projects and modifies. Unset bits are preserved untouched on merge.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct LensMask: u32 {
+        const PITCH_AND_RHYTHM = 0b0000_0001;
+        const TIES_AND_SLURS   = 0b0000_0010;
+        const ARTICULATIONS    = 0b0000_0100;
+        const DYNAMICS         = 0b0000_1000;
+        const CHORD_SYMBOLS    = 0b0001_0000;
+        const LYRICS           = 0b0010_0000;
+    }
+}
+
+/// Metadata advertised by a `TextDialect`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialectCapabilities {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub short_badge: &'static str,
+    pub target_lens: LensMask,
+    pub supports_downstream_compensation: bool,
+}
+
+/// Contextual musical state supplied when projecting or parsing a measure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialectContext {
+    pub active_clef: Clef,
+    pub active_key: KeySignature,
+    pub active_time: TimeSignature,
+    /// Last pitched note from preceding measures (used by relative-pitch dialects).
+    pub prev_ending_pitch: Option<Pitch>,
+    /// Enable automatic downstream octave compensation on mid-stream edits.
+    pub downstream_compensation: bool,
+}
+
+impl DialectContext {
+    pub fn from_document(
+        doc: &ScoreDocument,
+        part_idx: usize,
+        measure_idx: usize,
+        voice_idx: usize,
+        downstream_compensation: bool,
+    ) -> Self {
+        Self {
+            active_clef: doc.effective_clef(part_idx, measure_idx),
+            active_key: doc.effective_key(part_idx, measure_idx),
+            active_time: doc.effective_time(part_idx, measure_idx),
+            prev_ending_pitch: doc.previous_ending_pitch(part_idx, measure_idx, voice_idx),
+            downstream_compensation,
+        }
+    }
+}
+
+/// Result of projecting a canonical measure into a dialect's textual syntax.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedText {
+    pub text: String,
+    /// Byte spans of each projected event token mapped to its source `EventId`.
+    pub token_anchors: Vec<(Range<usize>, EventId)>,
+}
+
+/// Fault-tolerant draft event emitted by `TextDialect::parse_measure`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftEvent {
+    pub duration: MusicalDuration,
+    pub dots: u8,
+    pub kind: EventKind,
+    pub tie_to_next: bool,
+    pub slur: SlurRole,
+    /// Byte span in the dialect source buffer corresponding to this event.
+    pub source_span: Range<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticSeverity {
+    Warning,
+    Error,
+}
+
+/// Non-blocking inline diagnostic displayed in the measure ribbon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialectDiagnostic {
+    pub span: Range<usize>,
+    pub severity: DiagnosticSeverity,
+    pub message: String,
+}
+
+/// Output produced by parsing a dialect measure buffer.
+#[derive(Debug, Clone, Default)]
+pub struct DialectParseOutput {
+    pub events: Vec<DraftEvent>,
+    pub chords: Option<Vec<AnchoredChordSymbol>>,
+    /// Maps source byte spans to indices in `events` for bidirectional canvas highlighting.
+    pub span_map: Vec<(Range<usize>, usize)>,
+    pub total_duration: MusicalDuration,
+    pub diagnostics: Vec<DialectDiagnostic>,
+}
+
+impl DialectParseOutput {
+    /// Finds the event index under or immediately before `cursor_byte`.
+    pub fn event_index_for_cursor(&self, cursor_byte: usize) -> Option<usize> {
+        for (span, idx) in &self.span_map {
+            if cursor_byte >= span.start && cursor_byte <= span.end {
+                return Some(*idx);
+            }
+        }
+        // Fallback: closest preceding token.
+        self.span_map
+            .iter()
+            .rev()
+            .find(|(span, _)| span.start <= cursor_byte)
+            .map(|(_, idx)| *idx)
+    }
+
+    /// Finds the byte span corresponding to an event index.
+    pub fn span_for_event_index(&self, event_idx: usize) -> Option<Range<usize>> {
+        self.span_map
+            .iter()
+            .find(|(_, idx)| *idx == event_idx)
+            .map(|(span, _)| span.clone())
+    }
+}
+
+/// Pluggable text-projection authoring dialect (IME-style frontend).
+pub trait TextDialect: Send + Sync {
+    fn capabilities(&self) -> DialectCapabilities;
+
+    /// Projects a canonical measure voice into this dialect's text representation.
+    fn project_measure(
+        &self,
+        ctx: &DialectContext,
+        measure: &Measure,
+        doc: &ScoreDocument,
+        voice_idx: usize,
+    ) -> ProjectedText;
+
+    /// Fault-tolerantly parses user text into draft events, span map, and diagnostics.
+    fn parse_measure(&self, ctx: &DialectContext, source: &str) -> DialectParseOutput;
+
+    /// Optional mid-stream smart rewrite hook (e.g., automatic downstream octave compensation).
+    /// Returns `Some((rewritten_source, adjusted_cursor_byte))` when a compensation rewrite occurred.
+    fn on_midstream_edit(
+        &self,
+        _ctx: &DialectContext,
+        _old_source: &str,
+        _new_source: &str,
+        _cursor_byte: usize,
+        _prev_parsed: &DialectParseOutput,
+    ) -> Option<(String, usize)> {
+        None
+    }
+}
+
+/// Active cursor selection on the score canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScoreSelection {
+    pub part_idx: usize,
+    pub measure_idx: usize,
+    pub voice_idx: usize,
+    pub event_idx: Option<usize>,
+}
+
+impl Default for ScoreSelection {
+    fn default() -> Self {
+        Self {
+            part_idx: 0,
+            measure_idx: 0,
+            voice_idx: 0,
+            event_idx: Some(0),
+        }
+    }
+}
+
+/// Normalized keyboard event delivered to `ModalInputController`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeystrokeInput {
+    pub key: String,
+    pub shift: bool,
+    pub alt: bool,
+    pub cmd_or_ctrl: bool,
+}
+
+/// Outcome returned by a modal keyboard/MIDI controller.
+#[derive(Debug, Clone)]
+pub struct ModalOutcome {
+    pub handled: bool,
+    pub transaction: Option<ScoreTransaction>,
+    pub preview_midi: Option<u8>,
+    pub status_hint: Option<String>,
+}
+
+impl ModalOutcome {
+    pub fn ignored() -> Self {
+        Self {
+            handled: false,
+            transaction: None,
+            preview_midi: None,
+            status_hint: None,
+        }
+    }
+
+    pub fn moved(hint: Option<String>) -> Self {
+        Self {
+            handled: true,
+            transaction: None,
+            preview_midi: None,
+            status_hint: hint,
+        }
+    }
+
+    pub fn mutated(tx: ScoreTransaction, preview_midi: Option<u8>, hint: Option<String>) -> Self {
+        Self {
+            handled: true,
+            transaction: Some(tx),
+            preview_midi,
+            status_hint: hint,
+        }
+    }
+}
+
+/// Pluggable modal/step-time authoring controller (e.g., Vim mode, Dorico/MIDI step entry).
+pub trait ModalInputController: Send {
+    fn id(&self) -> &'static str;
+    fn display_name(&self) -> &'static str;
+    fn status_badge(&self) -> String;
+
+    fn handle_key(
+        &mut self,
+        input: &KeystrokeInput,
+        selection: &mut ScoreSelection,
+        doc: &ScoreDocument,
+    ) -> ModalOutcome;
+
+    fn handle_midi_note_on(
+        &mut self,
+        midi_pitch: u8,
+        velocity: u8,
+        selection: &mut ScoreSelection,
+        doc: &ScoreDocument,
+    ) -> ModalOutcome;
+}
+
+/// Non-destructively compiles a `DialectParseOutput` into a `ScoreTransaction` against `measure`,
+/// honoring `caps.target_lens` so unprojected articulations, dynamics, lyrics, and secondary voices remain intact.
+pub fn build_measure_patch_transaction(
+    caps: DialectCapabilities,
+    measure: &Measure,
+    voice_idx: usize,
+    parsed: &DialectParseOutput,
+) -> ScoreTransaction {
+    let existing_ids: Vec<EventId> = measure
+        .voices
+        .get(voice_idx)
+        .map(|v| v.events.clone())
+        .unwrap_or_default();
+
+    let mut specs = Vec::with_capacity(parsed.events.len());
+    for (idx, draft) in parsed.events.iter().enumerate() {
+        let preserve_id = existing_ids.get(idx).copied();
+        let mut spec =
+            VoiceEventSpec::simple(preserve_id, draft.duration, draft.dots, draft.kind.clone());
+        if caps.target_lens.contains(LensMask::TIES_AND_SLURS) {
+            spec.tie_to_next = Some(draft.tie_to_next);
+            spec.slur = Some(draft.slur);
+        }
+        // Notice: `articulations` and `dynamic` remain `None` unless the dialect explicitly owns those lenses,
+        // so `ScoreOp::PatchMeasureVoice` preserves existing EventId annotations non-destructively!
+        specs.push(spec);
+    }
+
+    let mut ops = vec![ScoreOp::PatchMeasureVoice {
+        measure: measure.id,
+        voice_idx,
+        specs,
+    }];
+
+    if caps.target_lens.contains(LensMask::CHORD_SYMBOLS) {
+        if let Some(chords) = &parsed.chords {
+            ops.push(ScoreOp::SetChordSymbols {
+                measure: measure.id,
+                chords: chords.clone(),
+            });
+        }
+    }
+
+    ScoreTransaction::new(
+        format!("Edit M{} ({})", measure.number, caps.short_badge),
+        EditOrigin::DialectBuffer,
+        ops,
+    )
+}
+
+/// Manages buffer ownership for the active Zero-Layout-Shift inline measure ribbon.
+/// While focused and typing, the dialect owns `raw_buffer` and streams parsed output upward
+/// without ever clobbering the user's cursor with `IR -> Text` round-tripping.
+#[derive(Debug, Clone)]
+pub struct InlineSessionState {
+    pub part_idx: usize,
+    pub measure_id: MeasureId,
+    pub measure_idx: usize,
+    pub voice_idx: usize,
+    pub raw_buffer: String,
+    pub parsed: DialectParseOutput,
+    pub compensation_applied_count: usize,
+}
+
+impl InlineSessionState {
+    /// Opens an inline session on `(part_idx, measure_idx, voice_idx)` by projecting IR into the dialect.
+    pub fn open(
+        dialect: &dyn TextDialect,
+        doc: &ScoreDocument,
+        part_idx: usize,
+        measure_idx: usize,
+        voice_idx: usize,
+        downstream_compensation: bool,
+    ) -> Option<Self> {
+        let measure = doc.parts.get(part_idx)?.measures.get(measure_idx)?;
+        let ctx = DialectContext::from_document(
+            doc,
+            part_idx,
+            measure_idx,
+            voice_idx,
+            downstream_compensation,
+        );
+        let projected = dialect.project_measure(&ctx, measure, doc, voice_idx);
+        let parsed = dialect.parse_measure(&ctx, &projected.text);
+        Some(Self {
+            part_idx,
+            measure_id: measure.id,
+            measure_idx,
+            voice_idx,
+            raw_buffer: projected.text,
+            parsed,
+            compensation_applied_count: 0,
+        })
+    }
+
+    /// Processes a user keystroke edit on the raw buffer, invoking `on_midstream_edit` for
+    /// smart compensation and returning `(updated_text, cursor_byte, optional_commit_tx, newly_typed_midi)`.
+    pub fn apply_user_edit(
+        &mut self,
+        dialect: &dyn TextDialect,
+        doc: &ScoreDocument,
+        new_text: String,
+        cursor_byte: usize,
+        downstream_compensation: bool,
+    ) -> (String, usize, Option<ScoreTransaction>, Option<u8>) {
+        let ctx = DialectContext::from_document(
+            doc,
+            self.part_idx,
+            self.measure_idx,
+            self.voice_idx,
+            downstream_compensation,
+        );
+
+        let prev_parsed = self.parsed.clone();
+        let (final_text, final_cursor) = if downstream_compensation {
+            if let Some((compensated, adj_cursor)) = dialect.on_midstream_edit(
+                &ctx,
+                &self.raw_buffer,
+                &new_text,
+                cursor_byte,
+                &prev_parsed,
+            ) {
+                self.compensation_applied_count += 1;
+                (compensated, adj_cursor)
+            } else {
+                (new_text, cursor_byte)
+            }
+        } else {
+            (new_text, cursor_byte)
+        };
+
+        let next_parsed = dialect.parse_measure(&ctx, &final_text);
+
+        // Determine if the active token under the cursor changed pitch for live piano scrubbing.
+        let preview_midi = next_parsed
+            .event_index_for_cursor(final_cursor)
+            .and_then(|idx| {
+                let new_pitch = next_parsed.events.get(idx)?.kind.primary_pitch()?;
+                let old_pitch = prev_parsed
+                    .events
+                    .get(idx)
+                    .and_then(|e| e.kind.primary_pitch());
+                if Some(new_pitch) != old_pitch
+                    || next_parsed.events.len() != prev_parsed.events.len()
+                {
+                    Some(new_pitch.to_midi())
+                } else {
+                    None
+                }
+            });
+
+        self.raw_buffer = final_text.clone();
+        self.parsed = next_parsed;
+
+        let tx = doc
+            .parts
+            .get(self.part_idx)
+            .and_then(|p| p.measures.get(self.measure_idx))
+            .map(|m| {
+                build_measure_patch_transaction(
+                    dialect.capabilities(),
+                    m,
+                    self.voice_idx,
+                    &self.parsed,
+                )
+            });
+
+        (final_text, final_cursor, tx, preview_midi)
+    }
+
+    /// Re-projects the buffer after an external IR mutation (e.g., canvas drag transpose or Undo/Redo).
+    pub fn sync_from_external_ir(
+        &mut self,
+        dialect: &dyn TextDialect,
+        doc: &ScoreDocument,
+        downstream_compensation: bool,
+    ) {
+        if let Some(measure) = doc
+            .parts
+            .get(self.part_idx)
+            .and_then(|p| p.measures.get(self.measure_idx))
+        {
+            let ctx = DialectContext::from_document(
+                doc,
+                self.part_idx,
+                self.measure_idx,
+                self.voice_idx,
+                downstream_compensation,
+            );
+            let projected = dialect.project_measure(&ctx, measure, doc, self.voice_idx);
+            self.parsed = dialect.parse_measure(&ctx, &projected.text);
+            self.raw_buffer = projected.text;
+        }
+    }
+
+    /// Returns `(filled_beats, expected_beats, is_exact)` in terms of the measure's time-signature beat unit.
+    pub fn beat_meter(&self, time: TimeSignature) -> (f64, f64, bool) {
+        let filled = duration_to_quarters(self.parsed.total_duration) * (time.den as f64 / 4.0);
+        let expected = time.num as f64;
+        let exact = self.parsed.total_duration == time.measure_duration();
+        (filled, expected, exact)
+    }
+}
+
+/// Computes beat-sum diagnostic if a parsed measure overflows or underfills the time signature.
+pub fn compute_meter_diagnostic(
+    total: MusicalDuration,
+    time: TimeSignature,
+    source_len: usize,
+) -> Option<DialectDiagnostic> {
+    let target = time.measure_duration();
+    if total == target || total == Ratio::new(0, 1) {
+        return None;
+    }
+    let scale = time.den as f64 / 4.0;
+    let filled = duration_to_quarters(total) * scale;
+    let expected = time.num as f64;
+    let msg = if total > target {
+        format!("Overfilled measure: {filled:.2}/{expected:.0} beats")
+    } else {
+        format!("Incomplete measure: {filled:.2}/{expected:.0} beats")
+    };
+    Some(DialectDiagnostic {
+        span: 0..source_len,
+        severity: DiagnosticSeverity::Warning,
+        message: msg,
+    })
+}
