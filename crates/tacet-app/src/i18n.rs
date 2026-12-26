@@ -303,7 +303,7 @@ static ZH_CN: Strings = Strings {
     btn_dont_save: "不保存",
     unsaved_prompt_detail: "如果不保存，该标签页中未写入磁盘的修改将会丢失。",
     open_dialog_prompt: "选择 .tacet 或 .abc 乐谱文件",
-    about_subtitle: "乐谱界的 Typora · 实时雕版制谱工作台",
+    about_subtitle: "所写即所见 · 实时雕版乐谱编辑器",
     manual_toc_heading: "用户手册",
 };
 
@@ -383,7 +383,7 @@ static EN_US: Strings = Strings {
     btn_dont_save: "Don't Save",
     unsaved_prompt_detail: "Your unsaved edits in this tab will be lost if you don't save.",
     open_dialog_prompt: "Choose .tacet or .abc score files",
-    about_subtitle: "The Typora of Musical Scores · Live WYSIWYM Studio",
+    about_subtitle: "Live WYSIWYM Sheet Music Engraving Studio",
     manual_toc_heading: "USER MANUAL",
 };
 

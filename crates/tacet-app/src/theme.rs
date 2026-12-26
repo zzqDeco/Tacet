@@ -3,7 +3,7 @@ use tacet_engraving::{ColorRole, MusicFontTheme};
 
 use crate::i18n::{tr, Locale};
 
-/// Three Typora-inspired visual themes coupling paper/ink palettes with SMuFL music fonts.
+/// Three paper-and-ink visual themes coupling engraving palettes with SMuFL music fonts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StudioTheme {
     #[default]

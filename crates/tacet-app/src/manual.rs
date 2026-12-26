@@ -23,7 +23,7 @@ static ZH_CHAPTERS: &[ManualChapter] = &[
     ManualChapter {
         number: "第一章",
         title: "设计理念与极简工作区",
-        subtitle: "像 Typora 一样写作乐谱：零编辑按钮、零排版跳动、专注音符本身",
+        subtitle: "纸面优先的极简制谱：零编辑按钮、零排版跳动、专注音符本身",
         sections: &[
             ManualSection {
                 heading: "所写即所见，零布局跳动（WYSIWYM）",
@@ -267,7 +267,7 @@ static EN_CHAPTERS: &[ManualChapter] = &[
     ManualChapter {
         number: "Chapter 1",
         title: "Philosophy & Minimalist Workspace",
-        subtitle: "Score writing inspired by Typora: zero editing buttons, zero layout shift",
+        subtitle: "Paper-first minimalist score writing: zero editing buttons, zero layout shift",
         sections: &[
             ManualSection {
                 heading: "Zero-Layout-Shift WYSIWYM",
