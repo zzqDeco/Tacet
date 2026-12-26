@@ -2,10 +2,12 @@ use std::sync::OnceLock;
 
 use smufl::{Glyph, Metadata, StaffSpaces};
 
-use crate::types::MusicFontTheme;
+use crate::types::{MusicFontTheme, PathCmdSp, PointSp};
 
 const BRAVURA_JSON: &str = include_str!("../../../assets/metadata/bravura_metadata.json");
 const PETALUMA_JSON: &str = include_str!("../../../assets/metadata/petaluma_metadata.json");
+const BRAVURA_OTF: &[u8] = include_bytes!("../../../assets/fonts/Bravura.otf");
+const PETALUMA_OTF: &[u8] = include_bytes!("../../../assets/fonts/Petaluma.otf");
 
 static BRAVURA_META: OnceLock<Metadata> = OnceLock::new();
 static PETALUMA_META: OnceLock<Metadata> = OnceLock::new();
@@ -106,4 +108,112 @@ pub fn time_sig_digit_glyph(digit: u8) -> Glyph {
         8 => Glyph::TimeSig8,
         _ => Glyph::TimeSig9,
     }
+}
+
+struct SmuflOutlineBuilder {
+    pos_sp: PointSp,
+    factor: f32,
+    commands: Vec<PathCmdSp>,
+    subpath_start: PointSp,
+    last_pt: PointSp,
+}
+
+impl SmuflOutlineBuilder {
+    fn new(pos_sp: PointSp, factor: f32) -> Self {
+        Self {
+            pos_sp,
+            factor,
+            commands: Vec::with_capacity(32),
+            subpath_start: pos_sp,
+            last_pt: pos_sp,
+        }
+    }
+
+    #[inline]
+    fn map_pt(&self, x: f32, y: f32) -> PointSp {
+        // OpenType glyph coordinates use +Y upward; StaffSpaces use +Y downward.
+        PointSp::new(
+            self.pos_sp.x + x * self.factor,
+            self.pos_sp.y - y * self.factor,
+        )
+    }
+}
+
+impl ttf_parser::OutlineBuilder for SmuflOutlineBuilder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let p = self.map_pt(x, y);
+        self.subpath_start = p;
+        self.last_pt = p;
+        self.commands.push(PathCmdSp::MoveTo(p));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let p = self.map_pt(x, y);
+        self.last_pt = p;
+        self.commands.push(PathCmdSp::LineTo(p));
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let p0 = self.last_pt;
+        let q1 = self.map_pt(x1, y1);
+        let p = self.map_pt(x, y);
+        // Exact degree elevation from quadratic Bezier (p0, q1, p) to cubic Bezier.
+        let ctrl1 = PointSp::new(
+            p0.x + (2.0 / 3.0) * (q1.x - p0.x),
+            p0.y + (2.0 / 3.0) * (q1.y - p0.y),
+        );
+        let ctrl2 = PointSp::new(
+            p.x + (2.0 / 3.0) * (q1.x - p.x),
+            p.y + (2.0 / 3.0) * (q1.y - p.y),
+        );
+        self.last_pt = p;
+        self.commands.push(PathCmdSp::CubicTo {
+            ctrl1,
+            ctrl2,
+            to: p,
+        });
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let ctrl1 = self.map_pt(x1, y1);
+        let ctrl2 = self.map_pt(x2, y2);
+        let p = self.map_pt(x, y);
+        self.last_pt = p;
+        self.commands.push(PathCmdSp::CubicTo {
+            ctrl1,
+            ctrl2,
+            to: p,
+        });
+    }
+
+    fn close(&mut self) {
+        self.last_pt = self.subpath_start;
+        self.commands.push(PathCmdSp::Close);
+    }
+}
+
+/// Extracts exact OpenType vector outline commands in `StaffSpaces` for a SMuFL glyph from the
+/// bundled `Bravura.otf` or `Petaluma.otf` font.
+///
+/// Rendering SMuFL outlines directly as `FillRule::NonZero` vector geometry works identically on
+/// macOS, Linux, Windows, and standalone SVG export—without relying on system font loaders that
+/// reject music fonts lacking ASCII glyphs (such as GPUI's `AppleTextSystem` `'m'` check).
+pub fn outline_smufl_glyph(
+    theme: MusicFontTheme,
+    codepoint: char,
+    pos_sp: PointSp,
+    scale: f32,
+) -> Option<Vec<PathCmdSp>> {
+    let otf_bytes = match theme {
+        MusicFontTheme::Bravura => BRAVURA_OTF,
+        MusicFontTheme::Petaluma => PETALUMA_OTF,
+    };
+    let face = ttf_parser::Face::parse(otf_bytes, 0).ok()?;
+    let units_per_sp = (f32::from(face.units_per_em()) / crate::STAFF_SPACES_PER_EM).max(1.0);
+    let factor = scale / units_per_sp;
+    let glyph_id = face.glyph_index(codepoint)?;
+
+    let mut builder = SmuflOutlineBuilder::new(pos_sp, factor);
+    face.outline_glyph(glyph_id, &mut builder)?;
+    (!builder.commands.is_empty()).then_some(builder.commands)
 }

@@ -1,19 +1,20 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use gpui::{
-    fill, point, px, quad, size, App, Bounds, Corners, Edges, Element, ElementId, Font, FontStyle,
-    FontWeight, GlobalElementId, LayoutId, PathBuilder, Pixels, Point, SharedString, Style,
-    TextAlign, TextRun, Window,
+    fill, point, px, quad, size, App, Bounds, Corners, Edges, Element, ElementId, FillOptions,
+    FillRule, Font, FontStyle, FontWeight, GlobalElementId, Hsla, LayoutId, PathBuilder, PathStyle,
+    Pixels, Point, SharedString, Style, TextAlign, TextRun, Window,
 };
 use tacet_engraving::{
-    DrawPrimitive, EngravedSystem, MusicFontTheme, PathCmdSp, RectSp, STAFF_SPACES_PER_EM,
+    outline_smufl_glyph, DrawPrimitive, EngravedSystem, MusicFontTheme, PathCmdSp, RectSp,
 };
 use tacet_ir::EventId;
 
 use crate::theme::ThemePalette;
 
 /// Custom GPUI Element rendering one `EngravedSystem` at 120 FPS with pixel-snapped staves,
-/// exact SMuFL baseline alignment (`y - shaped.ascent`), GPU vector paths, and live cursor halos.
+/// exact OpenType SMuFL `FillRule::NonZero` vector outlines, GPU vector paths, and live cursor halos.
 pub struct ScoreSystemElement {
     pub system: Arc<EngravedSystem>,
     pub font_theme: MusicFontTheme,
@@ -22,6 +23,7 @@ pub struct ScoreSystemElement {
     pub active_measure_frame: Option<RectSp>,
     pub active_note_id: Option<EventId>,
     pub playback_cursor_sp: Option<RectSp>,
+    pub system_bounds_sink: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
 }
 
 impl ScoreSystemElement {
@@ -37,6 +39,40 @@ impl ScoreSystemElement {
             self.sp_to_point(origin, r.x, r.y),
             size(px(r.w * self.px_per_sp), px(r.h * self.px_per_sp)),
         )
+    }
+
+    fn paint_commands(
+        &self,
+        origin: Point<Pixels>,
+        commands: &[PathCmdSp],
+        color: Hsla,
+        window: &mut Window,
+    ) {
+        let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+            fill_rule: FillRule::NonZero,
+        }));
+        for cmd in commands {
+            match *cmd {
+                PathCmdSp::MoveTo(p) => {
+                    builder.move_to(self.sp_to_point(origin, p.x, p.y));
+                }
+                PathCmdSp::LineTo(p) => {
+                    builder.line_to(self.sp_to_point(origin, p.x, p.y));
+                }
+                PathCmdSp::CubicTo { ctrl1, ctrl2, to } => {
+                    // Verified gpui 0.3.0 parameter order: (to, control_a, control_b).
+                    builder.cubic_bezier_to(
+                        self.sp_to_point(origin, to.x, to.y),
+                        self.sp_to_point(origin, ctrl1.x, ctrl1.y),
+                        self.sp_to_point(origin, ctrl2.x, ctrl2.y),
+                    );
+                }
+                PathCmdSp::Close => builder.close(),
+            }
+        }
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
     }
 }
 
@@ -86,9 +122,11 @@ impl Element for ScoreSystemElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Ok(mut map) = self.system_bounds_sink.lock() {
+            map.insert(self.system.system_idx, bounds);
+        }
         let origin = bounds.origin;
         let scale = window.scale_factor();
-        let music_family = self.font_theme.font_family();
 
         // 1. Soft rounded spotlight card behind the currently focused measure.
         if let Some(frame_sp) = self.active_measure_frame {
@@ -156,29 +194,7 @@ impl Element for ScoreSystemElement {
                     } else {
                         self.palette.color_for_role(*role)
                     };
-                    let mut builder = PathBuilder::fill();
-                    for cmd in commands {
-                        match *cmd {
-                            PathCmdSp::MoveTo(p) => {
-                                builder.move_to(self.sp_to_point(origin, p.x, p.y));
-                            }
-                            PathCmdSp::LineTo(p) => {
-                                builder.line_to(self.sp_to_point(origin, p.x, p.y));
-                            }
-                            PathCmdSp::CubicTo { ctrl1, ctrl2, to } => {
-                                // Verified gpui 0.3.0 parameter order: (to, control_a, control_b)!
-                                builder.cubic_bezier_to(
-                                    self.sp_to_point(origin, to.x, to.y),
-                                    self.sp_to_point(origin, ctrl1.x, ctrl1.y),
-                                    self.sp_to_point(origin, ctrl2.x, ctrl2.y),
-                                );
-                            }
-                            PathCmdSp::Close => builder.close(),
-                        }
-                    }
-                    if let Ok(path) = builder.build() {
-                        window.paint_path(path, color);
-                    }
+                    self.paint_commands(origin, commands, color, window);
                 }
                 DrawPrimitive::SmuflGlyph {
                     pos_sp,
@@ -193,34 +209,11 @@ impl Element for ScoreSystemElement {
                     } else {
                         self.palette.color_for_role(*role)
                     };
-                    let mut buf = [0u8; 4];
-                    let text: SharedString = codepoint.encode_utf8(&mut buf).to_owned().into();
-                    let font_size = px(STAFF_SPACES_PER_EM * self.px_per_sp * (*glyph_scale));
-                    let run = TextRun {
-                        len: text.len(),
-                        font: Font {
-                            family: music_family.into(),
-                            ..Default::default()
-                        },
-                        color,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let shaped = window
-                        .text_system()
-                        .shape_line(text, font_size, &[run], None);
-                    let anchor = self.sp_to_point(origin, pos_sp.x, pos_sp.y);
-                    // Align SMuFL font baseline `(0,0)` precisely onto `(anchor.x, anchor.y)`.
-                    let lh = shaped.ascent + shaped.descent;
-                    let _ = shaped.paint(
-                        point(anchor.x, anchor.y - shaped.ascent),
-                        lh,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
+                    if let Some(commands) =
+                        outline_smufl_glyph(self.font_theme, *codepoint, *pos_sp, *glyph_scale)
+                    {
+                        self.paint_commands(origin, &commands, color, window);
+                    }
                 }
                 DrawPrimitive::TextLabel {
                     pos_sp,

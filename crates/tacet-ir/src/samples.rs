@@ -12,6 +12,23 @@ fn p(step: DiatonicStep, alter: i8, oct: i8) -> Pitch {
 }
 
 impl ScoreDocument {
+    /// Clean 4-measure blank C-major lead sheet ready for immediate composition.
+    pub fn sample_blank_lead_sheet() -> Self {
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Untitled Score".to_owned(),
+            composer: "Tacet Studio".to_owned(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 120,
+        });
+        let part = doc.add_part("lead", "Lead", Clef::Treble);
+        for m_idx in 0..4 {
+            doc.alloc_measure(part);
+            doc.push_event(part, m_idx, 0, TimedEvent::rest(1, 0));
+        }
+        doc
+    }
+
     /// Sample 1: 8-measure C-major Lead Sheet ("Ode to Joy") with chords, lyrics, dynamics, and articulations.
     pub fn sample_ode_to_joy() -> Self {
         use DiatonicStep::*;
