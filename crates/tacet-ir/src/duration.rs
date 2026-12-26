@@ -38,6 +38,11 @@ pub fn duration_from_denom_and_dots(denom: u32, dots: u8) -> MusicalDuration {
     }
 }
 
+/// Computes exact duration for a tuplet note (`actual` notes in the space of `normal`, e.g., `3:2` triplet).
+pub fn tuplet_duration(base_denom: u32, dots: u8, actual: u32, normal: u32) -> MusicalDuration {
+    duration_from_denom_and_dots(base_denom, dots) * Ratio::new(normal.max(1), actual.max(1))
+}
+
 /// Recovers `(base_denominator, dots)` for standard binary durations with up to 2 dots.
 pub fn decompose_duration(dur: MusicalDuration) -> Option<(u32, u8)> {
     for denom in [1u32, 2, 4, 8, 16, 32, 64] {
@@ -48,6 +53,66 @@ pub fn decompose_duration(dur: MusicalDuration) -> Option<(u32, u8)> {
         }
     }
     None
+}
+
+/// Recovers `(base_denominator, actual, normal)` for common tuplets (`3:2` triplet, `5:4` quintuplet).
+pub fn decompose_tuplet(dur: MusicalDuration) -> Option<(u32, u8, u8)> {
+    if decompose_duration(dur).is_some() {
+        return None;
+    }
+    for (actual, normal) in [(3u8, 2u8), (5u8, 4u8)] {
+        let scaled = dur * Ratio::new(actual as u32, normal as u32);
+        if let Some((denom, 0)) = decompose_duration(scaled) {
+            if matches!(denom, 1 | 2 | 4 | 8 | 16 | 32) {
+                return Some((denom, actual, normal));
+            }
+        }
+    }
+    None
+}
+
+/// Greedily splits any positive rational duration into standard engravable note/dot atoms.
+pub fn split_duration_into_standard_atoms(mut rem: MusicalDuration) -> Vec<(MusicalDuration, u8)> {
+    let mut out = Vec::new();
+    let candidates = [
+        (1u32, 0u8),
+        (2, 1),
+        (2, 0),
+        (4, 1),
+        (4, 0),
+        (8, 1),
+        (8, 0),
+        (16, 1),
+        (16, 0),
+        (32, 0),
+    ];
+    let zero = Ratio::new(0, 1);
+    let mut guard = 0usize;
+    while rem > zero && guard < 32 {
+        guard += 1;
+        if decompose_duration(rem).is_some() {
+            let dots = decompose_duration(rem).map(|(_, d)| d).unwrap_or(0);
+            out.push((rem, dots));
+            break;
+        }
+        if decompose_tuplet(rem).is_some() {
+            out.push((rem, 0));
+            break;
+        }
+        if let Some((denom, dots)) = candidates
+            .iter()
+            .copied()
+            .find(|&(d, dots)| duration_from_denom_and_dots(d, dots) <= rem)
+        {
+            let atom = duration_from_denom_and_dots(denom, dots);
+            out.push((atom, dots));
+            rem -= atom;
+        } else {
+            out.push((rem, 0));
+            break;
+        }
+    }
+    out
 }
 
 /// Converts a rational `MusicalDuration` to quarter-note beat count (quarter = `1.0`).

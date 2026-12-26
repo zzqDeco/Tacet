@@ -5,9 +5,9 @@ use std::ops::Range;
 use bitflags::bitflags;
 use num_rational::Ratio;
 use tacet_ir::{
-    duration_to_quarters, AnchoredChordSymbol, Clef, EditOrigin, EventId, EventKind, KeySignature,
-    Measure, MeasureId, MusicalDuration, Pitch, ScoreDocument, ScoreOp, ScoreTransaction, SlurRole,
-    TimeSignature, VoiceEventSpec,
+    duration_to_quarters, AnchoredChordSymbol, ArticulationSet, Clef, DynamicMark, EditOrigin,
+    EventId, EventKind, KeySignature, Measure, MeasureId, MeasureRepeat, MusicalDuration, Pitch,
+    ScoreDocument, ScoreOp, ScoreTransaction, SlurRole, TimeSignature, VoiceEventSpec,
 };
 use thiserror::Error;
 
@@ -91,6 +91,8 @@ pub struct DraftEvent {
     pub kind: EventKind,
     pub tie_to_next: bool,
     pub slur: SlurRole,
+    pub articulations: Option<ArticulationSet>,
+    pub dynamic: Option<DynamicMark>,
     /// Byte span in the dialect source buffer corresponding to this event.
     pub source_span: Range<usize>,
 }
@@ -120,6 +122,10 @@ pub enum DiagnosticKind {
     ExpectedJianpuDegree { token: String },
     InvalidJianpuDegree { ch: char },
     UnexpectedJianpuSuffix { suffix: String, token: String },
+    UnclosedTuplet,
+    EmptyTuplet,
+    WasmPluginFuelExhausted { plugin: String },
+    WasmPluginTrap { plugin: String, reason: String },
     Custom(String),
 }
 
@@ -153,6 +159,14 @@ impl DiagnosticKind {
             Self::UnexpectedJianpuSuffix { suffix, token } => {
                 format!("Unexpected Jianpu suffix '{suffix}' in '{token}'")
             }
+            Self::UnclosedTuplet => "Unclosed tuplet group '{...}'".to_owned(),
+            Self::EmptyTuplet => "Empty tuplet group '{}'".to_owned(),
+            Self::WasmPluginFuelExhausted { plugin } => {
+                format!("WASM dialect plugin '{plugin}' exceeded execution fuel limit")
+            }
+            Self::WasmPluginTrap { plugin, reason } => {
+                format!("WASM dialect plugin '{plugin}' trapped: {reason}")
+            }
             Self::Custom(msg) => msg.clone(),
         }
     }
@@ -184,6 +198,7 @@ impl DialectDiagnostic {
 pub struct DialectParseOutput {
     pub events: Vec<DraftEvent>,
     pub chords: Option<Vec<AnchoredChordSymbol>>,
+    pub repeat: Option<MeasureRepeat>,
     /// Maps source byte spans to indices in `events` for bidirectional canvas highlighting.
     pub span_map: Vec<(Range<usize>, usize)>,
     pub total_duration: MusicalDuration,
@@ -357,7 +372,13 @@ pub fn build_measure_patch_transaction(
             spec.tie_to_next = Some(draft.tie_to_next);
             spec.slur = Some(draft.slur);
         }
-        // Notice: `articulations` and `dynamic` remain `None` unless the dialect explicitly owns those lenses,
+        if draft.articulations.is_some() {
+            spec.articulations = draft.articulations;
+        }
+        if draft.dynamic.is_some() {
+            spec.dynamic = draft.dynamic.map(Some);
+        }
+        // Notice: `articulations` and `dynamic` remain `None` unless explicitly provided in source,
         // so `ScoreOp::PatchMeasureVoice` preserves existing EventId annotations non-destructively!
         specs.push(spec);
     }
@@ -375,6 +396,13 @@ pub fn build_measure_patch_transaction(
                 chords: chords.clone(),
             });
         }
+    }
+
+    if let Some(repeat) = parsed.repeat {
+        ops.push(ScoreOp::SetMeasureRepeat {
+            measure: measure.id,
+            repeat,
+        });
     }
 
     ScoreTransaction::new(

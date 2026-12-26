@@ -3,9 +3,11 @@ use std::collections::BTreeSet;
 use crate::duration::{decompose_duration, duration_from_denom_and_dots, MusicalDuration};
 use crate::model::{
     AnchoredChordSymbol, ArticulationSet, DynamicMark, EventId, EventKind, LyricToken,
-    MeasureAttributes, MeasureId, ScoreDocument, ScoreMetadata, SlurRole, TimedEvent, Voice,
+    MeasureAttributes, MeasureId, MeasureRepeat, ScoreDocument, ScoreMetadata, SlurRole,
+    TimedEvent, Voice,
 };
 use crate::pitch::{IrError, Pitch};
+use crate::theory::Clef;
 
 /// Source subsystem that originated a transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +92,32 @@ pub enum ScoreOp {
     SetMeasureAttributes {
         measure: MeasureId,
         attributes: Option<MeasureAttributes>,
+    },
+    SetMeasureRepeat {
+        measure: MeasureId,
+        repeat: MeasureRepeat,
+    },
+    ToggleArticulation {
+        measure: MeasureId,
+        event: EventId,
+        flag: ArticulationSet,
+    },
+    SetDynamic {
+        measure: MeasureId,
+        event: EventId,
+        dynamic: Option<DynamicMark>,
+    },
+    SetPartClef {
+        part_idx: usize,
+        clef: Clef,
+    },
+    AddPart {
+        id: String,
+        name: String,
+        clef: Clef,
+    },
+    RemovePart {
+        part_idx: usize,
     },
     SetMetadata(ScoreMetadata),
     AppendEmptyMeasure,
@@ -386,6 +414,96 @@ fn apply_single_op(
             dirty.dirty_measure_indices.insert(m_idx);
             dirty.structure_changed = true;
             doc.parts[p_idx].measures[m_idx].attributes_change = attributes;
+        }
+        ScoreOp::SetMeasureRepeat { measure, repeat } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            dirty.structure_changed = true;
+            for part in &mut doc.parts {
+                if let Some(m) = part.measures.get_mut(m_idx) {
+                    m.repeat = repeat;
+                }
+            }
+        }
+        ScoreOp::ToggleArticulation {
+            measure,
+            event,
+            flag,
+        } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            ev.articulations.toggle(flag);
+        }
+        ScoreOp::SetDynamic {
+            measure,
+            event,
+            dynamic,
+        } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            ev.dynamic = dynamic;
+        }
+        ScoreOp::SetPartClef { part_idx, clef } => {
+            let part = doc
+                .parts
+                .get_mut(part_idx)
+                .ok_or(IrError::PartOutOfBounds(part_idx))?;
+            part.initial_clef = clef;
+            if let Some(first_m) = part.measures.first_mut() {
+                if let Some(attrs) = &mut first_m.attributes_change {
+                    attrs.clef = None;
+                }
+            }
+            dirty.structure_changed = true;
+        }
+        ScoreOp::AddPart { id, name, clef } => {
+            let count = doc.measure_count().max(1);
+            let p_idx = doc.add_part(id, name, clef);
+            for m_idx in 0..count {
+                let _ = doc.alloc_measure(p_idx);
+                if let Some(rep) = doc.parts[0].measures.get(m_idx).map(|m| m.repeat) {
+                    doc.parts[p_idx].measures[m_idx].repeat = rep;
+                }
+                let time = doc.effective_time(0, m_idx);
+                let rest = TimedEvent {
+                    duration: time.measure_duration(),
+                    dots: 0,
+                    kind: EventKind::Rest,
+                    articulations: ArticulationSet::empty(),
+                    dynamic: None,
+                    tie_to_next: false,
+                    slur: SlurRole::None,
+                };
+                doc.push_event(p_idx, m_idx, 0, rest);
+                dirty.dirty_measure_indices.insert(m_idx);
+            }
+            dirty.structure_changed = true;
+        }
+        ScoreOp::RemovePart { part_idx } => {
+            if doc.parts.len() <= 1 {
+                return Ok(());
+            }
+            if part_idx >= doc.parts.len() {
+                return Err(IrError::PartOutOfBounds(part_idx));
+            }
+            let removed = doc.parts.remove(part_idx);
+            for m in removed.measures {
+                for voice in m.voices {
+                    for ev_id in voice.events {
+                        doc.events.remove(ev_id);
+                    }
+                }
+                doc.measure_slots.remove(m.id);
+            }
+            dirty.structure_changed = true;
         }
         ScoreOp::SetMetadata(meta) => {
             doc.meta = meta;
