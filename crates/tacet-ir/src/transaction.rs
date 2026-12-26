@@ -1,0 +1,432 @@
+use std::collections::BTreeSet;
+
+use crate::duration::{decompose_duration, duration_from_denom_and_dots, MusicalDuration};
+use crate::model::{
+    AnchoredChordSymbol, ArticulationSet, DynamicMark, EventId, EventKind, LyricToken,
+    MeasureAttributes, MeasureId, ScoreDocument, ScoreMetadata, SlurRole, TimedEvent, Voice,
+};
+use crate::pitch::{IrError, Pitch};
+
+/// Source subsystem that originated a transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditOrigin {
+    DialectBuffer,
+    CanvasInteraction,
+    ModalController,
+    MidiInput,
+    System,
+}
+
+/// Declarative patch entry for replacing/updating an event in a measure voice while
+/// preserving unprojected metadata (`articulations`, `dynamic`, etc.) when `preserve_id` matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceEventSpec {
+    pub preserve_id: Option<EventId>,
+    pub duration: MusicalDuration,
+    pub dots: u8,
+    pub kind: EventKind,
+    pub tie_to_next: Option<bool>,
+    pub slur: Option<SlurRole>,
+    pub articulations: Option<ArticulationSet>,
+    pub dynamic: Option<Option<DynamicMark>>,
+}
+
+impl VoiceEventSpec {
+    pub fn simple(
+        preserve_id: Option<EventId>,
+        duration: MusicalDuration,
+        dots: u8,
+        kind: EventKind,
+    ) -> Self {
+        Self {
+            preserve_id,
+            duration,
+            dots,
+            kind,
+            tie_to_next: None,
+            slur: None,
+            articulations: None,
+            dynamic: None,
+        }
+    }
+}
+
+/// Atomic reversible score mutation operation.
+#[derive(Debug, Clone)]
+pub enum ScoreOp {
+    PatchMeasureVoice {
+        measure: MeasureId,
+        voice_idx: usize,
+        specs: Vec<VoiceEventSpec>,
+    },
+    MutatePitch {
+        measure: MeasureId,
+        event: EventId,
+        note_idx: usize,
+        new_pitch: Pitch,
+    },
+    MutateDuration {
+        measure: MeasureId,
+        event: EventId,
+        new_duration: MusicalDuration,
+        dots: u8,
+    },
+    ToggleTie {
+        measure: MeasureId,
+        event: EventId,
+    },
+    ToggleDot {
+        measure: MeasureId,
+        event: EventId,
+    },
+    SetChordSymbols {
+        measure: MeasureId,
+        chords: Vec<AnchoredChordSymbol>,
+    },
+    SetLyrics {
+        measure: MeasureId,
+        lyrics: Vec<LyricToken>,
+    },
+    SetMeasureAttributes {
+        measure: MeasureId,
+        attributes: Option<MeasureAttributes>,
+    },
+    SetMetadata(ScoreMetadata),
+    AppendEmptyMeasure,
+    DeleteLastMeasure,
+}
+
+/// Bundled atomic transaction applied as one Undo/Redo unit.
+#[derive(Debug, Clone)]
+pub struct ScoreTransaction {
+    pub label: String,
+    pub origin: EditOrigin,
+    pub ops: Vec<ScoreOp>,
+}
+
+impl ScoreTransaction {
+    pub fn new(label: impl Into<String>, origin: EditOrigin, ops: Vec<ScoreOp>) -> Self {
+        Self {
+            label: label.into(),
+            origin,
+            ops,
+        }
+    }
+}
+
+/// Summary of invalidated measures returned after applying, undoing, or redoing a transaction.
+#[derive(Debug, Clone, Default)]
+pub struct DirtySummary {
+    pub dirty_measure_indices: BTreeSet<usize>,
+    pub structure_changed: bool,
+    pub label: String,
+}
+
+#[derive(Debug, Clone)]
+struct HistoryEntry {
+    label: String,
+    before: ScoreDocument,
+    after: ScoreDocument,
+    dirty: DirtySummary,
+}
+
+/// Bounded lossless Undo/Redo history stack preserving exact `EventId`/`MeasureId` keys.
+#[derive(Debug, Clone)]
+pub struct DocumentHistory {
+    undo_stack: Vec<HistoryEntry>,
+    redo_stack: Vec<HistoryEntry>,
+    max_entries: usize,
+}
+
+impl Default for DocumentHistory {
+    fn default() -> Self {
+        Self::new(200)
+    }
+}
+
+impl DocumentHistory {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    pub fn undo_len(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    pub fn redo_len(&self) -> usize {
+        self.redo_stack.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    /// Applies `tx` atomically to `doc`; if any operation fails, `doc` remains untouched.
+    pub fn apply(
+        &mut self,
+        doc: &mut ScoreDocument,
+        tx: ScoreTransaction,
+    ) -> Result<DirtySummary, IrError> {
+        let before = doc.clone();
+        let mut working = doc.clone();
+        let mut dirty = DirtySummary {
+            dirty_measure_indices: BTreeSet::new(),
+            structure_changed: false,
+            label: tx.label.clone(),
+        };
+
+        for op in tx.ops {
+            apply_single_op(&mut working, op, &mut dirty)?;
+        }
+
+        *doc = working.clone();
+        self.undo_stack.push(HistoryEntry {
+            label: tx.label,
+            before,
+            after: working,
+            dirty: dirty.clone(),
+        });
+        if self.undo_stack.len() > self.max_entries {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+        Ok(dirty)
+    }
+
+    pub fn undo(&mut self, doc: &mut ScoreDocument) -> Option<DirtySummary> {
+        let entry = self.undo_stack.pop()?;
+        *doc = entry.before.clone();
+        let mut summary = entry.dirty.clone();
+        summary.label = format!("Undo: {}", entry.label);
+        self.redo_stack.push(entry);
+        Some(summary)
+    }
+
+    pub fn redo(&mut self, doc: &mut ScoreDocument) -> Option<DirtySummary> {
+        let entry = self.redo_stack.pop()?;
+        *doc = entry.after.clone();
+        let mut summary = entry.dirty.clone();
+        summary.label = format!("Redo: {}", entry.label);
+        self.undo_stack.push(entry);
+        Some(summary)
+    }
+}
+
+fn apply_single_op(
+    doc: &mut ScoreDocument,
+    op: ScoreOp,
+    dirty: &mut DirtySummary,
+) -> Result<(), IrError> {
+    match op {
+        ScoreOp::PatchMeasureVoice {
+            measure,
+            voice_idx,
+            specs,
+        } => {
+            let (p_idx, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+
+            let old_ids: Vec<EventId> = doc.parts[p_idx].measures[m_idx]
+                .voices
+                .get(voice_idx)
+                .map(|v| v.events.clone())
+                .unwrap_or_default();
+
+            let mut new_ids = Vec::with_capacity(specs.len());
+            let mut retained = BTreeSet::new();
+
+            for spec in specs {
+                if let Some(existing_id) = spec.preserve_id {
+                    if old_ids.contains(&existing_id) && !retained.contains(&existing_id) {
+                        if let Some(ev) = doc.events.get_mut(existing_id) {
+                            ev.duration = spec.duration;
+                            ev.dots = spec.dots;
+                            ev.kind = spec.kind;
+                            if let Some(tie) = spec.tie_to_next {
+                                ev.tie_to_next = tie;
+                            }
+                            if let Some(slur) = spec.slur {
+                                ev.slur = slur;
+                            }
+                            if let Some(art) = spec.articulations {
+                                ev.articulations = art;
+                            }
+                            if let Some(dyn_mark) = spec.dynamic {
+                                ev.dynamic = dyn_mark;
+                            }
+                            retained.insert(existing_id);
+                            new_ids.push(existing_id);
+                            continue;
+                        }
+                    }
+                }
+                let created = TimedEvent {
+                    duration: spec.duration,
+                    dots: spec.dots,
+                    kind: spec.kind,
+                    articulations: spec.articulations.unwrap_or_default(),
+                    dynamic: spec.dynamic.flatten(),
+                    tie_to_next: spec.tie_to_next.unwrap_or(false),
+                    slur: spec.slur.unwrap_or_default(),
+                };
+                let new_id = doc.events.insert(created);
+                new_ids.push(new_id);
+            }
+
+            // Clean up unreferenced old events from this voice.
+            for old_id in old_ids {
+                if !retained.contains(&old_id) {
+                    doc.events.remove(old_id);
+                }
+            }
+
+            let m = &mut doc.parts[p_idx].measures[m_idx];
+            while m.voices.len() <= voice_idx {
+                m.voices.push(Voice::default());
+            }
+            m.voices[voice_idx].events = new_ids;
+        }
+        ScoreOp::MutatePitch {
+            measure,
+            event,
+            note_idx,
+            new_pitch,
+        } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            match &mut ev.kind {
+                EventKind::Note(note) => {
+                    note.pitch = new_pitch;
+                    note.accidental_override = None;
+                }
+                EventKind::Chord(notes) => {
+                    if let Some(note) = notes.get_mut(note_idx) {
+                        note.pitch = new_pitch;
+                        note.accidental_override = None;
+                    }
+                }
+                EventKind::Rest => {
+                    ev.kind = EventKind::Note(crate::model::NoteData::new(new_pitch));
+                }
+            }
+        }
+        ScoreOp::MutateDuration {
+            measure,
+            event,
+            new_duration,
+            dots,
+        } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            ev.duration = new_duration;
+            ev.dots = dots;
+        }
+        ScoreOp::ToggleTie { measure, event } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            ev.tie_to_next = !ev.tie_to_next;
+        }
+        ScoreOp::ToggleDot { measure, event } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            if let Some((denom, dots)) = decompose_duration(ev.duration) {
+                let next_dots = if dots == 0 { 1 } else { 0 };
+                ev.duration = duration_from_denom_and_dots(denom, next_dots);
+                ev.dots = next_dots;
+            }
+        }
+        ScoreOp::SetChordSymbols { measure, chords } => {
+            let (p_idx, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            doc.parts[p_idx].measures[m_idx].chords = chords;
+        }
+        ScoreOp::SetLyrics { measure, lyrics } => {
+            let (p_idx, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            doc.parts[p_idx].measures[m_idx].lyrics = lyrics;
+        }
+        ScoreOp::SetMeasureAttributes {
+            measure,
+            attributes,
+        } => {
+            let (p_idx, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            dirty.structure_changed = true;
+            doc.parts[p_idx].measures[m_idx].attributes_change = attributes;
+        }
+        ScoreOp::SetMetadata(meta) => {
+            doc.meta = meta;
+            dirty.structure_changed = true;
+        }
+        ScoreOp::AppendEmptyMeasure => {
+            let part_count = doc.parts.len();
+            for p_idx in 0..part_count {
+                let _m_id = doc.alloc_measure(p_idx);
+                let m_idx = doc.parts[p_idx].measures.len() - 1;
+                let time = doc.effective_time(p_idx, m_idx);
+                let rest = TimedEvent {
+                    duration: time.measure_duration(),
+                    dots: 0,
+                    kind: EventKind::Rest,
+                    articulations: ArticulationSet::empty(),
+                    dynamic: None,
+                    tie_to_next: false,
+                    slur: SlurRole::None,
+                };
+                doc.push_event(p_idx, m_idx, 0, rest);
+                dirty.dirty_measure_indices.insert(m_idx);
+            }
+            dirty.structure_changed = true;
+        }
+        ScoreOp::DeleteLastMeasure => {
+            if doc.measure_count() <= 1 {
+                return Ok(());
+            }
+            for part in &mut doc.parts {
+                if let Some(m) = part.measures.pop() {
+                    for voice in m.voices {
+                        for ev_id in voice.events {
+                            doc.events.remove(ev_id);
+                        }
+                    }
+                    doc.measure_slots.remove(m.id);
+                }
+            }
+            dirty.structure_changed = true;
+        }
+    }
+    Ok(())
+}

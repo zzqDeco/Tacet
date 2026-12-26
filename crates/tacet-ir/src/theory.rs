@@ -1,0 +1,248 @@
+use num_rational::Ratio;
+use serde::{Deserialize, Serialize};
+
+use crate::duration::MusicalDuration;
+use crate::pitch::{DiatonicStep, IrError, Pitch};
+
+/// Supported staff clefs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Clef {
+    Treble,
+    Bass,
+}
+
+impl Clef {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Treble => "treble",
+            Self::Bass => "bass",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "treble" | "g" | "violin" => Some(Self::Treble),
+            "bass" | "f" => Some(Self::Bass),
+            _ => None,
+        }
+    }
+}
+
+/// Circle-of-fifths key signature (`-7` = Cb major .. `0` = C major .. `+7` = C# major).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct KeySignature {
+    pub fifths: i8,
+}
+
+impl KeySignature {
+    pub const SHARP_ORDER: [DiatonicStep; 7] = [
+        DiatonicStep::F,
+        DiatonicStep::C,
+        DiatonicStep::G,
+        DiatonicStep::D,
+        DiatonicStep::A,
+        DiatonicStep::E,
+        DiatonicStep::B,
+    ];
+
+    pub const FLAT_ORDER: [DiatonicStep; 7] = [
+        DiatonicStep::B,
+        DiatonicStep::E,
+        DiatonicStep::A,
+        DiatonicStep::D,
+        DiatonicStep::G,
+        DiatonicStep::C,
+        DiatonicStep::F,
+    ];
+
+    pub fn new(fifths: i8) -> Self {
+        Self {
+            fifths: fifths.clamp(-7, 7),
+        }
+    }
+
+    /// Default alteration (`-1`, `0`, `+1`) for a diatonic letter under this key signature.
+    pub fn default_alter_for_step(self, step: DiatonicStep) -> i8 {
+        if self.fifths > 0 {
+            let count = self.fifths as usize;
+            if Self::SHARP_ORDER[..count].contains(&step) {
+                return 1;
+            }
+        } else if self.fifths < 0 {
+            let count = (-self.fifths) as usize;
+            if Self::FLAT_ORDER[..count].contains(&step) {
+                return -1;
+            }
+        }
+        0
+    }
+
+    /// Major tonic pitch class `(step, alter)` for movable-do scale degree mapping.
+    pub fn major_tonic(self) -> (DiatonicStep, i8) {
+        match self.fifths {
+            -7 => (DiatonicStep::C, -1),
+            -6 => (DiatonicStep::G, -1),
+            -5 => (DiatonicStep::D, -1),
+            -4 => (DiatonicStep::A, -1),
+            -3 => (DiatonicStep::E, -1),
+            -2 => (DiatonicStep::B, -1),
+            -1 => (DiatonicStep::F, 0),
+            0 => (DiatonicStep::C, 0),
+            1 => (DiatonicStep::G, 0),
+            2 => (DiatonicStep::D, 0),
+            3 => (DiatonicStep::A, 0),
+            4 => (DiatonicStep::E, 0),
+            5 => (DiatonicStep::B, 0),
+            6 => (DiatonicStep::F, 1),
+            7 => (DiatonicStep::C, 1),
+            _ => (DiatonicStep::C, 0),
+        }
+    }
+
+    /// Reference octave for movable-do degree `1` so common melodies sit comfortably in Treble range.
+    pub fn base_tonic_octave(self) -> i8 {
+        let (step, _) = self.major_tonic();
+        match step {
+            DiatonicStep::A | DiatonicStep::B => 3,
+            _ => 4,
+        }
+    }
+
+    /// Converts movable-do scale degree (`1..=7`), octave offset (`0` = base tonic octave),
+    /// and chromatic alteration (`-1`/`0`/`+1`) into a spelled `Pitch`.
+    pub fn pitch_from_movable_do(
+        self,
+        degree_1_to_7: u8,
+        octave_offset: i8,
+        chromatic_alter: i8,
+    ) -> Pitch {
+        let (tonic_step, _) = self.major_tonic();
+        let base_idx = 7 * (self.base_tonic_octave() as i32)
+            + (tonic_step as i32)
+            + (degree_1_to_7.clamp(1, 7) as i32 - 1)
+            + 7 * (octave_offset as i32);
+        let step = DiatonicStep::from_euclid(base_idx);
+        let octave = base_idx.div_euclid(7).clamp(0, 8) as i8;
+        let diatonic_alter = self.default_alter_for_step(step);
+        let alter = (diatonic_alter + chromatic_alter).clamp(-2, 2);
+        Pitch::new(step, alter, octave)
+    }
+
+    /// Projects a spelled `Pitch` back into `(degree 1..=7, octave_offset, chromatic_alter)` in this key.
+    pub fn movable_do_from_pitch(self, pitch: Pitch) -> (u8, i8, i8) {
+        let (tonic_step, _) = self.major_tonic();
+        let tonic_base = 7 * (self.base_tonic_octave() as i32) + (tonic_step as i32);
+        let diff = pitch.diatonic_index() - tonic_base;
+        let octave_offset = diff.div_euclid(7) as i8;
+        let degree = (diff.rem_euclid(7) as u8) + 1;
+        let diatonic_alter = self.default_alter_for_step(pitch.step);
+        let chromatic_alter = (pitch.alter - diatonic_alter).clamp(-2, 2);
+        (degree, octave_offset, chromatic_alter)
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self.fifths {
+            -7 => "Cb",
+            -6 => "Gb",
+            -5 => "Db",
+            -4 => "Ab",
+            -3 => "Eb",
+            -2 => "Bb",
+            -1 => "F",
+            0 => "C",
+            1 => "G",
+            2 => "D",
+            3 => "A",
+            4 => "E",
+            5 => "B",
+            6 => "F#",
+            7 => "C#",
+            _ => "C",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Result<Self, IrError> {
+        let trimmed = s.trim();
+        let fifths = match trimmed {
+            "C" | "Am" | "Cmaj" | "Amin" => 0,
+            "G" | "Em" | "Gmaj" | "Emin" => 1,
+            "D" | "Bm" | "Dmaj" | "Bmin" => 2,
+            "A" | "F#m" | "Amaj" => 3,
+            "E" | "C#m" | "Emaj" => 4,
+            "B" | "G#m" | "Bmaj" => 5,
+            "F#" | "D#m" => 6,
+            "C#" | "A#m" => 7,
+            "F" | "Dm" | "Fmaj" | "Dmin" => -1,
+            "Bb" | "Gm" | "Bbmaj" | "Gmin" => -2,
+            "Eb" | "Cm" | "Ebmaj" | "Cmin" => -3,
+            "Ab" | "Fm" | "Abmaj" | "Fmin" => -4,
+            "Db" | "Bbm" | "Dbmaj" => -5,
+            "Gb" | "Ebm" => -6,
+            "Cb" | "Abm" => -7,
+            _ => return Err(IrError::InvalidKeySignature(trimmed.to_owned())),
+        };
+        Ok(Self { fifths })
+    }
+}
+
+/// Meter signature (`num / den`, e.g., `4/4`, `3/4`, `6/8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TimeSignature {
+    pub num: u8,
+    pub den: u8,
+}
+
+impl Default for TimeSignature {
+    fn default() -> Self {
+        Self { num: 4, den: 4 }
+    }
+}
+
+impl TimeSignature {
+    pub const fn new(num: u8, den: u8) -> Self {
+        Self { num, den }
+    }
+
+    pub fn measure_duration(self) -> MusicalDuration {
+        Ratio::new(self.num.max(1) as u32, self.den.max(1) as u32)
+    }
+
+    pub fn beats_per_measure_f64(self) -> f64 {
+        self.num as f64
+    }
+
+    pub fn beat_unit(self) -> MusicalDuration {
+        Ratio::new(1, self.den.max(1) as u32)
+    }
+
+    pub fn from_str_meter(s: &str) -> Result<Self, IrError> {
+        let s = s.trim();
+        if s == "C" {
+            return Ok(Self::new(4, 4));
+        }
+        if s == "C|" {
+            return Ok(Self::new(2, 2));
+        }
+        let (n_s, d_s) = s
+            .split_once('/')
+            .ok_or_else(|| IrError::InvalidTimeSignature(s.to_owned()))?;
+        let num: u8 = n_s
+            .trim()
+            .parse()
+            .map_err(|_| IrError::InvalidTimeSignature(s.to_owned()))?;
+        let den: u8 = d_s
+            .trim()
+            .parse()
+            .map_err(|_| IrError::InvalidTimeSignature(s.to_owned()))?;
+        if num == 0 || !matches!(den, 1 | 2 | 4 | 8 | 16) {
+            return Err(IrError::InvalidTimeSignature(s.to_owned()));
+        }
+        Ok(Self { num, den })
+    }
+}
+
+impl std::fmt::Display for TimeSignature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.num, self.den)
+    }
+}
