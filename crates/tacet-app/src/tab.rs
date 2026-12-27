@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tacet_authoring_api::{InlineSessionState, ScoreSelection};
-use tacet_engraving::EngravedScore;
+use tacet_engraving::{EngravedScore, NotationViewMode};
 use tacet_format::to_tacet_string;
 use tacet_i18n::{bundle, Locale};
 use tacet_ir::{DocumentHistory, ScoreDocument};
@@ -38,7 +38,7 @@ pub struct EditorTab {
     pub range_anchor: Option<usize>,
     pub inline_session: Option<InlineSessionState>,
     pub inline_cursor_byte: usize,
-    pub engraved_cache: Option<(u64, StudioTheme, i32, Arc<EngravedScore>)>,
+    pub engraved_cache: Option<(u64, StudioTheme, i32, NotationViewMode, Arc<EngravedScore>)>,
     pub active_preset: Option<SamplePreset>,
 }
 

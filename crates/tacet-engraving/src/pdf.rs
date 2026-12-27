@@ -10,8 +10,8 @@ use flate2::Compression;
 use tacet_ir::ScoreDocument;
 
 use crate::fonts::outline_smufl_glyph;
-use crate::pagination::{paginate_score, PageLayoutConfig};
-use crate::types::{ColorRole, DrawPrimitive, MusicFontTheme, PathCmdSp};
+use crate::pagination::{paginate_score_with_view, PageLayoutConfig};
+use crate::types::{ColorRole, DrawPrimitive, MusicFontTheme, NotationViewMode, PathCmdSp};
 
 static SYSTEM_CJK_FONT: OnceLock<Option<Vec<u8>>> = OnceLock::new();
 
@@ -273,7 +273,17 @@ pub fn render_to_pdf(
     font_theme: MusicFontTheme,
     cfg: PageLayoutConfig,
 ) -> Vec<u8> {
-    let pages = paginate_score(doc, font_theme, cfg);
+    render_to_pdf_with_view(doc, font_theme, cfg, NotationViewMode::Staff)
+}
+
+/// Renders a `ScoreDocument` into PDF in the chosen `NotationViewMode` (`Staff`, `Jianpu`, or `Dual`).
+pub fn render_to_pdf_with_view(
+    doc: &ScoreDocument,
+    font_theme: MusicFontTheme,
+    cfg: PageLayoutConfig,
+    view_mode: NotationViewMode,
+) -> Vec<u8> {
+    let pages = paginate_score_with_view(doc, font_theme, cfg, view_mode);
     // Fixed object IDs:
     // 1: Catalog, 2: Pages, 3: F1 Times-Roman, 4: F2 Times-Bold, 5: F3 Times-Italic, 6: F4 Times-BoldItalic
     let mut objects: Vec<Vec<u8>> = vec![

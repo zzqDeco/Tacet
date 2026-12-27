@@ -10,7 +10,8 @@ use tacet_authoring_api::{
 use tacet_dialects::{JianpuDialect, LilyRelativeDialect, VimStepController, WasmDialectPlugin};
 use tacet_engraving::{
     audit_engraved_score, audit_paginated_score, build_visual_torture_score, engrave_score,
-    paginate_score, render_to_pdf, render_to_svg, MusicFontTheme, PageLayoutConfig, PointSp,
+    engrave_score_with_view, paginate_score, render_to_pdf, render_to_pdf_with_view, render_to_svg,
+    MusicFontTheme, NotationViewMode, PageLayoutConfig, PointSp,
 };
 use tacet_format::{
     export_abc, export_midi, export_musicxml, export_mxl, from_tacet_str, import_abc, import_midi,
@@ -217,8 +218,29 @@ fn dump_visual_regression_suite(out_dir: &Path) -> Result<()> {
         let pdf = render_to_pdf(doc, MusicFontTheme::Bravura, PageLayoutConfig::default());
         fs::write(out_dir.join(format!("{name}.pdf")), pdf)?;
     }
+    let ode = ScoreDocument::sample_ode_to_joy();
+    for (suffix, mode) in [
+        ("ode-jianpu", NotationViewMode::Jianpu),
+        ("ode-dual", NotationViewMode::Dual),
+    ] {
+        let eng = engrave_score_with_view(&ode, MusicFontTheme::Bravura, 92.0, mode);
+        if eng.systems.is_empty() {
+            bail!("{suffix} produced 0 systems");
+        }
+        fs::write(
+            out_dir.join(format!("{suffix}.svg")),
+            render_to_svg(&eng, 11.5),
+        )?;
+        let pdf = render_to_pdf_with_view(
+            &ode,
+            MusicFontTheme::Bravura,
+            PageLayoutConfig::default(),
+            mode,
+        );
+        fs::write(out_dir.join(format!("{suffix}.pdf")), pdf)?;
+    }
     println!(
-        "tacet {} visual-suite OK: 5 scores audited (0 collisions) & dumped -> {}",
+        "tacet {} visual-suite OK: 5 staff scores audited (0 collisions) + jianpu/dual dumped -> {}",
         env!("CARGO_PKG_VERSION"),
         out_dir.display()
     );

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{div, prelude::*, px, Context, MouseButton, Window};
 use tacet_authoring_api::DialectContext;
-use tacet_engraving::{paginate_score, PageLayoutConfig};
+use tacet_engraving::{paginate_score_with_view, PageLayoutConfig};
 use tacet_i18n::bundle;
 
 use crate::score_canvas::ScoreSystemElement;
@@ -618,7 +618,12 @@ impl TacetStudio {
         let b = bundle(self.locale);
         let tab = self.active_tab();
         let cfg = PageLayoutConfig::default();
-        let pages = paginate_score(&tab.document, self.theme.music_font_theme(), cfg);
+        let pages = paginate_score_with_view(
+            &tab.document,
+            self.theme.music_font_theme(),
+            cfg,
+            self.notation_view,
+        );
         let preview_scale = 1.25f32;
         let preview_sink = Arc::new(Mutex::new(HashMap::new()));
 

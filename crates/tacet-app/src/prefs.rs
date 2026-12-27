@@ -19,6 +19,7 @@ pub struct UserPreferences {
     pub sidebar_open: bool,
     pub recent_files: Vec<PathBuf>,
     pub midi_input_port: Option<String>,
+    pub notation_view: String,
 }
 
 impl Default for UserPreferences {
@@ -31,6 +32,7 @@ impl Default for UserPreferences {
             sidebar_open: false,
             recent_files: Vec::new(),
             midi_input_port: None,
+            notation_view: "staff".to_owned(),
         }
     }
 }
@@ -118,6 +120,7 @@ mod tests {
             sidebar_open: false,
             recent_files: Vec::new(),
             midi_input_port: None,
+            notation_view: "staff".to_owned(),
         };
         for i in 0..12 {
             prefs.record_recent_file(PathBuf::from(format!("/tmp/score-{i}.tacet")));

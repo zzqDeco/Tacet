@@ -1,6 +1,7 @@
 //! Pure-Rust SMuFL music engraving engine, DisplayList, HitMap, and SVG renderer.
 
 pub mod fonts;
+pub mod jianpu_layout;
 pub mod layout;
 pub mod pagination;
 pub mod pdf;
@@ -12,13 +13,16 @@ pub mod visual_regression;
 pub const STAFF_SPACES_PER_EM: f32 = 4.0;
 
 pub use fonts::{outline_smufl_glyph, smufl_glyph_bbox, smufl_metadata, EngravingMetrics};
+pub use jianpu_layout::{engrave_dual_score, engrave_jianpu_score, engrave_score_with_view};
 pub use layout::engrave_score;
-pub use pagination::{paginate_score, EngravedPage, PageLayoutConfig, PageSize};
-pub use pdf::render_to_pdf;
+pub use pagination::{
+    paginate_score, paginate_score_with_view, EngravedPage, PageLayoutConfig, PageSize,
+};
+pub use pdf::{render_to_pdf, render_to_pdf_with_view};
 pub use svg::render_to_svg;
 pub use types::{
     BeatAnchorSp, ColorRole, DrawPrimitive, EngravedScore, EngravedSystem, HitTarget,
-    MeasureFrameSp, MusicFontTheme, PathCmdSp, PointSp, RectSp,
+    MeasureFrameSp, MusicFontTheme, NotationViewMode, PathCmdSp, PointSp, RectSp,
 };
 pub use visual_regression::{
     audit_engraved_score, audit_paginated_score, build_visual_torture_score, VisualViolation,
@@ -313,5 +317,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn jianpu_and_dual_view_engrave_and_export_svg_pdf_cleanly() {
+        let doc = ScoreDocument::sample_ode_to_joy();
+        let j_score = engrave_score_with_view(
+            &doc,
+            MusicFontTheme::Bravura,
+            92.0,
+            NotationViewMode::Jianpu,
+        );
+        assert!(!j_score.systems.is_empty());
+        assert!(j_score.systems[0].primitives.iter().any(|p| matches!(
+            p,
+            DrawPrimitive::TextLabel { text, .. } if text == "1 = C"
+        )));
+        let j_svg = render_to_svg(&j_score, 11.0);
+        assert!(j_svg.contains("1 = C"));
+
+        let d_score =
+            engrave_score_with_view(&doc, MusicFontTheme::Bravura, 92.0, NotationViewMode::Dual);
+        assert_eq!(d_score.systems[0].measure_range.start, 0);
+        assert!(
+            d_score.systems[0].height_sp > j_score.systems[0].height_sp,
+            "Dual view stacks Jianpu underneath staff"
+        );
+        let d_pdf = render_to_pdf_with_view(
+            &doc,
+            MusicFontTheme::Bravura,
+            PageLayoutConfig::default(),
+            NotationViewMode::Dual,
+        );
+        assert!(d_pdf.starts_with(b"%PDF-1.4"));
     }
 }

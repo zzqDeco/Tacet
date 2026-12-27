@@ -175,6 +175,17 @@ impl TacetStudio {
                 items
             }),
             Menu::new(b.menus.view.as_str()).items([
+                MenuItem::action(
+                    format!(
+                        "Notation View: {}",
+                        match self.notation_view {
+                            tacet_engraving::NotationViewMode::Staff => "Five-Line Staff",
+                            tacet_engraving::NotationViewMode::Jianpu => "Jianpu",
+                            tacet_engraving::NotationViewMode::Dual => "Staff + Jianpu Dual",
+                        }
+                    ),
+                    CycleNotationViewAction,
+                ),
                 MenuItem::action(b.actions.toggle_source_view.as_str(), ToggleSourceView)
                     .checked(self.source_view_mode),
                 MenuItem::action(b.actions.toggle_page_view.as_str(), TogglePageViewAction)

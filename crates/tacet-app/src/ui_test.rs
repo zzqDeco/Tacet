@@ -1341,6 +1341,52 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "Engraved system must expose KeySignature and TimeSignature HitTargets",
                 );
 
+                // Stage 14: Native Jianpu & Dual View cycling (#26)
+                assert_cond(
+                    studio.read(cx).notation_view == tacet_engraving::NotationViewMode::Staff,
+                    "default notation view must be Staff",
+                );
+                dispatch_studio_action(
+                    &studio,
+                    &crate::studio::CycleNotationViewAction,
+                    window,
+                    cx,
+                );
+                assert_cond(
+                    studio.read(cx).notation_view == tacet_engraving::NotationViewMode::Jianpu,
+                    "first CycleNotationViewAction must switch to Jianpu",
+                );
+                let eng_jianpu = studio.update(cx, |s, _| s.ensure_engraved(1200.0));
+                assert_cond(
+                    !eng_jianpu.systems.is_empty() && !eng_jianpu.systems[0].hit_regions.is_empty(),
+                    "Jianpu view must produce systems and HitTargets",
+                );
+                dispatch_studio_action(
+                    &studio,
+                    &crate::studio::CycleNotationViewAction,
+                    window,
+                    cx,
+                );
+                assert_cond(
+                    studio.read(cx).notation_view == tacet_engraving::NotationViewMode::Dual,
+                    "second CycleNotationViewAction must switch to Dual",
+                );
+                let eng_dual = studio.update(cx, |s, _| s.ensure_engraved(1200.0));
+                assert_cond(
+                    !eng_dual.systems.is_empty() && !eng_dual.systems[0].beat_anchors.is_empty(),
+                    "Dual view must produce systems and BeatAnchors",
+                );
+                dispatch_studio_action(
+                    &studio,
+                    &crate::studio::CycleNotationViewAction,
+                    window,
+                    cx,
+                );
+                assert_cond(
+                    studio.read(cx).notation_view == tacet_engraving::NotationViewMode::Staff,
+                    "third CycleNotationViewAction must wrap back to Staff",
+                );
+
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(
