@@ -60,6 +60,8 @@ extern "C" fn safe_attributed_substring_for_proposed_range(
     } else {
         actual_range
     };
+    // SAFETY: `orig_ptr` was atomically stored from `class_getInstanceMethod`'s original IMP for
+    // `attributedSubstringForProposedRange:actualRange:`, which matches `AttributedSubstringFn`.
     let orig: AttributedSubstringFn =
         unsafe { std::mem::transmute::<*mut c_void, AttributedSubstringFn>(orig_ptr) };
     catch_unwind(AssertUnwindSafe(|| orig(this, cmd, safe_range, out_actual)))
@@ -84,6 +86,8 @@ extern "C" fn safe_first_rect_for_character_range(
     } else {
         actual_range
     };
+    // SAFETY: `orig_ptr` was atomically stored from `class_getInstanceMethod`'s original IMP for
+    // `firstRectForCharacterRange:actualRange:`, which matches `FirstRectFn`.
     let orig: FirstRectFn = unsafe { std::mem::transmute::<*mut c_void, FirstRectFn>(orig_ptr) };
     catch_unwind(AssertUnwindSafe(|| orig(this, cmd, safe_range, out_actual))).unwrap_or(zero_rect)
 }
@@ -102,6 +106,8 @@ extern "C" fn safe_insert_text(
         return;
     }
     let safe_replacement = sanitize_ns_range(replacement_range);
+    // SAFETY: `orig_ptr` was atomically stored from `class_getInstanceMethod`'s original IMP for
+    // `insertText:replacementRange:`, which matches `InsertTextFn`.
     let orig: InsertTextFn = unsafe { std::mem::transmute::<*mut c_void, InsertTextFn>(orig_ptr) };
     let _ = catch_unwind(AssertUnwindSafe(|| {
         orig(this, cmd, text, safe_replacement);
@@ -124,6 +130,8 @@ extern "C" fn safe_set_marked_text(
     }
     let safe_selected = sanitize_ns_range(selected_range);
     let safe_replacement = sanitize_ns_range(replacement_range);
+    // SAFETY: `orig_ptr` was atomically stored from `class_getInstanceMethod`'s original IMP for
+    // `setMarkedText:selectedRange:replacementRange:`, which matches `SetMarkedTextFn`.
     let orig: SetMarkedTextFn =
         unsafe { std::mem::transmute::<*mut c_void, SetMarkedTextFn>(orig_ptr) };
     let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -131,12 +139,20 @@ extern "C" fn safe_set_marked_text(
     }));
 }
 
+/// # Safety
+/// `cls` must be a valid registered Objective-C class pointer, `selector` must refer to an
+/// instance method whose ABI matches `new_imp`, and `slot` must exclusively receive the original
+/// IMP for that selector.
 unsafe fn wrap_method(cls: *const AnyClass, selector: Sel, new_imp: Imp, slot: &AtomicPtr<c_void>) {
-    let method = class_getInstanceMethod(cls, selector);
+    // SAFETY: Caller guarantees `cls` is a valid registered Objective-C class and `new_imp`
+    // matches the selector's calling convention.
+    let method = unsafe { class_getInstanceMethod(cls, selector) };
     if method.is_null() {
         return;
     }
-    if let Some(prev_imp) = method_setImplementation(method, new_imp) {
+    // SAFETY: `method` is non-null and owned by the ObjC runtime; replacing its IMP atomically
+    // returns the prior IMP which we publish with `Release` ordering before calls can observe it.
+    if let Some(prev_imp) = unsafe { method_setImplementation(method, new_imp) } {
         slot.store(prev_imp as *mut c_void, Ordering::Release);
     }
 }
@@ -154,6 +170,8 @@ pub fn install_gpui_text_input_guards() {
         return;
     }
     let cls_ptr: *const AnyClass = cls;
+    // SAFETY: `GPUIView` is a registered Objective-C class, `GUARDS_INSTALLED` enforces one-time
+    // installation, and every `safe_*` wrapper has the exact `extern "C"` ABI of its selector.
     unsafe {
         wrap_method(
             cls_ptr,

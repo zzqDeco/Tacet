@@ -919,7 +919,9 @@ impl Element for InlineTextElement {
         );
         let scroll_x = prepaint.scroll_x;
         let text_y = prepaint.text_y;
-        let line = prepaint.line.take().unwrap();
+        let Some(line) = prepaint.line.take() else {
+            return;
+        };
         let line_h = (line.ascent + line.descent).max(window.line_height());
         if let Some(sel) = prepaint.selection.take() {
             window.paint_quad(sel);

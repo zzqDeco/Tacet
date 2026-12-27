@@ -300,11 +300,9 @@ impl EngravedScore {
     pub fn cursor_for_global_quarter_beat(&self, global_beat: f64) -> Option<(usize, RectSp)> {
         for sys in &self.systems {
             let anchors = &sys.beat_anchors;
-            if anchors.is_empty() {
+            let (Some(first), Some(last)) = (anchors.first(), anchors.last()) else {
                 continue;
-            }
-            let first = anchors.first().unwrap();
-            let last = anchors.last().unwrap();
+            };
             if global_beat < first.global_quarter_beat || global_beat > last.global_quarter_beat {
                 continue;
             }

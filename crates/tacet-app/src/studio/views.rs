@@ -498,10 +498,10 @@ impl TacetStudio {
             .flex_col()
             .child(section_hdr(b.sidebar.open_tabs.as_str()))
             .child(div().flex().flex_col().gap_0p5().children(open_tab_rows))
-            .child(section_hdr("PARTS"))
+            .child(section_hdr(b.sidebar.parts.as_str()))
             .child(div().flex().flex_col().gap_0p5().children(part_rows))
             .when(!rehearsal_rows.is_empty(), |el| {
-                el.child(section_hdr("REHEARSALS"))
+                el.child(section_hdr(b.sidebar.rehearsals.as_str()))
                     .child(div().flex().flex_col().gap_0p5().children(rehearsal_rows))
             })
             .child(section_hdr(b.sidebar.recent_files.as_str()))
@@ -679,9 +679,12 @@ impl TacetStudio {
         let palette = self.theme.palette();
         let b = bundle(self.locale);
         let tab = self.active_tab();
-        let dialect = self
+        let Some(dialect) = self
             .active_text_dialect()
-            .unwrap_or_else(|| self.registry.get_text_dialect("lily-relative").unwrap());
+            .or_else(|| self.registry.get_text_dialect("lily-relative"))
+        else {
+            return div();
+        };
 
         let mut rows = Vec::new();
         for (p_idx, part) in tab.document.parts.iter().enumerate() {

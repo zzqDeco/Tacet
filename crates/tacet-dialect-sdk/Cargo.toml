@@ -5,3 +5,6 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Ergonomic zero-dependency Rust SDK for authoring sandboxed Tacet WebAssembly dialects"
+
+[lints]
+workspace = true

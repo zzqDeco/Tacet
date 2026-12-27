@@ -1,5 +1,6 @@
 //! Pluggable authoring protocol traits (`TextDialect`, `ModalInputController`) and non-destructive lens patching.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use bitflags::bitflags;
@@ -38,11 +39,11 @@ bitflags! {
 }
 
 /// Metadata advertised by a `TextDialect`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialectCapabilities {
-    pub id: &'static str,
-    pub display_name: &'static str,
-    pub short_badge: &'static str,
+    pub id: Cow<'static, str>,
+    pub display_name: Cow<'static, str>,
+    pub short_badge: Cow<'static, str>,
     pub target_lens: LensMask,
     pub supports_downstream_compensation: bool,
 }

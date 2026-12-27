@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 use num_rational::Ratio;
@@ -29,9 +30,9 @@ pub struct LilyRelativeDialect;
 impl TextDialect for LilyRelativeDialect {
     fn capabilities(&self) -> DialectCapabilities {
         DialectCapabilities {
-            id: "lily-relative",
-            display_name: "Lily-Relative (Anchored Relative Pitch)",
-            short_badge: "LILY-REL",
+            id: Cow::Borrowed("lily-relative"),
+            display_name: Cow::Borrowed("Lily-Relative (Anchored Relative Pitch)"),
+            short_badge: Cow::Borrowed("LILY-REL"),
             target_lens: LensMask::PITCH_AND_RHYTHM
                 | LensMask::TIES_AND_SLURS
                 | LensMask::ARTICULATIONS
@@ -902,8 +903,9 @@ fn parse_pitch_head(s: &str, ref_pitch: Pitch) -> Result<(Pitch, &str), Diagnost
         if first_ch.is_ascii_digit() {
             let after_digit = &rest[1..];
             if let Some(after_slash) = after_digit.strip_prefix('/') {
-                let oct = first_ch.to_digit(10).unwrap() as i8;
-                return Ok((Pitch::new(step, alter, oct), after_slash));
+                if let Some(oct) = first_ch.to_digit(10) {
+                    return Ok((Pitch::new(step, alter, oct as i8), after_slash));
+                }
             }
             // If digit is `0, 3, 5, 6, 7` followed by non-digit (e.g. `c5`, `c5.`, `e3`), treat as inline absolute octave anchor!
             let next_is_digit = after_digit
@@ -912,8 +914,9 @@ fn parse_pitch_head(s: &str, ref_pitch: Pitch) -> Result<(Pitch, &str), Diagnost
                 .map(|c| c.is_ascii_digit())
                 .unwrap_or(false);
             if !next_is_digit && matches!(first_ch, '0' | '3' | '5' | '6' | '7') {
-                let oct = first_ch.to_digit(10).unwrap() as i8;
-                return Ok((Pitch::new(step, alter, oct), after_digit));
+                if let Some(oct) = first_ch.to_digit(10) {
+                    return Ok((Pitch::new(step, alter, oct as i8), after_digit));
+                }
             }
         }
     }

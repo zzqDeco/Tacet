@@ -158,8 +158,7 @@ impl ModalInputController for VimStepController {
             "a" if input.shift => insert_rest_relative(selection, doc, self.active_denom, true),
             "0" | "r" => set_selected_rest(selection, doc, self.active_denom),
             k if k.len() == 1 && !input.shift => {
-                let ch = k.chars().next().unwrap();
-                if let Some(step) = DiatonicStep::from_char(ch) {
+                if let Some(step) = k.chars().next().and_then(DiatonicStep::from_char) {
                     let key = doc.effective_key(selection.part_idx, selection.measure_idx);
                     let ref_pitch = reference_pitch_at(selection, doc);
                     let alter = key.default_alter_for_step(step);

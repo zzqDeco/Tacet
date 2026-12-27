@@ -1,5 +1,6 @@
 use gpui::{div, prelude::*, px, Context, MouseButton, Window};
 use num_rational::Ratio;
+use tacet_i18n::{bundle, Locale};
 use tacet_ir::{
     Clef, EditOrigin, GraceNote, KeySignature, NavigationMark, OrnamentSet, Pitch, ScoreOp,
     ScoreTransaction, SpannerKind, TimeSignature,
@@ -390,18 +391,20 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     },
 ];
 
-pub fn filter_palette_commands(query: &str) -> Vec<&'static PaletteCommand> {
-    let q = query.trim().to_ascii_lowercase();
+pub fn filter_palette_commands(query: &str, locale: Locale) -> Vec<&'static PaletteCommand> {
+    let q = query.trim().to_lowercase();
     if q.is_empty() {
         return PALETTE_COMMANDS.iter().collect();
     }
+    let b = bundle(locale);
     PALETTE_COMMANDS
         .iter()
         .filter(|cmd| {
-            let lbl = cmd.label.to_ascii_lowercase();
-            let kw = cmd.keywords.to_ascii_lowercase();
+            let loc_lbl = b.palette_label(cmd.id).unwrap_or(cmd.label).to_lowercase();
+            let en_lbl = cmd.label.to_ascii_lowercase();
+            let kw = cmd.keywords.to_lowercase();
             q.split_whitespace()
-                .all(|tok| lbl.contains(tok) || kw.contains(tok))
+                .all(|tok| loc_lbl.contains(tok) || en_lbl.contains(tok) || kw.contains(tok))
         })
         .collect()
 }
@@ -990,8 +993,9 @@ impl TacetStudio {
 
     pub(super) fn render_command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.theme.palette();
+        let b = bundle(self.locale);
         let query = self.palette_input.read(cx).content.to_string();
-        let matches = filter_palette_commands(&query);
+        let matches = filter_palette_commands(&query, self.locale);
         let sel = self
             .palette_selected_idx
             .min(matches.len().saturating_sub(1));
@@ -1003,6 +1007,7 @@ impl TacetStudio {
             .map(|(idx, cmd)| {
                 let active = idx == sel;
                 let id = cmd.id;
+                let label = b.palette_label(cmd.id).unwrap_or(cmd.label);
                 div()
                     .id(("pal-row", idx))
                     .w_full()
@@ -1035,7 +1040,7 @@ impl TacetStudio {
                             } else {
                                 palette.text_primary
                             })
-                            .child(cmd.label),
+                            .child(label),
                     )
                     .when(!cmd.shortcut.is_empty(), |el| {
                         el.child(
@@ -1095,5 +1100,37 @@ impl TacetStudio {
                             .children(rows),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_palette_command_is_localized_in_all_six_locales() {
+        for &loc in Locale::ALL {
+            let b = bundle(loc);
+            for cmd in PALETTE_COMMANDS {
+                let lbl = b.palette_label(cmd.id).unwrap_or_else(|| {
+                    panic!(
+                        "missing palette translation for '{}' in {}",
+                        cmd.id,
+                        loc.code()
+                    )
+                });
+                assert!(
+                    !lbl.trim().is_empty(),
+                    "empty palette translation for '{}' in {}",
+                    cmd.id,
+                    loc.code()
+                );
+            }
+        }
+        // Verify bilingual search works in Chinese and English keywords alike.
+        let zh_hits = filter_palette_commands("颤音", Locale::ZhCn);
+        assert!(zh_hits.iter().any(|c| c.id == "orn_trill"));
+        let en_kw_hits = filter_palette_commands("trill", Locale::ZhCn);
+        assert!(en_kw_hits.iter().any(|c| c.id == "orn_trill"));
     }
 }

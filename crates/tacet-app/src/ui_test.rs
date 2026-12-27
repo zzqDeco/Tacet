@@ -1469,6 +1469,8 @@ fn find_gpui_view(root: &objc2_app_kit::NSView) -> Option<*const objc2::runtime:
 
     let gpui_cls = AnyClass::get(c"GPUIView")?;
     let root_ptr: *const AnyObject = root as *const _ as *const AnyObject;
+    // SAFETY: `root_ptr` is a live `NSView` reference on the main AppKit thread and `gpui_cls` is
+    // a valid registered Objective-C class pointer.
     unsafe {
         let is_gpui: Bool = msg_send![root_ptr, isKindOfClass: gpui_cls];
         if is_gpui.as_bool() {
@@ -1517,6 +1519,8 @@ async fn macos_appkit_torture_test(
     let view_ptr = find_gpui_view(&content_view)
         .unwrap_or_else(|| fail("could not locate GPUIView inside NSWindow subviews"));
 
+    // SAFETY: Executed on the main AppKit UI thread (`MainThreadMarker`) against live `ns_window`
+    // and `GPUIView` pointers implementing `NSTextInputClient`.
     unsafe {
         let _: Bool = msg_send![&*ns_window, makeFirstResponder: view_ptr];
 
@@ -1600,21 +1604,25 @@ async fn macos_appkit_torture_test(
         NSPoint::new(f32::from(pt.x) as f64, content_h - (f32::from(pt.y) as f64))
     };
 
-    let send_mouse = |ev_type: NSEventType, pt: NSPoint, ev_num: isize| unsafe {
-        let ev: *mut AnyObject = msg_send![
-            class!(NSEvent),
-            mouseEventWithType: ev_type.0,
-            location: pt,
-            modifierFlags: 0usize,
-            timestamp: 0.0f64,
-            windowNumber: win_num,
-            context: ptr::null_mut::<AnyObject>(),
-            eventNumber: ev_num,
-            clickCount: 1isize,
-            pressure: 1.0f32
-        ];
-        assert_cond(!ev.is_null(), "failed to construct AppKit NSEvent");
-        let _: () = msg_send![&*app, sendEvent: ev];
+    let send_mouse = |ev_type: NSEventType, pt: NSPoint, ev_num: isize| {
+        // SAFETY: Called on the main AppKit UI thread with a valid `NSApplication` and live
+        // `windowNumber`; `NSEvent` factory arguments match AppKit's Objective-C selector signature.
+        unsafe {
+            let ev: *mut AnyObject = msg_send![
+                class!(NSEvent),
+                mouseEventWithType: ev_type.0,
+                location: pt,
+                modifierFlags: 0usize,
+                timestamp: 0.0f64,
+                windowNumber: win_num,
+                context: ptr::null_mut::<AnyObject>(),
+                eventNumber: ev_num,
+                clickCount: 1isize,
+                pressure: 1.0f32
+            ];
+            assert_cond(!ev.is_null(), "failed to construct AppKit NSEvent");
+            let _: () = msg_send![&*app, sendEvent: ev];
+        }
     };
 
     let inp_pt = gpui_to_appkit(input_center);
@@ -1674,6 +1682,8 @@ fn macos_probe_empty_input_queries() {
     let Some(view_ptr) = find_gpui_view(&content_view) else {
         return;
     };
+    // SAFETY: Called on the main AppKit UI thread (`MainThreadMarker`) against a live `GPUIView`
+    // that implements `NSTextInputClient`.
     unsafe {
         let _s: *mut AnyObject = msg_send![
             view_ptr,
