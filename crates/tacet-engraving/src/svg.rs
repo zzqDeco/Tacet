@@ -22,8 +22,8 @@ pub fn render_to_svg(score: &EngravedScore, px_per_sp: f32) -> String {
         r##"<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="{total_w:.1}" height="{total_h:.1}" viewBox="0 0 {total_w:.1} {total_h:.1}">
   <rect width="100%" height="100%" fill="#FAF8F5"/>
-  <text x="{cx:.1}" y="36" text-anchor="middle" font-family="Georgia, serif" font-size="24" font-weight="600" fill="#1C1B18">{title}</text>
-  <text x="{rx:.1}" y="58" text-anchor="end" font-family="Georgia, serif" font-size="13" font-style="italic" fill="#57534E">{composer}</text>"##,
+  <text x="{cx:.1}" y="36" text-anchor="middle" font-family="Georgia, 'Songti SC', 'Hiragino Mincho ProN', 'Noto Serif CJK SC', serif" font-size="24" font-weight="600" fill="#1C1B18">{title}</text>
+  <text x="{rx:.1}" y="58" text-anchor="end" font-family="Georgia, 'Songti SC', 'Hiragino Mincho ProN', 'Noto Serif CJK SC', serif" font-size="13" font-style="italic" fill="#57534E">{composer}</text>"##,
         cx = total_w * 0.5,
         rx = total_w - 28.0,
         title = escape_xml(&score.title),
@@ -100,7 +100,7 @@ pub fn render_to_svg(score: &EngravedScore, px_per_sp: f32) -> String {
                     let style = if *italic { "italic" } else { "normal" };
                     let _ = writeln!(
                         svg,
-                        r#"    <text x="{:.2}" y="{:.2}" font-family="Georgia, serif" font-size="{:.2}" font-weight="{weight}" font-style="{style}" fill="{color}">{}</text>"#,
+                        r#"    <text x="{:.2}" y="{:.2}" font-family="Georgia, 'Songti SC', 'Hiragino Mincho ProN', 'Noto Serif CJK SC', serif" font-size="{:.2}" font-weight="{weight}" font-style="{style}" fill="{color}">{}</text>"#,
                         pos_sp.x * px_per_sp,
                         pos_sp.y * px_per_sp,
                         size_sp * px_per_sp,

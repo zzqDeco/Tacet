@@ -48,29 +48,43 @@ fn pdf_rgb(role: ColorRole) -> (f32, f32, f32) {
     }
 }
 
+fn winansi_byte(ch: char) -> Option<u8> {
+    let code = ch as u32;
+    if (0x20..=0x7E).contains(&code) || (0xA0..=0xFF).contains(&code) {
+        return Some(code as u8);
+    }
+    match ch {
+        '…' => Some(0x85),
+        '‘' => Some(0x91),
+        '’' => Some(0x92),
+        '“' => Some(0x93),
+        '”' => Some(0x94),
+        '•' => Some(0x95),
+        '–' => Some(0x96),
+        '—' => Some(0x97),
+        _ => None,
+    }
+}
+
 fn pdf_escape_winansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
-        let code = ch as u32;
-        if (0x20..=0x7E).contains(&code) || (0xA0..=0xFF).contains(&code) {
-            match ch {
-                '(' => out.push_str("\\("),
-                ')' => out.push_str("\\)"),
-                '\\' => out.push_str("\\\\"),
-                _ => out.push(ch),
+        match winansi_byte(ch) {
+            Some(b'(') => out.push_str("\\("),
+            Some(b')') => out.push_str("\\)"),
+            Some(b'\\') => out.push_str("\\\\"),
+            Some(b) if (0x20..=0x7E).contains(&b) => out.push(b as char),
+            Some(b) => {
+                let _ = write!(out, "\\{:03o}", b);
             }
-        } else {
-            out.push('?');
+            None => out.push('?'),
         }
     }
     out
 }
 
 fn is_winansi(s: &str) -> bool {
-    s.chars().all(|c| {
-        let u = c as u32;
-        (0x20..=0x7E).contains(&u) || (0xA0..=0xFF).contains(&u)
-    })
+    s.chars().all(|c| winansi_byte(c).is_some())
 }
 
 struct PdfOutlineDrawer<'a> {
@@ -78,49 +92,67 @@ struct PdfOutlineDrawer<'a> {
     origin_x: f32,
     origin_y_pdf: f32,
     scale: f32,
+    cur_x: f32,
+    cur_y: f32,
+    start_x: f32,
+    start_y: f32,
 }
 
 impl ttf_parser::OutlineBuilder for PdfOutlineDrawer<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
-        let _ = writeln!(
-            self.out,
-            "{:.2} {:.2} m",
-            self.origin_x + x * self.scale,
-            self.origin_y_pdf + y * self.scale
-        );
+        let tx = self.origin_x + x * self.scale;
+        let ty = self.origin_y_pdf + y * self.scale;
+        self.cur_x = tx;
+        self.cur_y = ty;
+        self.start_x = tx;
+        self.start_y = ty;
+        let _ = writeln!(self.out, "{tx:.2} {ty:.2} m");
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
-        let _ = writeln!(
-            self.out,
-            "{:.2} {:.2} l",
-            self.origin_x + x * self.scale,
-            self.origin_y_pdf + y * self.scale
-        );
+        let tx = self.origin_x + x * self.scale;
+        let ty = self.origin_y_pdf + y * self.scale;
+        self.cur_x = tx;
+        self.cur_y = ty;
+        let _ = writeln!(self.out, "{tx:.2} {ty:.2} l");
     }
 
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let cx = self.origin_x + x1 * self.scale;
-        let cy = self.origin_y_pdf + y1 * self.scale;
+        let qx = self.origin_x + x1 * self.scale;
+        let qy = self.origin_y_pdf + y1 * self.scale;
         let tx = self.origin_x + x * self.scale;
         let ty = self.origin_y_pdf + y * self.scale;
-        let _ = writeln!(self.out, "{cx:.2} {cy:.2} {tx:.2} {ty:.2} v");
+        // Exact quadratic-to-cubic degree elevation for lossless TrueType outlines.
+        let c1x = self.cur_x + (2.0 / 3.0) * (qx - self.cur_x);
+        let c1y = self.cur_y + (2.0 / 3.0) * (qy - self.cur_y);
+        let c2x = tx + (2.0 / 3.0) * (qx - tx);
+        let c2y = ty + (2.0 / 3.0) * (qy - ty);
+        self.cur_x = tx;
+        self.cur_y = ty;
+        let _ = writeln!(
+            self.out,
+            "{c1x:.2} {c1y:.2} {c2x:.2} {c2y:.2} {tx:.2} {ty:.2} c"
+        );
     }
 
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let tx = self.origin_x + x * self.scale;
+        let ty = self.origin_y_pdf + y * self.scale;
+        self.cur_x = tx;
+        self.cur_y = ty;
         let _ = writeln!(
             self.out,
-            "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c",
+            "{:.2} {:.2} {:.2} {:.2} {tx:.2} {ty:.2} c",
             self.origin_x + x1 * self.scale,
             self.origin_y_pdf + y1 * self.scale,
             self.origin_x + x2 * self.scale,
             self.origin_y_pdf + y2 * self.scale,
-            self.origin_x + x * self.scale,
-            self.origin_y_pdf + y * self.scale
         );
     }
 
     fn close(&mut self) {
+        self.cur_x = self.start_x;
+        self.cur_y = self.start_y;
         let _ = writeln!(self.out, "h");
     }
 }
@@ -171,6 +203,10 @@ fn draw_text_line(
                         origin_x: pen_x,
                         origin_y_pdf: baseline_y_pdf,
                         scale,
+                        cur_x: pen_x,
+                        cur_y: baseline_y_pdf,
+                        start_x: pen_x,
+                        start_y: baseline_y_pdf,
                     };
                     if face.outline_glyph(gid, &mut drawer).is_some() {
                         let _ = writeln!(stream, "f");
