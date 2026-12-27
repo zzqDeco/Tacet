@@ -82,6 +82,10 @@ pub struct TacetStudio {
     pub(crate) audio: AudioEngine,
     pub(super) midi: MidiInputBridge,
     pub(super) midi_out_ports: Vec<String>,
+    pub(super) recorder: tacet_audio::MidiRecorder,
+    pub(super) rec_start_beat: f64,
+    pub(super) autosave: crate::autosave::AutosaveManager,
+    pub(super) last_autosave: std::time::Instant,
     pub(crate) status_toast: String,
 }
 
@@ -247,13 +251,24 @@ impl TacetStudio {
             None
         };
         let initial_tab = EditorTab::from_document(1, initial_doc, file_path, initial_preset);
+        let autosave = crate::autosave::AutosaveManager::new(launch.persist_prefs);
+        let mut initial_tabs = vec![initial_tab];
+        let mut next_tab_id = 2u64;
+        if launch.persist_prefs {
+            for (_path, rec_doc) in autosave.recover_orphaned() {
+                let mut t = EditorTab::from_document(next_tab_id, rec_doc, None, None);
+                t.saved_fingerprint = t.current_fingerprint.wrapping_add(1);
+                initial_tabs.push(t);
+                next_tab_id += 1;
+            }
+        }
 
         let initial_ribbon = authoring_mode != AuthoringMode::VimStep;
         let mut studio = Self {
             canvas_focus: cx.focus_handle(),
-            tabs: vec![initial_tab],
+            tabs: initial_tabs,
             active_tab_idx: 0,
-            next_tab_id: 2,
+            next_tab_id,
             next_untitled_num: 1,
             registry,
             authoring_mode,
@@ -290,6 +305,10 @@ impl TacetStudio {
             audio,
             midi,
             midi_out_ports,
+            recorder: tacet_audio::MidiRecorder::default(),
+            rec_start_beat: 0.0,
+            autosave,
+            last_autosave: std::time::Instant::now(),
             status_toast: String::new(),
         };
         studio.refresh_app_menus(cx);
@@ -419,6 +438,16 @@ impl TacetStudio {
                     opts,
                 ))
             }
+        } else if view_mode == NotationViewMode::Staff {
+            let dirty = std::mem::take(&mut tab.dirty_measures);
+            Arc::new(tacet_engraving::engrave_score_incremental(
+                &tab.document,
+                theme.music_font_theme(),
+                width_sp,
+                opts.collapse_multimeasure_rests,
+                &dirty,
+                &mut tab.incremental_cache,
+            ))
         } else {
             Arc::new(tacet_engraving::engrave_score_with_options(
                 &tab.document,
@@ -1078,6 +1107,15 @@ impl Render for TacetStudio {
                                 .child(format!("▶ {doc_bpm} BPM")),
                         )
                     })
+                    .when(self.recorder.is_recording(), |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(gpui::hsla(0.0, 0.78, 0.50, 1.0))
+                                .child("● REC"),
+                        )
+                    })
                     .when(!self.status_toast.is_empty(), |el| {
                         el.child(self.status_toast.clone())
                     })
@@ -1407,6 +1445,39 @@ impl Render for TacetStudio {
             .on_action(cx.listener(|this, _: &ToggleMetronomeAction, _, cx| {
                 let next = !this.audio.metronome_enabled();
                 this.audio.set_metronome(next);
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMidiRecordAction, window, cx| {
+                if this.recorder.is_recording() {
+                    let cur_beat = (this.audio.playback_snapshot().current_quarter_beat
+                        - this.rec_start_beat)
+                        .max(0.25);
+                    this.audio.stop();
+                    let idx = this.active_tab_idx.min(this.tabs.len().saturating_sub(1));
+                    let p_idx = this.tabs[idx].selection.part_idx;
+                    let v_idx = this.tabs[idx].selection.voice_idx;
+                    let tx_opt = this.recorder.stop_and_build_transaction(
+                        cur_beat,
+                        &this.tabs[idx].document,
+                        p_idx,
+                        v_idx,
+                    );
+                    if let Some(tx) = tx_opt {
+                        let tab = &mut this.tabs[idx];
+                        if let Ok(dirty) = tab.history.apply(&mut tab.document, tx) {
+                            tab.dirty_measures.extend(dirty.dirty_measure_indices);
+                            this.bump_doc_revision(window);
+                            this.sync_active_ribbon_from_ir(window, cx);
+                        }
+                    }
+                } else {
+                    let start_m = this.active_tab().selection.measure_idx;
+                    this.audio.set_metronome(true);
+                    this.audio.play_score(&this.active_tab().document, start_m);
+                    this.rec_start_beat = this.audio.playback_snapshot().current_quarter_beat;
+                    this.recorder.start(start_m, 16);
+                }
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))

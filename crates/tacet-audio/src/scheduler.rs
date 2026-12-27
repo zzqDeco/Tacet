@@ -333,7 +333,12 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
             beat_unit_quarters: metronome_beat_unit_quarters(m_ts),
         });
 
+        let any_solo = doc.parts.iter().any(|p| p.solo);
         for (p_idx, part) in doc.parts.iter().enumerate() {
+            let audible = if any_solo { part.solo } else { !part.muted };
+            if !audible {
+                continue;
+            }
             let Some(measure) = part.measures.get(m_idx) else {
                 continue;
             };

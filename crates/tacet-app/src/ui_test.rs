@@ -1427,6 +1427,28 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     cx,
                 );
 
+                // Stage 17: Wave B — MIDI recording toggle, Part Mute/Solo & Sidebar drawer
+                dispatch_studio_action(
+                    &studio,
+                    &crate::studio::ToggleMidiRecordAction,
+                    window,
+                    cx,
+                );
+                assert_cond(
+                    studio.read(cx).recorder.is_recording(),
+                    "ToggleMidiRecordAction must enter recording state",
+                );
+                dispatch_studio_action(
+                    &studio,
+                    &crate::studio::ToggleMidiRecordAction,
+                    window,
+                    cx,
+                );
+                assert_cond(
+                    !studio.read(cx).recorder.is_recording(),
+                    "second ToggleMidiRecordAction must exit recording state",
+                );
+
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(

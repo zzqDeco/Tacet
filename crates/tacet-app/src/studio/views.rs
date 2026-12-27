@@ -307,6 +307,183 @@ impl TacetStudio {
             })
             .collect();
 
+        let part_rows: Vec<_> = self
+            .active_tab()
+            .document
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(p_idx, part)| {
+                let muted = part.muted;
+                let solo = part.solo;
+                let pname = part.name.clone();
+                let is_focused = self.active_tab().focused_part_idx == Some(p_idx);
+                div()
+                    .id(("side-part", p_idx))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .bg(if is_focused {
+                        palette.active_bg
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|st| st.bg(palette.hover_bg))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(palette.text_primary)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    let next = if this.active_tab().focused_part_idx == Some(p_idx)
+                                    {
+                                        None
+                                    } else {
+                                        Some(p_idx)
+                                    };
+                                    this.active_tab_mut().focused_part_idx = next;
+                                    this.active_tab_mut().selection.part_idx = p_idx;
+                                    this.bump_doc_revision(window);
+                                    this.refresh_app_menus(cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(pname),
+                    )
+                    .child(
+                        div()
+                            .id(("part-m", p_idx))
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_xs()
+                            .font_weight(if muted {
+                                gpui::FontWeight::BOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .text_color(if muted {
+                                gpui::hsla(0.0, 0.72, 0.50, 1.0)
+                            } else {
+                                palette.text_muted
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let tab = this.active_tab_mut();
+                                    if let Some(p) = tab.document.parts.get(p_idx) {
+                                        let m = !p.muted;
+                                        let s = p.solo;
+                                        let _ = tab.history.apply(
+                                            &mut tab.document,
+                                            tacet_ir::ScoreTransaction::new(
+                                                "Toggle mute",
+                                                tacet_ir::EditOrigin::CanvasInteraction,
+                                                vec![tacet_ir::ScoreOp::SetPartMixer {
+                                                    part_idx: p_idx,
+                                                    muted: m,
+                                                    solo: s,
+                                                }],
+                                            ),
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child("M"),
+                    )
+                    .child(
+                        div()
+                            .id(("part-s", p_idx))
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_xs()
+                            .font_weight(if solo {
+                                gpui::FontWeight::BOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .text_color(if solo {
+                                palette.accent
+                            } else {
+                                palette.text_muted
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let tab = this.active_tab_mut();
+                                    if let Some(p) = tab.document.parts.get(p_idx) {
+                                        let m = p.muted;
+                                        let s = !p.solo;
+                                        let _ = tab.history.apply(
+                                            &mut tab.document,
+                                            tacet_ir::ScoreTransaction::new(
+                                                "Toggle solo",
+                                                tacet_ir::EditOrigin::CanvasInteraction,
+                                                vec![tacet_ir::ScoreOp::SetPartMixer {
+                                                    part_idx: p_idx,
+                                                    muted: m,
+                                                    solo: s,
+                                                }],
+                                            ),
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child("S"),
+                    )
+            })
+            .collect();
+
+        let rehearsal_rows: Vec<_> = self
+            .active_tab()
+            .document
+            .parts
+            .first()
+            .map(|p| {
+                p.measures
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(m_idx, m)| {
+                        let lbl = m.rehearsal_mark.as_ref()?.clone();
+                        Some(
+                            div()
+                                .id(("side-reh", m_idx))
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(palette.text_primary)
+                                .hover(|st| st.bg(palette.hover_bg))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.active_tab_mut().selection.measure_idx = m_idx;
+                                        this.sync_active_ribbon_from_ir(window, cx);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(format!("[{lbl}] · M{}", m.number)),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
         div()
             .id("editor-sidebar")
             .w(px(224.0))
@@ -321,6 +498,12 @@ impl TacetStudio {
             .flex_col()
             .child(section_hdr(b.sidebar.open_tabs.as_str()))
             .child(div().flex().flex_col().gap_0p5().children(open_tab_rows))
+            .child(section_hdr("PARTS"))
+            .child(div().flex().flex_col().gap_0p5().children(part_rows))
+            .when(!rehearsal_rows.is_empty(), |el| {
+                el.child(section_hdr("REHEARSALS"))
+                    .child(div().flex().flex_col().gap_0p5().children(rehearsal_rows))
+            })
             .child(section_hdr(b.sidebar.recent_files.as_str()))
             .child(if recent_rows.is_empty() {
                 div()

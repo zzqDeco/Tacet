@@ -1641,8 +1641,31 @@ impl TacetStudio {
         if self.midi.poll_hotplug() {
             self.refresh_app_menus(cx);
         }
+        // Periodic crash-recovery autosave every 20s for dirty tabs.
+        if self.persist_prefs && self.last_autosave.elapsed() >= std::time::Duration::from_secs(20)
+        {
+            self.last_autosave = std::time::Instant::now();
+            for tab in &self.tabs {
+                if tab.is_dirty() {
+                    let _ = self.autosave.save_snapshot(tab.id, &tab.document);
+                } else {
+                    self.autosave.remove_snapshot(tab.id);
+                }
+            }
+        }
         let incoming = self.midi.poll_note_ons();
         if incoming.is_empty() {
+            return;
+        }
+        if self.recorder.is_recording() {
+            let beat = (self.audio.playback_snapshot().current_quarter_beat - self.rec_start_beat)
+                .max(0.0);
+            for (midi_pitch, _vel) in incoming {
+                self.preview_active_note(midi_pitch);
+                self.recorder.record_note_on(beat, midi_pitch);
+                self.recorder.record_note_off(beat + 0.5, midi_pitch);
+            }
+            cx.notify();
             return;
         }
         let mut mutated = false;

@@ -231,6 +231,11 @@ impl TacetStudio {
                     MenuItem::separator(),
                     MenuItem::action(b.actions.toggle_metronome.as_str(), ToggleMetronomeAction)
                         .checked(self.audio.metronome_enabled()),
+                    MenuItem::action(
+                        b.actions.toggle_midi_record.as_str(),
+                        ToggleMidiRecordAction,
+                    )
+                    .checked(self.recorder.is_recording()),
                     MenuItem::action(b.actions.load_soundfont.as_str(), LoadSoundFontAction),
                     MenuItem::action(b.actions.use_builtin_piano.as_str(), UseBuiltinPianoAction)
                         .checked(self.loaded_soundfont_bytes.is_none()),

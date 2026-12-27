@@ -16,7 +16,9 @@ pub use fonts::{outline_smufl_glyph, smufl_glyph_bbox, smufl_metadata, Engraving
 pub use jianpu_layout::{
     engrave_dual_score, engrave_jianpu_score, engrave_score_with_options, engrave_score_with_view,
 };
-pub use layout::{engrave_score, engrave_score_with_mm_rests};
+pub use layout::{
+    engrave_score, engrave_score_incremental, engrave_score_with_mm_rests, IncrementalEngraveCache,
+};
 pub use pagination::{
     paginate_score, paginate_score_with_options, paginate_score_with_view, EngravedPage,
     PageLayoutConfig, PageSize,
@@ -428,5 +430,86 @@ mod tests {
             "expected collapsed 3-bar multi-measure rest label"
         );
         assert!(has_reh_b, "expected boxed rehearsal mark B");
+    }
+
+    #[test]
+    fn incremental_engraving_matches_full_rebuild_on_128_measure_4_part_score() {
+        use std::collections::HashSet;
+        use tacet_ir::{
+            Clef, DiatonicStep, KeySignature, Pitch, ScoreMetadata, TimeSignature, TimedEvent,
+        };
+
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Symphony Bench".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 120,
+        });
+        let clefs = [Clef::Treble, Clef::Treble, Clef::Alto, Clef::Bass];
+        for (p, &c) in clefs.iter().enumerate() {
+            doc.add_part(format!("p{p}"), format!("Part {p}"), c);
+            for m in 0..128 {
+                doc.alloc_measure(p);
+                for b in 0..4 {
+                    let step = match (m + b + p) % 7 {
+                        0 => DiatonicStep::C,
+                        1 => DiatonicStep::D,
+                        2 => DiatonicStep::E,
+                        3 => DiatonicStep::F,
+                        4 => DiatonicStep::G,
+                        5 => DiatonicStep::A,
+                        _ => DiatonicStep::B,
+                    };
+                    let oct = if c == Clef::Bass { 3 } else { 4 };
+                    doc.push_event(p, m, 0, TimedEvent::note(Pitch::new(step, 0, oct), 4, 0));
+                }
+            }
+        }
+        let mut cache = IncrementalEngraveCache::default();
+        let initial = engrave_score_incremental(
+            &doc,
+            MusicFontTheme::Bravura,
+            92.0,
+            false,
+            &HashSet::new(),
+            &mut cache,
+        );
+        let ev0 = doc.parts[0].measures[42].voices[0].events[0];
+        if let Some(ev) = doc.events.get_mut(ev0) {
+            ev.kind = tacet_ir::EventKind::Note(tacet_ir::NoteData::new(Pitch::new(
+                DiatonicStep::A,
+                1,
+                5,
+            )));
+        }
+        let mut dirty = HashSet::new();
+        dirty.insert(42);
+        let inc = engrave_score_incremental(
+            &doc,
+            MusicFontTheme::Bravura,
+            92.0,
+            false,
+            &dirty,
+            &mut cache,
+        );
+        let full = engrave_score(&doc, MusicFontTheme::Bravura, 92.0);
+        assert_eq!(inc.systems.len(), full.systems.len());
+        assert!(initial.systems.len() >= 16);
+        for (si, (isys, fsys)) in inc.systems.iter().zip(&full.systems).enumerate() {
+            assert_eq!(
+                isys.measure_range, fsys.measure_range,
+                "sys {si} range mismatch"
+            );
+            assert_eq!(
+                isys.primitives.len(),
+                fsys.primitives.len(),
+                "sys {si} primitive count mismatch"
+            );
+            assert!(
+                (isys.height_sp - fsys.height_sp).abs() < 1e-4,
+                "sys {si} height mismatch"
+            );
+        }
     }
 }

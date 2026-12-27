@@ -463,6 +463,10 @@ pub struct Part {
     pub midi_channel: Option<u8>,
     /// Optional General MIDI program number (`0..=127`). When `None`, defaults to Acoustic Grand Piano (`0`).
     pub gm_program: Option<u8>,
+    /// Playback mute flag (when no part is soloed, muted parts are silenced during playback).
+    pub muted: bool,
+    /// Playback solo flag (when any part is soloed, only soloed parts play).
+    pub solo: bool,
     pub measures: Vec<Measure>,
 }
 
@@ -636,6 +640,8 @@ impl ScoreDocument {
             initial_clef: clef,
             midi_channel: None,
             gm_program: None,
+            muted: false,
+            solo: false,
             measures: Vec::new(),
         });
         self.parts.len() - 1

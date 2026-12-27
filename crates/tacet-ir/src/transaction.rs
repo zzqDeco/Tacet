@@ -170,6 +170,19 @@ pub enum ScoreOp {
         midi_channel: Option<u8>,
         gm_program: Option<u8>,
     },
+    SetPartMixer {
+        part_idx: usize,
+        muted: bool,
+        solo: bool,
+    },
+    RenamePart {
+        part_idx: usize,
+        name: String,
+    },
+    ReorderPart {
+        from_idx: usize,
+        to_idx: usize,
+    },
     AddPart {
         id: String,
         name: String,
@@ -842,6 +855,50 @@ fn apply_single_op(
             part.midi_channel = midi_channel.map(|c| c.min(15));
             part.gm_program = gm_program.map(|p| p.min(127));
             dirty.structure_changed = true;
+        }
+        ScoreOp::SetPartMixer {
+            part_idx,
+            muted,
+            solo,
+        } => {
+            let part = doc
+                .parts
+                .get_mut(part_idx)
+                .ok_or(IrError::PartOutOfBounds(part_idx))?;
+            part.muted = muted;
+            part.solo = solo;
+        }
+        ScoreOp::RenamePart { part_idx, name } => {
+            let part = doc
+                .parts
+                .get_mut(part_idx)
+                .ok_or(IrError::PartOutOfBounds(part_idx))?;
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                part.name = trimmed.to_owned();
+            }
+            dirty.structure_changed = true;
+        }
+        ScoreOp::ReorderPart { from_idx, to_idx } => {
+            let len = doc.parts.len();
+            if from_idx >= len {
+                return Err(IrError::PartOutOfBounds(from_idx));
+            }
+            let dest = to_idx.min(len.saturating_sub(1));
+            if from_idx != dest {
+                let part = doc.parts.remove(from_idx);
+                doc.parts.insert(dest, part);
+                for sp in &mut doc.spanners {
+                    if sp.part_idx == from_idx {
+                        sp.part_idx = dest;
+                    } else if from_idx < dest && sp.part_idx > from_idx && sp.part_idx <= dest {
+                        sp.part_idx -= 1;
+                    } else if dest < from_idx && sp.part_idx >= dest && sp.part_idx < from_idx {
+                        sp.part_idx += 1;
+                    }
+                }
+                dirty.structure_changed = true;
+            }
         }
         ScoreOp::AddPart { id, name, clef } => {
             let count = doc.measure_count().max(1);

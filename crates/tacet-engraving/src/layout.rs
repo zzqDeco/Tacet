@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use num_rational::Ratio;
 use smufl::Glyph;
@@ -132,6 +132,149 @@ pub fn engrave_score_with_mm_rests(
     }
 }
 
+/// Persistent system-level cache enabling O(dirty_systems) incremental re-engraving on large scores.
+#[derive(Debug, Clone, Default)]
+pub struct IncrementalEngraveCache {
+    font_theme: Option<MusicFontTheme>,
+    quantized_width_sp: i32,
+    collapse_mm_rests: bool,
+    measure_count: usize,
+    part_count: usize,
+    sized_measures: Vec<MeasureSizing>,
+    measure_start_quarters: Vec<f64>,
+    system_ranges: Vec<std::ops::Range<usize>>,
+    systems: Vec<EngravedSystem>,
+}
+
+/// Incrementally re-engraves only systems affected by `dirty_measures` when system breaking is stable;
+/// falls back seamlessly to a full rebuild whenever structure, width, theme, or line breaks change.
+pub fn engrave_score_incremental(
+    doc: &ScoreDocument,
+    font_theme: MusicFontTheme,
+    viewport_width_sp: f32,
+    collapse_multimeasure_rests: bool,
+    dirty_measures: &HashSet<usize>,
+    cache: &mut IncrementalEngraveCache,
+) -> EngravedScore {
+    let usable_width = viewport_width_sp.max(36.0);
+    let q_width = (usable_width * 2.0).round() as i32;
+    let measure_count = doc.measure_count();
+    let part_count = doc.parts.len();
+
+    let can_reuse = cache.font_theme == Some(font_theme)
+        && cache.quantized_width_sp == q_width
+        && cache.collapse_mm_rests == collapse_multimeasure_rests
+        && cache.measure_count == measure_count
+        && cache.part_count == part_count
+        && cache.sized_measures.len() == measure_count
+        && cache.systems.len() == cache.system_ranges.len()
+        && measure_count > 0
+        && part_count > 0;
+
+    if can_reuse && dirty_measures.is_empty() {
+        return EngravedScore {
+            title: doc.meta.title.clone(),
+            composer: doc.meta.composer.clone(),
+            font_theme,
+            viewport_width_sp: usable_width,
+            systems: cache.systems.clone(),
+            total_quarter_beats: *cache.measure_start_quarters.last().unwrap_or(&0.0),
+        };
+    }
+
+    let metrics = EngravingMetrics::from_theme(font_theme);
+
+    if can_reuse {
+        for &m_idx in dirty_measures {
+            if m_idx < measure_count {
+                cache.sized_measures[m_idx] = size_measure(doc, &metrics, m_idx);
+            }
+        }
+        let new_ranges = break_into_systems(doc, &cache.sized_measures, usable_width);
+        if new_ranges == cache.system_ranges {
+            for (sys_idx, range) in new_ranges.iter().enumerate() {
+                let is_dirty = dirty_measures.iter().any(|m| range.contains(m));
+                if is_dirty {
+                    let mut sys = build_system(
+                        doc,
+                        font_theme,
+                        &metrics,
+                        &cache.sized_measures,
+                        &cache.measure_start_quarters,
+                        sys_idx,
+                        range.clone(),
+                        usable_width,
+                        measure_count,
+                    );
+                    if collapse_multimeasure_rests && part_count == 1 {
+                        collapse_mm_rests_in_system(doc, &mut sys);
+                    }
+                    cache.systems[sys_idx] = sys;
+                }
+            }
+            return EngravedScore {
+                title: doc.meta.title.clone(),
+                composer: doc.meta.composer.clone(),
+                font_theme,
+                viewport_width_sp: usable_width,
+                systems: cache.systems.clone(),
+                total_quarter_beats: *cache.measure_start_quarters.last().unwrap_or(&0.0),
+            };
+        }
+    }
+
+    // Full rebuild path (populates cache cleanly for subsequent edits).
+    let mut measure_start_quarters = Vec::with_capacity(measure_count + 1);
+    let mut running_quarters = 0.0f64;
+    for m_idx in 0..measure_count {
+        measure_start_quarters.push(running_quarters);
+        running_quarters += duration_to_quarters(doc.effective_time(0, m_idx).measure_duration());
+    }
+    measure_start_quarters.push(running_quarters);
+
+    let sized_measures: Vec<MeasureSizing> = (0..measure_count)
+        .map(|m_idx| size_measure(doc, &metrics, m_idx))
+        .collect();
+    let system_ranges = break_into_systems(doc, &sized_measures, usable_width);
+    let mut systems = Vec::with_capacity(system_ranges.len());
+    for (sys_idx, range) in system_ranges.iter().enumerate() {
+        let mut sys = build_system(
+            doc,
+            font_theme,
+            &metrics,
+            &sized_measures,
+            &measure_start_quarters,
+            sys_idx,
+            range.clone(),
+            usable_width,
+            measure_count,
+        );
+        if collapse_multimeasure_rests && part_count == 1 {
+            collapse_mm_rests_in_system(doc, &mut sys);
+        }
+        systems.push(sys);
+    }
+
+    cache.font_theme = Some(font_theme);
+    cache.quantized_width_sp = q_width;
+    cache.collapse_mm_rests = collapse_multimeasure_rests;
+    cache.measure_count = measure_count;
+    cache.part_count = part_count;
+    cache.sized_measures = sized_measures;
+    cache.measure_start_quarters = measure_start_quarters;
+    cache.system_ranges = system_ranges;
+    cache.systems = systems.clone();
+
+    EngravedScore {
+        title: doc.meta.title.clone(),
+        composer: doc.meta.composer.clone(),
+        font_theme,
+        viewport_width_sp: usable_width,
+        systems,
+        total_quarter_beats: running_quarters,
+    }
+}
+
 /// Replaces consecutive pure-rest measure runs inside a system with a single H-bar multi-measure rest.
 fn collapse_mm_rests_in_system(doc: &ScoreDocument, sys: &mut EngravedSystem) {
     let range = sys.measure_range.clone();
@@ -206,6 +349,7 @@ fn collapse_mm_rests_in_system(doc: &ScoreDocument, sys: &mut EngravedSystem) {
     }
 }
 
+#[derive(Debug, Clone)]
 struct MeasureSizing {
     /// Unified sorted beat offsets (in whole-note fractions) present across all parts/voices.
     timepoints: Vec<MusicalDuration>,
