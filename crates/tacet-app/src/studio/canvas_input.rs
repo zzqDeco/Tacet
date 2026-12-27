@@ -70,7 +70,7 @@ impl TacetStudio {
                 self.bump_doc_revision(window);
             }
             if let Some(midi) = preview_midi {
-                self.audio.preview_note(midi);
+                self.preview_active_note(midi);
             }
             cx.notify();
         }
@@ -216,7 +216,7 @@ impl TacetStudio {
                     return;
                 }
                 if let Some(pitch) = pitch {
-                    self.audio.preview_note(pitch.to_midi());
+                    self.preview_active_note(pitch.to_midi());
                     self.active_drag = Some(ActiveNoteDrag {
                         part_idx,
                         measure_idx,
@@ -401,7 +401,7 @@ impl TacetStudio {
         if mutated {
             self.bump_doc_revision(window);
             if let Some(midi) = preview_midi {
-                self.audio.preview_note(midi);
+                self.preview_active_note(midi);
             }
             self.sync_active_ribbon_from_ir(window, cx);
             cx.notify();

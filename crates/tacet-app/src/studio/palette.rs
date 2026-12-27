@@ -281,6 +281,60 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         shortcut: "⌥⌘K",
     },
     PaletteCommand {
+        id: "gm_piano",
+        label: "Instrument (Active Part): Acoustic Grand Piano (GM 0)",
+        keywords: "instrument gm midi program piano",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_epiano",
+        label: "Instrument (Active Part): Electric Piano 1 (GM 4)",
+        keywords: "instrument gm midi program electric piano rhodes",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_nylon_guitar",
+        label: "Instrument (Active Part): Acoustic Guitar Nylon (GM 24)",
+        keywords: "instrument gm midi program guitar nylon",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_acoustic_bass",
+        label: "Instrument (Active Part): Acoustic Bass (GM 32)",
+        keywords: "instrument gm midi program bass acoustic upright",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_violin",
+        label: "Instrument (Active Part): Violin (GM 40)",
+        keywords: "instrument gm midi program violin strings",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_cello",
+        label: "Instrument (Active Part): Cello (GM 42)",
+        keywords: "instrument gm midi program cello strings",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_trumpet",
+        label: "Instrument (Active Part): Trumpet (GM 56)",
+        keywords: "instrument gm midi program trumpet brass",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_flute",
+        label: "Instrument (Active Part): Flute (GM 73)",
+        keywords: "instrument gm midi program flute woodwind",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_synth_pad",
+        label: "Instrument (Active Part): Warm Synth Pad (GM 89)",
+        keywords: "instrument gm midi program synth pad warm",
+        shortcut: "",
+    },
+    PaletteCommand {
         id: "refresh_midi",
         label: "Refresh Hardware MIDI Ports",
         keywords: "midi refresh ports device",
@@ -749,9 +803,46 @@ impl TacetStudio {
                 cx.notify();
                 return;
             }
+            "gm_piano" | "gm_epiano" | "gm_nylon_guitar" | "gm_acoustic_bass" | "gm_violin"
+            | "gm_cello" | "gm_trumpet" | "gm_flute" | "gm_synth_pad" => {
+                let prog = match cmd_id {
+                    "gm_epiano" => 4,
+                    "gm_nylon_guitar" => 24,
+                    "gm_acoustic_bass" => 32,
+                    "gm_violin" => 40,
+                    "gm_cello" => 42,
+                    "gm_trumpet" => 56,
+                    "gm_flute" => 73,
+                    "gm_synth_pad" => 89,
+                    _ => 0,
+                };
+                let tab = self.active_tab_mut();
+                let part_idx = tab.selection.part_idx;
+                let existing_ch = tab
+                    .document
+                    .parts
+                    .get(part_idx)
+                    .and_then(|p| p.midi_channel);
+                mutated = tab
+                    .history
+                    .apply(
+                        &mut tab.document,
+                        ScoreTransaction::new(
+                            "Set part GM instrument",
+                            EditOrigin::CanvasInteraction,
+                            vec![ScoreOp::SetPartInstrument {
+                                part_idx,
+                                midi_channel: existing_ch,
+                                gm_program: Some(prog),
+                            }],
+                        ),
+                    )
+                    .is_ok();
+            }
             "refresh_midi" => {
                 let target = self.midi.preferred_port.clone();
                 self.midi.refresh_and_connect(target.as_deref());
+                self.midi_out_ports = tacet_audio::AudioEngine::list_midi_output_ports();
                 self.refresh_app_menus(cx);
                 cx.notify();
                 return;

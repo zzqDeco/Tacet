@@ -161,6 +161,11 @@ pub enum ScoreOp {
         part_idx: usize,
         clef: Clef,
     },
+    SetPartInstrument {
+        part_idx: usize,
+        midi_channel: Option<u8>,
+        gm_program: Option<u8>,
+    },
     AddPart {
         id: String,
         name: String,
@@ -802,6 +807,19 @@ fn apply_single_op(
                     attrs.clef = None;
                 }
             }
+            dirty.structure_changed = true;
+        }
+        ScoreOp::SetPartInstrument {
+            part_idx,
+            midi_channel,
+            gm_program,
+        } => {
+            let part = doc
+                .parts
+                .get_mut(part_idx)
+                .ok_or(IrError::PartOutOfBounds(part_idx))?;
+            part.midi_channel = midi_channel.map(|c| c.min(15));
+            part.gm_program = gm_program.map(|p| p.min(127));
             dirty.structure_changed = true;
         }
         ScoreOp::AddPart { id, name, clef } => {

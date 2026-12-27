@@ -261,7 +261,7 @@ impl TacetStudio {
                         self.bump_doc_revision(window);
                     }
                     if let Some(midi) = preview_midi {
-                        self.audio.preview_note(midi);
+                        self.preview_active_note(midi);
                     }
                 }
                 cx.notify();
@@ -1149,7 +1149,7 @@ impl TacetStudio {
                     .get(ev_id)
                     .and_then(|e| e.kind.primary_pitch())
                 {
-                    self.audio.preview_note(pitch.to_midi());
+                    self.preview_active_note(pitch.to_midi());
                 }
             }
             self.refresh_inline_ribbon(window, cx, false);
@@ -1341,7 +1341,7 @@ impl TacetStudio {
         if let Some(midi_opt) = applied_midi {
             self.bump_doc_revision(window);
             if let Some(m) = midi_opt {
-                self.audio.preview_note(m);
+                self.preview_active_note(m);
             }
             self.sync_inline_from_ir(window, cx);
             cx.notify();
@@ -1390,7 +1390,7 @@ impl TacetStudio {
         if let Some(midi_opt) = applied_midi {
             self.bump_doc_revision(window);
             if let Some(m) = midi_opt {
-                self.audio.preview_note(m);
+                self.preview_active_note(m);
             }
             self.sync_inline_from_ir(window, cx);
             cx.notify();
@@ -1451,7 +1451,7 @@ impl TacetStudio {
         if let Some(midi_opt) = applied_midi {
             self.bump_doc_revision(window);
             if let Some(m) = midi_opt {
-                self.audio.preview_note(m);
+                self.preview_active_note(m);
             }
             self.sync_inline_from_ir(window, cx);
             cx.notify();
@@ -1610,7 +1610,7 @@ impl TacetStudio {
         };
         if let Some(new_pitch) = transposed {
             self.bump_doc_revision(window);
-            self.audio.preview_note(new_pitch.to_midi());
+            self.preview_active_note(new_pitch.to_midi());
             self.sync_inline_from_ir(window, cx);
             cx.notify();
         }
@@ -1648,7 +1648,7 @@ impl TacetStudio {
         let mut mutated = false;
         let idx = self.active_tab_idx.min(self.tabs.len().saturating_sub(1));
         for (midi_pitch, velocity) in incoming {
-            self.audio.preview_note(midi_pitch);
+            self.preview_active_note(midi_pitch);
             let tab = &mut self.tabs[idx];
             let outcome = self.vim_controller.handle_midi_note_on(
                 midi_pitch,

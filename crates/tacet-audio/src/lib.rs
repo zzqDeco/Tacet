@@ -10,10 +10,10 @@ pub mod wav;
 pub const DEFAULT_SAMPLE_RATE: u32 = 44_100;
 
 pub use engine::{AudioEngine, PlaybackSnapshot};
-pub use midi::MidiInputBridge;
+pub use midi::{MidiInputBridge, MidiOutputBridge};
 pub use scheduler::{
-    compile_score_timeline, expand_playback_measure_order, CompiledTimeline, ScheduledMidiEvent,
-    TimelineSegment,
+    compile_score_timeline, expand_playback_measure_order, CompiledTimeline, ScheduledControlEvent,
+    ScheduledMidiEvent, TimelineSegment,
 };
 pub use synth::{ActiveSynth, BuiltinPianoSynth};
 pub use wav::render_score_to_wav;
@@ -362,5 +362,54 @@ mod tests {
             .push(NavigationMark::Coda);
         let order = expand_playback_measure_order(&nav_doc, 0);
         assert_eq!(order, vec![0, 1, 2, 3, 1, 2, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn per_part_midi_channel_gm_program_cc64_and_midi_out_graceful_fallback() {
+        use tacet_ir::{DiatonicStep, Pitch, SpannerKind, TimedEvent};
+
+        let mut doc = ScoreDocument::sample_minuet_two_part();
+        doc.parts[0].midi_channel = Some(2);
+        doc.parts[0].gm_program = Some(40); // Violin
+        doc.parts[1].midi_channel = Some(4);
+        doc.parts[1].gm_program = Some(42); // Cello
+        let m0 = doc.parts[0].measures[0].id;
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            0,
+            m0,
+            num_rational::Ratio::new(0, 1),
+            m0,
+            num_rational::Ratio::new(3, 4),
+            false,
+        );
+        doc.push_event(
+            0,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::A, 0, 4), 4, 0),
+        );
+
+        let tl = compile_score_timeline(&doc, 0);
+        assert!(tl.events.iter().any(|e| e.channel == 2 && e.program == 40));
+        assert!(tl.events.iter().any(|e| e.channel == 4 && e.program == 42));
+        assert!(tl
+            .control_events
+            .iter()
+            .any(|c| c.channel == 2 && c.controller == 64 && c.value == 127));
+        assert!(tl
+            .control_events
+            .iter()
+            .any(|c| c.channel == 2 && c.controller == 64 && c.value == 0));
+
+        // Disconnected MidiOutputBridge must be a silent no-op on headless CI.
+        let mut out = MidiOutputBridge::new_disconnected();
+        assert!(!out.is_connected());
+        out.send_program_change(2, 40);
+        out.send_cc(2, 64, 127);
+        out.send_note_on(2, 69, 96);
+        out.send_note_off(2, 69);
+        out.all_notes_off();
+        out.disconnect();
     }
 }

@@ -84,6 +84,7 @@ pub struct TacetStudio {
 
     pub(crate) audio: AudioEngine,
     pub(super) midi: MidiInputBridge,
+    pub(super) midi_out_ports: Vec<String>,
     pub(crate) status_toast: String,
 }
 
@@ -233,6 +234,15 @@ impl TacetStudio {
         } else {
             MidiInputBridge::connect_preferred_or_auto(prefs.midi_input_port.as_deref())
         };
+        let midi_out_ports = if launch.headless_audio {
+            Vec::new()
+        } else {
+            let ports = AudioEngine::list_midi_output_ports();
+            if let Some(pref_out) = prefs.midi_output_port.as_deref() {
+                audio.select_midi_output(Some(pref_out));
+            }
+            ports
+        };
 
         let initial_preset = if file_path.is_none() {
             Some(SamplePreset::AutumnLeaves)
@@ -282,6 +292,7 @@ impl TacetStudio {
             active_drag: None,
             audio,
             midi,
+            midi_out_ports,
             status_toast: String::new(),
         };
         studio.refresh_app_menus(cx);
@@ -298,6 +309,18 @@ impl TacetStudio {
         let idx = self.active_tab_idx.min(self.tabs.len().saturating_sub(1));
         self.active_tab_idx = idx;
         &mut self.tabs[idx]
+    }
+
+    pub(super) fn preview_active_note(&self, midi: u8) {
+        let tab = self.active_tab();
+        let p_idx = tab.selection.part_idx;
+        let (ch, prog) = tab
+            .document
+            .parts
+            .get(p_idx)
+            .map(|p| (p.effective_midi_channel(p_idx), p.effective_gm_program()))
+            .unwrap_or((0, 0));
+        self.audio.preview_note_on_channel(midi, ch, prog);
     }
 
     pub(super) fn save_prefs(&mut self) {
@@ -1325,9 +1348,19 @@ impl Render for TacetStudio {
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, action: &SelectMidiOutputAction, _, cx| {
+                let target = action.0.as_ref().map(|s| s.as_ref());
+                this.prefs.midi_output_port = target.map(str::to_owned);
+                this.audio.select_midi_output(target);
+                this.midi_out_ports = AudioEngine::list_midi_output_ports();
+                this.save_prefs();
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &RefreshMidiPortsAction, _, cx| {
                 let target = this.midi.preferred_port.clone();
                 this.midi.refresh_and_connect(target.as_deref());
+                this.midi_out_ports = AudioEngine::list_midi_output_ports();
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))

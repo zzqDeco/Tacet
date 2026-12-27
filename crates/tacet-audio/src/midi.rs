@@ -187,3 +187,144 @@ impl MidiInputBridge {
         out
     }
 }
+
+/// Real-time MIDI Output bridge driving external DAWs or hardware synths via hardware ports
+/// or a virtual MIDI source (`"Tacet Virtual MIDI"`) on macOS/Linux.
+/// Gracefully degrades to a silent no-op on headless CI runners without MIDI subsystems.
+pub struct MidiOutputBridge {
+    connection: Option<midir::MidiOutputConnection>,
+    pub port_name: Option<String>,
+    pub is_virtual: bool,
+    cached_ports: Vec<String>,
+}
+
+impl MidiOutputBridge {
+    pub const VIRTUAL_PORT_KEY: &'static str = "__virtual__";
+    pub const VIRTUAL_PORT_NAME: &'static str = "Tacet Virtual MIDI";
+
+    /// Creates a disconnected bridge (safe no-op on headless CI runners).
+    pub fn new_disconnected() -> Self {
+        Self {
+            connection: None,
+            port_name: None,
+            is_virtual: false,
+            cached_ports: Vec::new(),
+        }
+    }
+
+    /// Lists all currently available MIDI output port names.
+    pub fn list_ports() -> Vec<String> {
+        let Ok(midi_out) = midir::MidiOutput::new("Tacet MIDI Output Enumerator") else {
+            return Vec::new();
+        };
+        midi_out
+            .ports()
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                midi_out
+                    .port_name(&p)
+                    .unwrap_or_else(|_| format!("MIDI Out {i}"))
+            })
+            .collect()
+    }
+
+    pub fn available_ports(&self) -> &[String] {
+        &self.cached_ports
+    }
+
+    pub fn refresh_ports(&mut self) -> Vec<String> {
+        let ports = Self::list_ports();
+        self.cached_ports = ports.clone();
+        ports
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.connection.is_some()
+    }
+
+    pub fn disconnect(&mut self) {
+        self.all_notes_off();
+        self.connection = None;
+        self.port_name = None;
+        self.is_virtual = false;
+    }
+
+    /// Connects to a named hardware/IAC MIDI output port.
+    pub fn connect_by_name(&mut self, target_name: &str) -> Result<String, String> {
+        self.disconnect();
+        let midi_out = midir::MidiOutput::new("Tacet MIDI Output").map_err(|e| e.to_string())?;
+        let ports = midi_out.ports();
+        let mut found = None;
+        for (i, port) in ports.iter().enumerate() {
+            let name = midi_out
+                .port_name(port)
+                .unwrap_or_else(|_| format!("MIDI Out {i}"));
+            if name == target_name {
+                found = Some((port, name));
+                break;
+            }
+        }
+        let Some((port, name)) = found else {
+            return Err(format!("MIDI output port not found: {target_name}"));
+        };
+        let conn = midi_out
+            .connect(port, "tacet-midi-out")
+            .map_err(|e| e.to_string())?;
+        self.connection = Some(conn);
+        self.port_name = Some(name.clone());
+        self.is_virtual = false;
+        Ok(name)
+    }
+
+    /// Creates a virtual MIDI output source visible to DAWs (Logic Pro, FL Studio, Ableton Live).
+    #[cfg(not(target_os = "windows"))]
+    pub fn create_virtual_source(&mut self, name: &str) -> Result<String, String> {
+        use midir::os::unix::VirtualOutput;
+        self.disconnect();
+        let midi_out = midir::MidiOutput::new("Tacet Virtual MIDI").map_err(|e| e.to_string())?;
+        let conn = midi_out.create_virtual(name).map_err(|e| e.to_string())?;
+        self.connection = Some(conn);
+        self.port_name = Some(name.to_owned());
+        self.is_virtual = true;
+        Ok(name.to_owned())
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn create_virtual_source(&mut self, _name: &str) -> Result<String, String> {
+        Err("Virtual MIDI sources are not natively supported on Windows; select a hardware or loopMIDI port".to_owned())
+    }
+
+    pub fn send_note_on(&mut self, channel: u8, midi: u8, velocity: u8) {
+        if let Some(conn) = self.connection.as_mut() {
+            let _ = conn.send(&[0x90 | (channel & 0x0F), midi & 0x7F, velocity & 0x7F]);
+        }
+    }
+
+    pub fn send_note_off(&mut self, channel: u8, midi: u8) {
+        if let Some(conn) = self.connection.as_mut() {
+            let _ = conn.send(&[0x80 | (channel & 0x0F), midi & 0x7F, 0]);
+        }
+    }
+
+    pub fn send_program_change(&mut self, channel: u8, program: u8) {
+        if let Some(conn) = self.connection.as_mut() {
+            let _ = conn.send(&[0xC0 | (channel & 0x0F), program & 0x7F]);
+        }
+    }
+
+    pub fn send_cc(&mut self, channel: u8, controller: u8, value: u8) {
+        if let Some(conn) = self.connection.as_mut() {
+            let _ = conn.send(&[0xB0 | (channel & 0x0F), controller & 0x7F, value & 0x7F]);
+        }
+    }
+
+    pub fn all_notes_off(&mut self) {
+        if let Some(conn) = self.connection.as_mut() {
+            for ch in 0u8..16 {
+                let _ = conn.send(&[0xB0 | ch, 123, 0]);
+                let _ = conn.send(&[0xB0 | ch, 64, 0]);
+            }
+        }
+    }
+}

@@ -37,6 +37,10 @@ struct PartSection {
     id: String,
     name: String,
     clef: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    midi_channel: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gm_program: Option<u8>,
     #[serde(default)]
     measures: BTreeMap<String, MeasureSection>,
 }
@@ -184,6 +188,8 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
             id: part.id.clone(),
             name: part.name.clone(),
             clef: part.initial_clef.as_str().to_owned(),
+            midi_channel: part.midi_channel,
+            gm_program: part.gm_program,
             measures,
         });
     }
@@ -242,6 +248,8 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
     for part_sec in parsed.part {
         let clef = Clef::from_name(&part_sec.clef).unwrap_or(Clef::Treble);
         let p_idx = doc.add_part(part_sec.id, part_sec.name, clef);
+        doc.parts[p_idx].midi_channel = part_sec.midi_channel.map(|c| c.min(15));
+        doc.parts[p_idx].gm_program = part_sec.gm_program.map(|p| p.min(127));
 
         let mut ordered_measures: Vec<(u32, MeasureSection)> = part_sec
             .measures

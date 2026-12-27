@@ -22,6 +22,11 @@ pub struct SelectDialectAction(pub SharedString);
 #[action(namespace = tacet_studio, no_json)]
 pub struct SelectMidiInputAction(pub Option<SharedString>);
 
+/// Selects a specific MIDI output port (`None` = disabled, `"__virtual__"` = Tacet Virtual MIDI).
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = tacet_studio, no_json)]
+pub struct SelectMidiOutputAction(pub Option<SharedString>);
+
 actions!(
     tacet_studio,
     [
