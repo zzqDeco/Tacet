@@ -119,6 +119,7 @@ mod tests {
             active_time: TimeSignature::new(4, 4),
             prev_ending_pitch: None,
             downstream_compensation: true,
+            is_pickup: false,
         }
     }
 
@@ -149,6 +150,7 @@ mod tests {
             active_time: TimeSignature::new(4, 4),
             prev_ending_pitch: Some(Pitch::new(DiatonicStep::G, 0, 4)),
             downstream_compensation: true,
+            is_pickup: false,
         };
 
         // Original measure: `g4 c d e` -> G4, C5, D5, E5 (C5 is a 4th above G4!)
@@ -204,6 +206,7 @@ mod tests {
             active_time: TimeSignature::new(4, 4),
             prev_ending_pitch: None,
             downstream_compensation: false,
+            is_pickup: false,
         };
 
         // In G major: `1 3_ #4_ 5 -` -> G4/4 (1 beat) + B4/8 (0.5) + C#5/8 (0.5) + D5/2 (2 beats) = 4/4!
@@ -347,6 +350,7 @@ mod tests {
             active_time: TimeSignature::new(4, 4),
             prev_ending_pitch: Some(Pitch::new(DiatonicStep::G, 0, 4)),
             downstream_compensation: true,
+            is_pickup: false,
         };
 
         let messy_lily = "c4 中文， d（ e【Am7】 f";
@@ -370,6 +374,7 @@ mod tests {
             active_time: TimeSignature::new(4, 4),
             prev_ending_pitch: None,
             downstream_compensation: false,
+            is_pickup: false,
         };
         // Fixed-Do: `1` MUST stay C4 even inside G major! (1 + 0.5 + 0.5 + 2 = 4 beats)
         let parsed = plugin.parse_measure(&g_ctx, "1 #2_ 3_ 5 -");

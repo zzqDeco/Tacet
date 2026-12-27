@@ -429,6 +429,8 @@ pub fn build_visual_torture_score() -> ScoreDocument {
         dots: 0,
         kind: EventKind::Note(NoteData::new(Pitch::new(step, alter, oct))),
         articulations: arts,
+        ornaments: tacet_ir::OrnamentSet::empty(),
+        grace_notes: Vec::new(),
         dynamic: dyn_mark,
         tie_to_next: tie,
         slur,
@@ -607,26 +609,31 @@ pub fn build_visual_torture_score() -> ScoreDocument {
             event_index: 0,
             text: "春".to_owned(),
             hyphenated: false,
+            verse: 1,
         },
         LyricToken {
             event_index: 3,
             text: "眠".to_owned(),
             hyphenated: false,
+            verse: 1,
         },
         LyricToken {
             event_index: 4,
             text: "不".to_owned(),
             hyphenated: false,
+            verse: 1,
         },
         LyricToken {
             event_index: 5,
             text: "觉".to_owned(),
             hyphenated: false,
+            verse: 1,
         },
         LyricToken {
             event_index: 6,
             text: "晓".to_owned(),
             hyphenated: false,
+            verse: 1,
         },
     ];
 
@@ -719,6 +726,12 @@ pub fn build_visual_torture_score() -> ScoreDocument {
                 NoteData::new(Pitch::new(DiatonicStep::G, 0, 4)),
             ]),
             articulations: ArticulationSet::FERMATA,
+            ornaments: tacet_ir::OrnamentSet::TRILL | tacet_ir::OrnamentSet::ARPEGGIO,
+            grace_notes: vec![tacet_ir::GraceNote::acciaccatura(Pitch::new(
+                DiatonicStep::B,
+                0,
+                3,
+            ))],
             dynamic: Some(DynamicMark::FF),
             tie_to_next: false,
             slur: SlurRole::None,
@@ -789,28 +802,72 @@ pub fn build_visual_torture_score() -> ScoreDocument {
             event_index: 0,
             text: "处".to_owned(),
             hyphenated: false,
+            verse: 1,
         },
         LyricToken {
             event_index: 1,
             text: "处".to_owned(),
             hyphenated: false,
+            verse: 1,
         },
         LyricToken {
             event_index: 4,
             text: "闻".to_owned(),
             hyphenated: false,
+            verse: 1,
         },
         LyricToken {
             event_index: 5,
             text: "啼".to_owned(),
             hyphenated: false,
+            verse: 1,
         },
         LyricToken {
             event_index: 6,
             text: "鸟".to_owned(),
             hyphenated: false,
+            verse: 1,
         },
+        LyricToken::new(0, "Verse", false, 2),
+        LyricToken::new(1, "two", false, 2),
     ];
+    // Add P1 spanners (hairpin crescendo, sustain pedal, 8va) & navigation marks to torture score.
+    let m0_id = doc.parts[p0].measures[0].id;
+    let m1_id = doc.parts[p0].measures[1].id;
+    let m2_id = doc.parts[p0].measures[2].id;
+    doc.parts[p0].measures[0]
+        .navigation
+        .push(tacet_ir::NavigationMark::Segno);
+    doc.parts[p0].measures[2]
+        .navigation
+        .push(tacet_ir::NavigationMark::DcAlFine);
+    doc.add_spanner(
+        tacet_ir::SpannerKind::HairpinCrescendo,
+        p0,
+        m0_id,
+        Ratio::new(0, 1),
+        m1_id,
+        Ratio::new(1, 2),
+        false,
+    );
+    doc.add_spanner(
+        tacet_ir::SpannerKind::Pedal,
+        p0,
+        m1_id,
+        Ratio::new(0, 1),
+        m2_id,
+        Ratio::new(1, 2),
+        false,
+    );
+    doc.add_spanner(
+        tacet_ir::SpannerKind::OttavaUp,
+        p0,
+        m1_id,
+        Ratio::new(0, 1),
+        m1_id,
+        Ratio::new(3, 4),
+        true,
+    );
 
     // Part 0, Measure 3: Mid-score Alto Clef change + Volta 2 + Chord symbol.
     doc.parts[p0].measures[2].attributes_change = Some(MeasureAttributes {
@@ -837,6 +894,8 @@ pub fn build_visual_torture_score() -> ScoreDocument {
             dots: 1,
             kind: EventKind::Note(NoteData::new(Pitch::new(DiatonicStep::C, 0, 4))),
             articulations: ArticulationSet::empty(),
+            ornaments: tacet_ir::OrnamentSet::empty(),
+            grace_notes: Vec::new(),
             dynamic: None,
             tie_to_next: false,
             slur: SlurRole::None,

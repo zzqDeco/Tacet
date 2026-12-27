@@ -15,12 +15,12 @@ pub use duration::{
     split_duration_into_standard_atoms, thirty_second, tuplet_duration, whole, MusicalDuration,
 };
 pub use model::{
-    AnchoredChordSymbol, ArticulationSet, DynamicMark, EventId, EventKind, LyricToken, Measure,
-    MeasureAttributes, MeasureId, MeasureRepeat, NoteData, Part, ScoreDocument, ScoreMetadata,
-    SlurRole, TimedEvent, Voice,
+    AnchoredChordSymbol, ArticulationSet, DynamicMark, EventId, EventKind, GraceNote, LyricToken,
+    Measure, MeasureAttributes, MeasureId, MeasureRepeat, NavigationMark, NoteData, OrnamentSet,
+    Part, ScoreDocument, ScoreMetadata, ScoreSpanner, SlurRole, SpannerKind, TimedEvent, Voice,
 };
 pub use pitch::{DiatonicStep, IrError, Pitch};
-pub use theory::{Clef, KeySignature, TimeSignature};
+pub use theory::{transpose_chord_symbol, Clef, KeySignature, TimeSignature};
 pub use transaction::{
     DirtySummary, DocumentHistory, EditOrigin, ScoreOp, ScoreTransaction, VoiceEventSpec,
 };
@@ -295,5 +295,60 @@ mod tests {
             Some(Pitch::new(DiatonicStep::G, 0, 4))
         );
         assert_eq!(doc.previous_ending_pitch(0, 0, 0), None);
+    }
+
+    #[test]
+    fn smart_transposition_updates_key_enharmonics_and_slash_chords() {
+        let mut doc = ScoreDocument::sample_autumn_leaves_etude();
+        doc.parts[0].measures[0].chords = vec![AnchoredChordSymbol {
+            beat_offset: Ratio::new(0, 1),
+            text: "Cmaj7/G".to_owned(),
+        }];
+        let mut hist = DocumentHistory::default();
+        let m_count = doc.measure_count();
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "Transpose -4",
+                EditOrigin::System,
+                vec![ScoreOp::TransposeRange {
+                    start_measure: 0,
+                    end_measure_exclusive: m_count,
+                    semitones: -4,
+                    target_key: Some(KeySignature::new(-3)),
+                    update_key_signature: true,
+                }],
+            ),
+        )
+        .expect("transpose");
+        assert_eq!(doc.meta.initial_key, KeySignature::new(-3));
+        assert_eq!(doc.parts[0].measures[0].chords[0].text, "Abmaj7/Eb");
+        assert_eq!(transpose_chord_symbol("Cmaj7/G", -2, true), "Bbmaj7/F");
+
+        assert!(hist.undo(&mut doc).is_some());
+        assert_eq!(doc.meta.initial_key, KeySignature::new(1));
+        assert_eq!(doc.parts[0].measures[0].chords[0].text, "Cmaj7/G");
+    }
+
+    #[test]
+    fn pickup_measure_renumbering_skips_bar_zero() {
+        let mut doc = ScoreDocument::sample_ode_to_joy();
+        let m0 = doc.parts[0].measures[0].id;
+        let mut hist = DocumentHistory::default();
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "Pickup",
+                EditOrigin::System,
+                vec![ScoreOp::SetMeasurePickup {
+                    measure: m0,
+                    is_pickup: true,
+                }],
+            ),
+        )
+        .expect("pickup");
+        assert!(doc.parts[0].measures[0].is_pickup);
+        assert_eq!(doc.parts[0].measures[0].number, 0);
+        assert_eq!(doc.parts[0].measures[1].number, 1);
     }
 }

@@ -6,8 +6,9 @@ use bitflags::bitflags;
 use num_rational::Ratio;
 use tacet_ir::{
     duration_to_quarters, AnchoredChordSymbol, ArticulationSet, Clef, DynamicMark, EditOrigin,
-    EventId, EventKind, KeySignature, Measure, MeasureId, MeasureRepeat, MusicalDuration, Pitch,
-    ScoreDocument, ScoreOp, ScoreTransaction, SlurRole, TimeSignature, VoiceEventSpec,
+    EventId, EventKind, GraceNote, KeySignature, Measure, MeasureAttributes, MeasureId,
+    MeasureRepeat, MusicalDuration, NavigationMark, OrnamentSet, Pitch, ScoreDocument, ScoreOp,
+    ScoreTransaction, SlurRole, TimeSignature, VoiceEventSpec,
 };
 use thiserror::Error;
 
@@ -32,6 +33,7 @@ bitflags! {
         const DYNAMICS         = 0b0000_1000;
         const CHORD_SYMBOLS    = 0b0001_0000;
         const LYRICS           = 0b0010_0000;
+        const ORNAMENTS        = 0b0100_0000;
     }
 }
 
@@ -55,6 +57,8 @@ pub struct DialectContext {
     pub prev_ending_pitch: Option<Pitch>,
     /// Enable automatic downstream octave compensation on mid-stream edits.
     pub downstream_compensation: bool,
+    /// When `true`, the measure is an anacrusis (pickup bar) exempt from underflow warnings.
+    pub is_pickup: bool,
 }
 
 impl DialectContext {
@@ -65,12 +69,19 @@ impl DialectContext {
         voice_idx: usize,
         downstream_compensation: bool,
     ) -> Self {
+        let is_pickup = doc
+            .parts
+            .get(part_idx)
+            .and_then(|p| p.measures.get(measure_idx))
+            .map(|m| m.is_pickup)
+            .unwrap_or(false);
         Self {
             active_clef: doc.effective_clef(part_idx, measure_idx),
             active_key: doc.effective_key(part_idx, measure_idx),
             active_time: doc.effective_time(part_idx, measure_idx),
             prev_ending_pitch: doc.previous_ending_pitch(part_idx, measure_idx, voice_idx),
             downstream_compensation,
+            is_pickup,
         }
     }
 }
@@ -92,6 +103,8 @@ pub struct DraftEvent {
     pub tie_to_next: bool,
     pub slur: SlurRole,
     pub articulations: Option<ArticulationSet>,
+    pub ornaments: Option<OrnamentSet>,
+    pub grace_notes: Option<Vec<GraceNote>>,
     pub dynamic: Option<DynamicMark>,
     /// Byte span in the dialect source buffer corresponding to this event.
     pub source_span: Range<usize>,
@@ -199,6 +212,9 @@ pub struct DialectParseOutput {
     pub events: Vec<DraftEvent>,
     pub chords: Option<Vec<AnchoredChordSymbol>>,
     pub repeat: Option<MeasureRepeat>,
+    pub attributes_change: Option<MeasureAttributes>,
+    pub is_pickup: Option<bool>,
+    pub navigation: Option<Vec<NavigationMark>>,
     /// Maps source byte spans to indices in `events` for bidirectional canvas highlighting.
     pub span_map: Vec<(Range<usize>, usize)>,
     pub total_duration: MusicalDuration,
@@ -375,6 +391,12 @@ pub fn build_measure_patch_transaction(
         if draft.articulations.is_some() {
             spec.articulations = draft.articulations;
         }
+        if draft.ornaments.is_some() {
+            spec.ornaments = draft.ornaments;
+        }
+        if draft.grace_notes.is_some() {
+            spec.grace_notes = draft.grace_notes.clone();
+        }
         if draft.dynamic.is_some() {
             spec.dynamic = draft.dynamic.map(Some);
         }
@@ -402,6 +424,27 @@ pub fn build_measure_patch_transaction(
         ops.push(ScoreOp::SetMeasureRepeat {
             measure: measure.id,
             repeat,
+        });
+    }
+
+    if let Some(attrs) = parsed.attributes_change {
+        ops.push(ScoreOp::SetMeasureAttributes {
+            measure: measure.id,
+            attributes: Some(attrs),
+        });
+    }
+
+    if let Some(pickup) = parsed.is_pickup {
+        ops.push(ScoreOp::SetMeasurePickup {
+            measure: measure.id,
+            is_pickup: pickup,
+        });
+    }
+
+    if let Some(nav) = &parsed.navigation {
+        ops.push(ScoreOp::SetMeasureNavigation {
+            measure: measure.id,
+            marks: nav.clone(),
         });
     }
 
@@ -572,8 +615,18 @@ pub fn compute_meter_diagnostic(
     time: TimeSignature,
     source_len: usize,
 ) -> Option<DialectDiagnostic> {
+    compute_meter_diagnostic_with_pickup(total, time, source_len, false)
+}
+
+/// Same as `compute_meter_diagnostic`, but exempts pickup (anacrusis) bars from `IncompleteMeasure`.
+pub fn compute_meter_diagnostic_with_pickup(
+    total: MusicalDuration,
+    time: TimeSignature,
+    source_len: usize,
+    is_pickup: bool,
+) -> Option<DialectDiagnostic> {
     let target = time.measure_duration();
-    if total == target || total == Ratio::new(0, 1) {
+    if total == target || total == Ratio::new(0, 1) || (is_pickup && total < target) {
         return None;
     }
     let scale = time.den as f64 / 4.0;

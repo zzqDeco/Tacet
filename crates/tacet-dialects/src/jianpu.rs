@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use num_rational::Ratio;
 use tacet_authoring_api::{
-    compute_meter_diagnostic, DiagnosticKind, DiagnosticSeverity, DialectCapabilities,
+    compute_meter_diagnostic_with_pickup, DiagnosticKind, DiagnosticSeverity, DialectCapabilities,
     DialectContext, DialectDiagnostic, DialectParseOutput, DraftEvent, LensMask, ProjectedText,
     TextDialect,
 };
@@ -381,9 +381,12 @@ impl TextDialect for JianpuDialect {
             }
         }
 
-        if let Some(meter_diag) =
-            compute_meter_diagnostic(total_duration, ctx.active_time, source.len())
-        {
+        if let Some(meter_diag) = compute_meter_diagnostic_with_pickup(
+            total_duration,
+            ctx.active_time,
+            source.len(),
+            ctx.is_pickup,
+        ) {
             diagnostics.push(meter_diag);
         }
 
@@ -391,6 +394,9 @@ impl TextDialect for JianpuDialect {
             events,
             chords: Some(chords),
             repeat: saw_repeat.then_some(repeat_state),
+            attributes_change: None,
+            is_pickup: None,
+            navigation: None,
             span_map,
             total_duration,
             diagnostics,
@@ -559,6 +565,8 @@ fn parse_jianpu_event(
         tie_to_next,
         slur,
         articulations: None,
+        ornaments: None,
+        grace_notes: None,
         dynamic: None,
         source_span,
     })

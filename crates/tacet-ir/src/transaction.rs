@@ -2,12 +2,12 @@ use std::collections::BTreeSet;
 
 use crate::duration::{decompose_duration, duration_from_denom_and_dots, MusicalDuration};
 use crate::model::{
-    AnchoredChordSymbol, ArticulationSet, DynamicMark, EventId, EventKind, LyricToken,
-    MeasureAttributes, MeasureId, MeasureRepeat, ScoreDocument, ScoreMetadata, SlurRole,
-    TimedEvent, Voice,
+    AnchoredChordSymbol, ArticulationSet, DynamicMark, EventId, EventKind, GraceNote, LyricToken,
+    MeasureAttributes, MeasureId, MeasureRepeat, NavigationMark, OrnamentSet, ScoreDocument,
+    ScoreMetadata, ScoreSpanner, SlurRole, TimedEvent, Voice,
 };
 use crate::pitch::{IrError, Pitch};
-use crate::theory::Clef;
+use crate::theory::{transpose_chord_symbol, Clef, KeySignature};
 
 /// Source subsystem that originated a transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +30,8 @@ pub struct VoiceEventSpec {
     pub tie_to_next: Option<bool>,
     pub slur: Option<SlurRole>,
     pub articulations: Option<ArticulationSet>,
+    pub ornaments: Option<OrnamentSet>,
+    pub grace_notes: Option<Vec<GraceNote>>,
     pub dynamic: Option<Option<DynamicMark>>,
 }
 
@@ -48,6 +50,8 @@ impl VoiceEventSpec {
             tie_to_next: None,
             slur: None,
             articulations: None,
+            ornaments: None,
+            grace_notes: None,
             dynamic: None,
         }
     }
@@ -94,6 +98,47 @@ pub enum ScoreOp {
         measure: MeasureId,
         lyrics: Vec<LyricToken>,
     },
+    SetVerseLyrics {
+        measure: MeasureId,
+        verse: u8,
+        lyrics: Vec<LyricToken>,
+    },
+    SetMeasurePickup {
+        measure: MeasureId,
+        is_pickup: bool,
+    },
+    ToggleMeasureNavigation {
+        measure: MeasureId,
+        mark: NavigationMark,
+    },
+    SetMeasureNavigation {
+        measure: MeasureId,
+        marks: Vec<NavigationMark>,
+    },
+    ToggleOrnament {
+        measure: MeasureId,
+        event: EventId,
+        flag: OrnamentSet,
+    },
+    SetGraceNotes {
+        measure: MeasureId,
+        event: EventId,
+        grace_notes: Vec<GraceNote>,
+    },
+    AddSpanner(ScoreSpanner),
+    RemoveSpanner {
+        id: u64,
+    },
+    SetSpanners(Vec<ScoreSpanner>),
+    TransposeRange {
+        start_measure: usize,
+        end_measure_exclusive: usize,
+        semitones: i8,
+        target_key: Option<KeySignature>,
+        update_key_signature: bool,
+    },
+    InsertMeasureAt(usize),
+    DeleteMeasureAt(usize),
     SetMeasureAttributes {
         measure: MeasureId,
         attributes: Option<MeasureAttributes>,
@@ -299,6 +344,12 @@ fn apply_single_op(
                             if let Some(art) = spec.articulations {
                                 ev.articulations = art;
                             }
+                            if let Some(orn) = spec.ornaments {
+                                ev.ornaments = orn;
+                            }
+                            if let Some(gr) = spec.grace_notes {
+                                ev.grace_notes = gr;
+                            }
                             if let Some(dyn_mark) = spec.dynamic {
                                 ev.dynamic = dyn_mark;
                             }
@@ -313,6 +364,8 @@ fn apply_single_op(
                     dots: spec.dots,
                     kind: spec.kind,
                     articulations: spec.articulations.unwrap_or_default(),
+                    ornaments: spec.ornaments.unwrap_or_default(),
+                    grace_notes: spec.grace_notes.unwrap_or_default(),
                     dynamic: spec.dynamic.flatten(),
                     tie_to_next: false,
                     slur: spec.slur.unwrap_or_default(),
@@ -444,6 +497,253 @@ fn apply_single_op(
             dirty.dirty_measure_indices.insert(m_idx);
             doc.parts[p_idx].measures[m_idx].lyrics = lyrics;
         }
+        ScoreOp::SetVerseLyrics {
+            measure,
+            verse,
+            lyrics,
+        } => {
+            let (p_idx, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let target_v = verse.max(1);
+            let m_lyrics = &mut doc.parts[p_idx].measures[m_idx].lyrics;
+            m_lyrics.retain(|l| l.verse.max(1) != target_v);
+            for mut l in lyrics {
+                l.verse = target_v;
+                m_lyrics.push(l);
+            }
+            m_lyrics.sort_by_key(|l| (l.verse, l.event_index));
+        }
+        ScoreOp::SetMeasurePickup { measure, is_pickup } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            for part in &mut doc.parts {
+                if let Some(m) = part.measures.get_mut(m_idx) {
+                    m.is_pickup = is_pickup;
+                }
+            }
+            doc.renumber_measures();
+            dirty.dirty_measure_indices.insert(m_idx);
+            dirty.structure_changed = true;
+        }
+        ScoreOp::ToggleMeasureNavigation { measure, mark } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            for part in &mut doc.parts {
+                if let Some(m) = part.measures.get_mut(m_idx) {
+                    if let Some(pos) = m.navigation.iter().position(|n| *n == mark) {
+                        m.navigation.remove(pos);
+                    } else {
+                        m.navigation.push(mark);
+                    }
+                }
+            }
+            dirty.dirty_measure_indices.insert(m_idx);
+            dirty.structure_changed = true;
+        }
+        ScoreOp::SetMeasureNavigation { measure, marks } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            for part in &mut doc.parts {
+                if let Some(m) = part.measures.get_mut(m_idx) {
+                    m.navigation = marks.clone();
+                }
+            }
+            dirty.dirty_measure_indices.insert(m_idx);
+            dirty.structure_changed = true;
+        }
+        ScoreOp::ToggleOrnament {
+            measure,
+            event,
+            flag,
+        } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            ev.ornaments.toggle(flag);
+        }
+        ScoreOp::SetGraceNotes {
+            measure,
+            event,
+            grace_notes,
+        } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            ev.grace_notes = grace_notes;
+        }
+        ScoreOp::AddSpanner(mut sp) => {
+            if sp.id == 0 {
+                sp.id = doc.next_spanner_id;
+                doc.next_spanner_id = doc.next_spanner_id.saturating_add(1);
+            } else if sp.id >= doc.next_spanner_id {
+                doc.next_spanner_id = sp.id.saturating_add(1);
+            }
+            doc.spanners.push(sp);
+            dirty.structure_changed = true;
+        }
+        ScoreOp::RemoveSpanner { id } => {
+            doc.spanners.retain(|s| s.id != id);
+            dirty.structure_changed = true;
+        }
+        ScoreOp::SetSpanners(spanners) => {
+            doc.next_spanner_id = spanners
+                .iter()
+                .map(|s| s.id)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            doc.spanners = spanners;
+            dirty.structure_changed = true;
+        }
+        ScoreOp::TransposeRange {
+            start_measure,
+            end_measure_exclusive,
+            semitones,
+            target_key,
+            update_key_signature,
+        } => {
+            let m_count = doc.measure_count();
+            let start = start_measure.min(m_count);
+            let end = end_measure_exclusive.min(m_count);
+            if start >= end {
+                return Ok(());
+            }
+            let whole_score = start == 0 && end == m_count;
+            let base_key = doc.effective_key(0, start);
+            let new_key = target_key.unwrap_or_else(|| base_key.transpose_semitones(semitones));
+            let prefer_flats = new_key.fifths < 0;
+
+            if update_key_signature {
+                if whole_score {
+                    doc.meta.initial_key = new_key;
+                    for part in &mut doc.parts {
+                        for m in &mut part.measures {
+                            if let Some(attrs) = &mut m.attributes_change {
+                                if let Some(k) = attrs.key {
+                                    attrs.key = Some(k.transpose_semitones(semitones));
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for part in &mut doc.parts {
+                        if let Some(m) = part.measures.get_mut(start) {
+                            let mut attrs = m.attributes_change.unwrap_or_default();
+                            attrs.key = Some(new_key);
+                            m.attributes_change = Some(attrs);
+                        }
+                    }
+                }
+            }
+
+            for m_idx in start..end {
+                dirty.dirty_measure_indices.insert(m_idx);
+                let active_k = doc.effective_key(0, m_idx);
+                for p_idx in 0..doc.parts.len() {
+                    let ev_ids: Vec<EventId> = doc.parts[p_idx]
+                        .measures
+                        .get(m_idx)
+                        .map(|m| {
+                            m.voices
+                                .iter()
+                                .flat_map(|v| v.events.iter().copied())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for ev_id in ev_ids {
+                        if let Some(ev) = doc.events.get_mut(ev_id) {
+                            match &mut ev.kind {
+                                EventKind::Rest => {}
+                                EventKind::Note(n) => {
+                                    n.pitch = active_k.spell_transposed_pitch(n.pitch, semitones);
+                                    n.accidental_override = None;
+                                }
+                                EventKind::Chord(notes) => {
+                                    for n in notes {
+                                        n.pitch =
+                                            active_k.spell_transposed_pitch(n.pitch, semitones);
+                                        n.accidental_override = None;
+                                    }
+                                }
+                            }
+                            for gr in &mut ev.grace_notes {
+                                gr.pitch = active_k.spell_transposed_pitch(gr.pitch, semitones);
+                            }
+                        }
+                    }
+                    if let Some(m) = doc.parts[p_idx].measures.get_mut(m_idx) {
+                        for ch in &mut m.chords {
+                            ch.text = transpose_chord_symbol(&ch.text, semitones, prefer_flats);
+                        }
+                    }
+                }
+            }
+            dirty.structure_changed = true;
+        }
+        ScoreOp::InsertMeasureAt(insert_idx) => {
+            let count = doc.measure_count();
+            let at = insert_idx.min(count);
+            let part_count = doc.parts.len();
+            for p_idx in 0..part_count {
+                let time = doc.effective_time(p_idx, at.saturating_sub(1));
+                let m_id = doc.measure_slots.insert(());
+                let rest = TimedEvent::rest(1, 0);
+                let mut rest_ev = rest;
+                rest_ev.duration = time.measure_duration();
+                let ev_id = doc.events.insert(rest_ev);
+                doc.parts[p_idx].measures.insert(
+                    at,
+                    crate::model::Measure {
+                        id: m_id,
+                        number: (at + 1) as u32,
+                        is_pickup: false,
+                        attributes_change: None,
+                        repeat: MeasureRepeat::default(),
+                        navigation: Vec::new(),
+                        voices: vec![Voice {
+                            events: vec![ev_id],
+                        }],
+                        chords: Vec::new(),
+                        lyrics: Vec::new(),
+                    },
+                );
+            }
+            doc.renumber_measures();
+            dirty.dirty_measure_indices.insert(at);
+            dirty.structure_changed = true;
+        }
+        ScoreOp::DeleteMeasureAt(del_idx) => {
+            if doc.measure_count() <= 1 || del_idx >= doc.measure_count() {
+                return Ok(());
+            }
+            let mut removed_ids = Vec::new();
+            for part in &mut doc.parts {
+                if del_idx < part.measures.len() {
+                    let m = part.measures.remove(del_idx);
+                    removed_ids.push(m.id);
+                    for voice in m.voices {
+                        for ev_id in voice.events {
+                            doc.events.remove(ev_id);
+                        }
+                    }
+                    doc.measure_slots.remove(m.id);
+                }
+            }
+            doc.spanners.retain(|sp| {
+                !removed_ids.contains(&sp.start_measure) && !removed_ids.contains(&sp.end_measure)
+            });
+            doc.renumber_measures();
+            dirty.structure_changed = true;
+        }
         ScoreOp::SetMeasureAttributes {
             measure,
             attributes,
@@ -518,6 +818,8 @@ fn apply_single_op(
                     dots: 0,
                     kind: EventKind::Rest,
                     articulations: ArticulationSet::empty(),
+                    ornaments: OrnamentSet::empty(),
+                    grace_notes: Vec::new(),
                     dynamic: None,
                     tie_to_next: false,
                     slur: SlurRole::None,
@@ -560,6 +862,8 @@ fn apply_single_op(
                     dots: 0,
                     kind: EventKind::Rest,
                     articulations: ArticulationSet::empty(),
+                    ornaments: OrnamentSet::empty(),
+                    grace_notes: Vec::new(),
                     dynamic: None,
                     tie_to_next: false,
                     slur: SlurRole::None,

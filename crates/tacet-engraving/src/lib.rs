@@ -195,6 +195,8 @@ mod tests {
                         step, 0, 4,
                     ))),
                     articulations: tacet_ir::ArticulationSet::empty(),
+                    ornaments: tacet_ir::OrnamentSet::empty(),
+                    grace_notes: Vec::new(),
                     dynamic: None,
                     tie_to_next: false,
                     slur: tacet_ir::SlurRole::None,

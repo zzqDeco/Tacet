@@ -6,9 +6,9 @@ use num_rational::Ratio;
 use roxmltree::{Document, Node, ParsingOptions};
 use tacet_ir::{
     decompose_duration, decompose_tuplet, duration_from_denom_and_dots, AnchoredChordSymbol,
-    ArticulationSet, Clef, DiatonicStep, DynamicMark, EventKind, KeySignature, LyricToken,
-    MeasureAttributes, MeasureRepeat, NoteData, Pitch, ScoreDocument, ScoreMetadata, SlurRole,
-    TimeSignature, TimedEvent,
+    ArticulationSet, Clef, DiatonicStep, DynamicMark, EventKind, GraceNote, KeySignature,
+    LyricToken, MeasureAttributes, MeasureRepeat, NavigationMark, NoteData, OrnamentSet, Pitch,
+    ScoreDocument, ScoreMetadata, SlurRole, SpannerKind, TimeSignature, TimedEvent,
 };
 
 use crate::mxl_zip::{extract_mxl_musicxml, write_mxl_archive};
@@ -120,7 +120,16 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
         let mut active_tie_stops: Vec<std::collections::HashSet<u8>> = vec![Default::default(); 8];
 
         for (m_idx, measure) in part.measures.iter().enumerate() {
-            let _ = writeln!(out, r#"    <measure number="{}">"#, measure.number);
+            let implicit_attr = if measure.is_pickup {
+                r#" implicit="yes""#
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                r#"    <measure number="{}"{implicit_attr}>"#,
+                measure.number
+            );
 
             if measure.repeat.start || measure.repeat.volta.is_some() {
                 let _ = writeln!(out, r#"      <barline location="left">"#);
@@ -168,6 +177,98 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
             if m_idx == 0 || attrs_chg.tempo_bpm.is_some() {
                 let bpm = attrs_chg.tempo_bpm.unwrap_or(doc.meta.initial_tempo_bpm);
                 let _ = writeln!(out, r#"      <sound tempo="{bpm}"/>"#);
+            }
+
+            // Export measure-level navigation marks (Segno, Coda, Fine, D.C./D.S.).
+            for &nav in &measure.navigation {
+                match nav {
+                    NavigationMark::Segno => {
+                        let _ = writeln!(
+                            out,
+                            r#"      <direction placement="above"><direction-type><segno/></direction-type><sound segno="S"/></direction>"#
+                        );
+                    }
+                    NavigationMark::Coda => {
+                        let _ = writeln!(
+                            out,
+                            r#"      <direction placement="above"><direction-type><coda/></direction-type><sound coda="C"/></direction>"#
+                        );
+                    }
+                    NavigationMark::Fine => {
+                        let _ = writeln!(
+                            out,
+                            r#"      <direction placement="above"><direction-type><words>Fine</words></direction-type><sound fine="yes"/></direction>"#
+                        );
+                    }
+                    NavigationMark::DcAlFine => {
+                        let _ = writeln!(
+                            out,
+                            r#"      <direction placement="above"><direction-type><words>D.C. al Fine</words></direction-type><sound dacapo="yes"/></direction>"#
+                        );
+                    }
+                    NavigationMark::DcAlCoda => {
+                        let _ = writeln!(
+                            out,
+                            r#"      <direction placement="above"><direction-type><words>D.C. al Coda</words></direction-type><sound dacapo="yes"/></direction>"#
+                        );
+                    }
+                    NavigationMark::DsAlFine => {
+                        let _ = writeln!(
+                            out,
+                            r#"      <direction placement="above"><direction-type><words>D.S. al Fine</words></direction-type><sound dalsegno="S"/></direction>"#
+                        );
+                    }
+                    NavigationMark::DsAlCoda => {
+                        let _ = writeln!(
+                            out,
+                            r#"      <direction placement="above"><direction-type><words>D.S. al Coda</words></direction-type><sound dalsegno="S"/></direction>"#
+                        );
+                    }
+                    NavigationMark::ToCoda => {
+                        let _ = writeln!(
+                            out,
+                            r#"      <direction placement="above"><direction-type><words>To Coda</words></direction-type><sound tocoda="C"/></direction>"#
+                        );
+                    }
+                }
+            }
+
+            // Export spanner starts anchored at this measure.
+            for sp in doc.spanners.iter().filter(|s| s.part_idx == p_idx) {
+                if sp.start_measure == measure.id {
+                    match sp.kind {
+                        SpannerKind::HairpinCrescendo => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="below"><direction-type><wedge type="crescendo"/></direction-type></direction>"#
+                            );
+                        }
+                        SpannerKind::HairpinDiminuendo => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="below"><direction-type><wedge type="diminuendo"/></direction-type></direction>"#
+                            );
+                        }
+                        SpannerKind::Pedal => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="below"><direction-type><pedal type="start" line="yes"/></direction-type></direction>"#
+                            );
+                        }
+                        SpannerKind::OttavaUp => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="above"><direction-type><octave-shift type="down" size="8"/></direction-type></direction>"#
+                            );
+                        }
+                        SpannerKind::OttavaDown => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="below"><direction-type><octave-shift type="up" size="8"/></direction-type></direction>"#
+                            );
+                        }
+                    }
+                }
             }
 
             let mut voice_cursor_divs: i64 = 0;
@@ -235,6 +336,16 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                     let prev_ties = std::mem::take(&mut active_tie_stops[v_idx]);
                     let mut next_ties = std::collections::HashSet::new();
 
+                    for gr in &ev.grace_notes {
+                        let slash_attr = if gr.slashed { r#" slash="yes""# } else { "" };
+                        let _ = writeln!(out, "      <note>");
+                        let _ = writeln!(out, "        <grace{slash_attr}/>");
+                        write_pitch_xml(&mut out, gr.pitch);
+                        let _ = writeln!(out, "        <voice>{}</voice>", v_idx + 1);
+                        let _ = writeln!(out, "        <type>eighth</type>");
+                        let _ = writeln!(out, "      </note>");
+                    }
+
                     let mut emit_single_note =
                         |out: &mut String,
                          pitch_opt: Option<Pitch>,
@@ -279,7 +390,9 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                             let has_notations = note_tie_stop
                                 || note_tie_start
                                 || (!is_chord_cont
-                                    && (ev.slur != SlurRole::None || !ev.articulations.is_empty()));
+                                    && (ev.slur != SlurRole::None
+                                        || !ev.articulations.is_empty()
+                                        || !ev.ornaments.is_empty()));
                             if has_notations {
                                 let _ = writeln!(out, "        <notations>");
                                 if note_tie_stop {
@@ -325,17 +438,41 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                     if ev.articulations.contains(ArticulationSet::FERMATA) {
                                         let _ = writeln!(out, "          <fermata/>");
                                     }
+                                    if ev.ornaments.contains(OrnamentSet::TRILL)
+                                        || ev.ornaments.contains(OrnamentSet::MORDENT)
+                                        || ev.ornaments.contains(OrnamentSet::TURN)
+                                    {
+                                        let _ = writeln!(out, "          <ornaments>");
+                                        if ev.ornaments.contains(OrnamentSet::TRILL) {
+                                            let _ = writeln!(out, "            <trill-mark/>");
+                                        }
+                                        if ev.ornaments.contains(OrnamentSet::MORDENT) {
+                                            let _ = writeln!(out, "            <mordent/>");
+                                        }
+                                        if ev.ornaments.contains(OrnamentSet::TURN) {
+                                            let _ = writeln!(out, "            <turn/>");
+                                        }
+                                        let _ = writeln!(out, "          </ornaments>");
+                                    }
+                                    if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
+                                        let _ = writeln!(out, "          <arpeggiate/>");
+                                    }
                                 }
                                 let _ = writeln!(out, "        </notations>");
                             }
                             if !is_chord_cont && v_idx == 0 {
-                                if let Some(lyr) =
-                                    measure.lyrics.iter().find(|l| l.event_index == e_idx)
-                                {
+                                let mut verse_lyrics: Vec<_> = measure
+                                    .lyrics
+                                    .iter()
+                                    .filter(|l| l.event_index == e_idx)
+                                    .collect();
+                                verse_lyrics.sort_by_key(|l| l.verse);
+                                for lyr in verse_lyrics {
                                     let syll = if lyr.hyphenated { "begin" } else { "single" };
+                                    let v_num = lyr.verse.max(1);
                                     let _ = writeln!(
                                         out,
-                                        r#"        <lyric number="1"><syllabic>{syll}</syllabic><text>{}</text></lyric>"#,
+                                        r#"        <lyric number="{v_num}"><syllabic>{syll}</syllabic><text>{}</text></lyric>"#,
                                         xml_escape(&lyr.text)
                                     );
                                 }
@@ -356,6 +493,32 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
 
                     voice_cursor_divs += divs;
                     offset += ev.duration;
+                }
+            }
+
+            // Export spanner stops anchored at this measure.
+            for sp in doc.spanners.iter().filter(|s| s.part_idx == p_idx) {
+                if sp.end_measure == measure.id {
+                    match sp.kind {
+                        SpannerKind::HairpinCrescendo | SpannerKind::HairpinDiminuendo => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="below"><direction-type><wedge type="stop"/></direction-type></direction>"#
+                            );
+                        }
+                        SpannerKind::Pedal => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="below"><direction-type><pedal type="stop"/></direction-type></direction>"#
+                            );
+                        }
+                        SpannerKind::OttavaUp | SpannerKind::OttavaDown => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction><direction-type><octave-shift type="stop" size="8"/></direction-type></direction>"#
+                            );
+                        }
+                    }
                 }
             }
 
@@ -466,6 +629,9 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
         let added_p_idx = doc.add_part(pid, pname, Clef::Treble);
         let mut set_part_clef = false;
         let mut divisions: u32 = 4;
+        let mut open_wedge: Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)> = None;
+        let mut open_pedal: Option<(tacet_ir::MeasureId, Ratio<u32>)> = None;
+        let mut open_ottava: Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)> = None;
 
         for (m_idx, m_node) in part_node
             .children()
@@ -473,6 +639,9 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
             .enumerate()
         {
             doc.alloc_measure(added_p_idx);
+            if m_node.attribute("implicit") == Some("yes") {
+                doc.parts[added_p_idx].measures[m_idx].is_pickup = true;
+            }
             if let Some(num) = m_node
                 .attribute("number")
                 .and_then(|s| s.parse::<u32>().ok())
@@ -484,6 +653,7 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
             let mut m_repeat = MeasureRepeat::default();
             let mut cursor_divs: i64 = 0;
             let mut pending_dynamic: Option<DynamicMark> = None;
+            let mut pending_graces: Vec<GraceNote> = Vec::new();
             let mut last_event_by_voice: std::collections::HashMap<usize, tacet_ir::EventId> =
                 std::collections::HashMap::new();
 
@@ -554,12 +724,105 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                         }
                     }
                     "direction" => {
+                        let cur_m_id = doc.parts[added_p_idx].measures[m_idx].id;
+                        let cur_beat = Ratio::new(cursor_divs.max(0) as u32, divisions.max(1) * 4);
                         if let Some(dyn_node) = child
                             .descendants()
                             .find(|n| n.has_tag_name("dynamics"))
                             .and_then(|d| d.children().find(|c| c.is_element()))
                         {
                             pending_dynamic = DynamicMark::from_name(dyn_node.tag_name().name());
+                        }
+                        if child.descendants().any(|n| n.has_tag_name("segno")) {
+                            doc.parts[added_p_idx].measures[m_idx]
+                                .navigation
+                                .push(NavigationMark::Segno);
+                        }
+                        if child.descendants().any(|n| n.has_tag_name("coda")) {
+                            doc.parts[added_p_idx].measures[m_idx]
+                                .navigation
+                                .push(NavigationMark::Coda);
+                        }
+                        for w in child.descendants().filter(|n| n.has_tag_name("words")) {
+                            if let Some(txt) = w.text() {
+                                if let Some(nav) = NavigationMark::from_name(txt) {
+                                    doc.parts[added_p_idx].measures[m_idx].navigation.push(nav);
+                                }
+                            }
+                        }
+                        if let Some(wedge) = child.descendants().find(|n| n.has_tag_name("wedge")) {
+                            match wedge.attribute("type") {
+                                Some("crescendo") => {
+                                    open_wedge =
+                                        Some((SpannerKind::HairpinCrescendo, cur_m_id, cur_beat));
+                                }
+                                Some("diminuendo") => {
+                                    open_wedge =
+                                        Some((SpannerKind::HairpinDiminuendo, cur_m_id, cur_beat));
+                                }
+                                Some("stop") => {
+                                    if let Some((kind, sm, sb)) = open_wedge.take() {
+                                        doc.add_spanner(
+                                            kind,
+                                            added_p_idx,
+                                            sm,
+                                            sb,
+                                            cur_m_id,
+                                            cur_beat,
+                                            false,
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(ped) = child.descendants().find(|n| n.has_tag_name("pedal")) {
+                            match ped.attribute("type") {
+                                Some("start") => {
+                                    open_pedal = Some((cur_m_id, cur_beat));
+                                }
+                                Some("stop") => {
+                                    if let Some((sm, sb)) = open_pedal.take() {
+                                        doc.add_spanner(
+                                            SpannerKind::Pedal,
+                                            added_p_idx,
+                                            sm,
+                                            sb,
+                                            cur_m_id,
+                                            cur_beat,
+                                            false,
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(oct) =
+                            child.descendants().find(|n| n.has_tag_name("octave-shift"))
+                        {
+                            match oct.attribute("type") {
+                                Some("down") => {
+                                    open_ottava = Some((SpannerKind::OttavaUp, cur_m_id, cur_beat));
+                                }
+                                Some("up") => {
+                                    open_ottava =
+                                        Some((SpannerKind::OttavaDown, cur_m_id, cur_beat));
+                                }
+                                Some("stop") => {
+                                    if let Some((kind, sm, sb)) = open_ottava.take() {
+                                        doc.add_spanner(
+                                            kind,
+                                            added_p_idx,
+                                            sm,
+                                            sb,
+                                            cur_m_id,
+                                            cur_beat,
+                                            false,
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                         if let Some(bpm) = child
                             .children()
@@ -668,6 +931,15 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 })
                         };
 
+                        let is_grace = child.children().find(|n| n.has_tag_name("grace"));
+                        if let Some(gr_node) = is_grace {
+                            if let Some(pitch) = pitch_opt {
+                                let slashed = gr_node.attribute("slash") == Some("yes");
+                                pending_graces.push(GraceNote { pitch, slashed });
+                            }
+                            continue;
+                        }
+
                         if is_chord {
                             let chord_tie_start = child.children().any(|n| {
                                 n.has_tag_name("tie") && n.attribute("type") == Some("start")
@@ -717,6 +989,7 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             .any(|n| n.has_tag_name("tie") && n.attribute("type") == Some("start"));
                         let mut slur = SlurRole::None;
                         let mut articulations = ArticulationSet::empty();
+                        let mut ornaments = OrnamentSet::empty();
                         if let Some(notations) =
                             child.children().find(|n| n.has_tag_name("notations"))
                         {
@@ -752,6 +1025,26 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             if notations.children().any(|n| n.has_tag_name("fermata")) {
                                 articulations |= ArticulationSet::FERMATA;
                             }
+                            if let Some(orns) =
+                                notations.children().find(|n| n.has_tag_name("ornaments"))
+                            {
+                                if orns.children().any(|n| n.has_tag_name("trill-mark")) {
+                                    ornaments |= OrnamentSet::TRILL;
+                                }
+                                if orns.children().any(|n| {
+                                    n.has_tag_name("mordent") || n.has_tag_name("inverted-mordent")
+                                }) {
+                                    ornaments |= OrnamentSet::MORDENT;
+                                }
+                                if orns.children().any(|n| {
+                                    n.has_tag_name("turn") || n.has_tag_name("inverted-turn")
+                                }) {
+                                    ornaments |= OrnamentSet::TURN;
+                                }
+                            }
+                            if notations.children().any(|n| n.has_tag_name("arpeggiate")) {
+                                ornaments |= OrnamentSet::ARPEGGIO;
+                            }
                         }
 
                         let ev = TimedEvent {
@@ -762,6 +1055,8 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 None => EventKind::Rest,
                             },
                             articulations,
+                            ornaments,
+                            grace_notes: std::mem::take(&mut pending_graces),
                             dynamic: pending_dynamic.take(),
                             tie_to_next,
                             slur,
@@ -775,18 +1070,22 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                         last_event_by_voice.insert(v_idx, ev_id);
 
                         if v_idx == 0 {
-                            if let Some(lyr_node) =
-                                child.children().find(|n| n.has_tag_name("lyric"))
-                            {
+                            for lyr_node in child.children().filter(|n| n.has_tag_name("lyric")) {
                                 if let Some(txt) = child_text(lyr_node, "text") {
+                                    let verse = lyr_node
+                                        .attribute("number")
+                                        .and_then(|s| s.parse::<u8>().ok())
+                                        .unwrap_or(1)
+                                        .max(1);
                                     let syll = child_text(lyr_node, "syllabic").unwrap_or_default();
                                     let hyphenated = syll == "begin" || syll == "middle";
                                     doc.parts[added_p_idx].measures[m_idx].lyrics.push(
-                                        LyricToken {
-                                            event_index: ev_idx,
-                                            text: txt.trim().to_owned(),
+                                        LyricToken::new(
+                                            ev_idx,
+                                            txt.trim().to_owned(),
                                             hyphenated,
-                                        },
+                                            verse,
+                                        ),
                                     );
                                 }
                             }

@@ -193,6 +193,8 @@ K:G
                         NoteData::with_tie(g4, tg),
                     ]),
                     articulations: Default::default(),
+                    ornaments: Default::default(),
+                    grace_notes: Vec::new(),
                     dynamic: None,
                     tie_to_next: tc || te || tg,
                     slur: Default::default(),
@@ -214,5 +216,85 @@ K:G
         assert!(xev0.is_note_tied(0));
         assert!(!xev0.is_note_tied(1));
         assert!(xev0.is_note_tied(2));
+    }
+
+    #[test]
+    fn p1_spanners_ornaments_grace_pickup_nav_and_multiverse_roundtrip() {
+        use tacet_ir::{
+            Clef, GraceNote, KeySignature, LyricToken, NavigationMark, OrnamentSet, ScoreMetadata,
+            SpannerKind, TimeSignature, TimedEvent,
+        };
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "P1 Roundtrip".to_owned(),
+            composer: "Tester".to_owned(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 108,
+        });
+        doc.add_part("p1", "Piano", Clef::Treble);
+        let m0 = doc.alloc_measure(0);
+        let m1 = doc.alloc_measure(0);
+        doc.parts[0].measures[0].is_pickup = true;
+        doc.parts[0].measures[0]
+            .navigation
+            .push(NavigationMark::Segno);
+        doc.parts[0].measures[1]
+            .navigation
+            .push(NavigationMark::DcAlFine);
+        doc.renumber_measures();
+
+        let mut e0 = TimedEvent::note(Pitch::new(DiatonicStep::G, 0, 4), 4, 0);
+        e0.ornaments = OrnamentSet::TRILL | OrnamentSet::MORDENT;
+        e0.grace_notes = vec![GraceNote::acciaccatura(Pitch::new(DiatonicStep::A, 0, 4))];
+        doc.push_event(0, 0, 0, e0);
+        doc.parts[0].measures[0]
+            .lyrics
+            .push(LyricToken::new(0, "One", false, 1));
+        doc.parts[0].measures[0]
+            .lyrics
+            .push(LyricToken::new(0, "Two", false, 2));
+
+        let e1 = TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 5), 1, 0);
+        doc.push_event(0, 1, 0, e1);
+        doc.add_spanner(
+            SpannerKind::HairpinCrescendo,
+            0,
+            m0,
+            num_rational::Ratio::new(0, 1),
+            m1,
+            num_rational::Ratio::new(1, 1),
+            false,
+        );
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            0,
+            m1,
+            num_rational::Ratio::new(0, 1),
+            m1,
+            num_rational::Ratio::new(1, 1),
+            false,
+        );
+
+        let txt = to_tacet_string(&doc).expect("to .tacet");
+        let rt = from_tacet_str(&txt).expect("from .tacet");
+        assert!(rt.parts[0].measures[0].is_pickup);
+        assert_eq!(rt.parts[0].measures[0].number, 0);
+        assert_eq!(rt.parts[0].measures[1].number, 1);
+        assert_eq!(rt.parts[0].measures[0].lyrics.len(), 2);
+        assert_eq!(rt.parts[0].measures[0].lyrics[1].verse, 2);
+        assert_eq!(rt.spanners.len(), 2);
+        let ev0_rt = &rt.events[rt.parts[0].measures[0].voices[0].events[0]];
+        assert!(ev0_rt.ornaments.contains(OrnamentSet::TRILL));
+        assert_eq!(ev0_rt.grace_notes.len(), 1);
+
+        let xml = export_musicxml(&doc);
+        let xrt = import_musicxml(&xml).expect("from musicxml");
+        assert!(xrt.parts[0].measures[0].is_pickup);
+        assert_eq!(xrt.parts[0].measures[0].lyrics.len(), 2);
+        assert_eq!(xrt.parts[0].measures[0].lyrics[1].verse, 2);
+        assert_eq!(xrt.spanners.len(), 2);
+        let xev0 = &xrt.events[xrt.parts[0].measures[0].voices[0].events[0]];
+        assert!(xev0.ornaments.contains(OrnamentSet::TRILL));
+        assert_eq!(xev0.grace_notes.len(), 1);
     }
 }

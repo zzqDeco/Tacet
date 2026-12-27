@@ -48,6 +48,7 @@ pub struct TacetStudio {
 
     pub(crate) ribbon_open: bool,
     pub(crate) lyrics_mode: bool,
+    pub(crate) active_lyric_verse: u8,
     pub(crate) source_view_mode: bool,
     pub(crate) page_view_mode: bool,
     pub(crate) sidebar_open: bool,
@@ -196,6 +197,7 @@ impl TacetStudio {
             vim_controller: VimStepController::default(),
             ribbon_open: initial_ribbon,
             lyrics_mode: false,
+            active_lyric_verse: 1,
             source_view_mode: false,
             page_view_mode: false,
             sidebar_open,

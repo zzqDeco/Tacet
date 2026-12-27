@@ -4,9 +4,10 @@ use num_rational::Ratio;
 use serde::{Deserialize, Serialize};
 use tacet_ir::{
     decompose_duration, format_duration_token, parse_duration_token, AnchoredChordSymbol,
-    ArticulationSet, Clef, DynamicMark, EventKind, KeySignature, LyricToken, MeasureAttributes,
-    MeasureRepeat, MusicalDuration, NoteData, Pitch, ScoreDocument, ScoreMetadata, SlurRole,
-    TimeSignature, TimedEvent,
+    ArticulationSet, Clef, DynamicMark, EventKind, GraceNote, KeySignature, LyricToken,
+    MeasureAttributes, MeasureRepeat, MusicalDuration, NavigationMark, NoteData, OrnamentSet,
+    Pitch, ScoreDocument, ScoreMetadata, ScoreSpanner, SlurRole, SpannerKind, TimeSignature,
+    TimedEvent,
 };
 
 use crate::FormatError;
@@ -16,6 +17,8 @@ struct TacetFile {
     score: ScoreSection,
     #[serde(default)]
     part: Vec<PartSection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    spanner: Vec<SpannerSection>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -39,7 +42,21 @@ struct PartSection {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+struct SpannerSection {
+    kind: String,
+    part: usize,
+    start_measure: usize,
+    start_beat: String,
+    end_measure: usize,
+    end_beat: String,
+    #[serde(default)]
+    written_ottava: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 struct MeasureSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pickup: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clef: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,6 +67,8 @@ struct MeasureSection {
     tempo: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repeat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nav: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chords: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -64,7 +83,7 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
 
     for part in &doc.parts {
         let mut measures = BTreeMap::new();
-        for measure in &part.measures {
+        for (m_idx, measure) in part.measures.iter().enumerate() {
             let mut voices = Vec::with_capacity(measure.voices.len());
             for voice in &measure.voices {
                 let tokens: Vec<String> = voice
@@ -102,7 +121,11 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
                     .iter()
                     .map(|l| {
                         let suffix = if l.hyphenated { "-" } else { "" };
-                        format!("{}:{}{}", l.event_index, l.text, suffix)
+                        if l.verse <= 1 {
+                            format!("{}:{}{}", l.event_index, l.text, suffix)
+                        } else {
+                            format!("v{}:{}:{}{}", l.verse, l.event_index, l.text, suffix)
+                        }
                     })
                     .collect();
                 Some(encoded.join(" "))
@@ -124,17 +147,32 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
                 Some(tags.join(","))
             };
 
+            let nav = if measure.navigation.is_empty() {
+                None
+            } else {
+                Some(
+                    measure
+                        .navigation
+                        .iter()
+                        .map(|n| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                )
+            };
+
             let attrs = measure.attributes_change.unwrap_or_default();
-            // Zero-pad keys to 4 digits so BTreeMap emits measures in natural ascending order.
-            let key_num = format!("{:04}", measure.number);
+            // Key by sequential 1-based slot so pickup bars (display number 0) still sort cleanly first.
+            let key_num = format!("{:04}", m_idx + 1);
             measures.insert(
                 key_num,
                 MeasureSection {
+                    pickup: measure.is_pickup.then_some(true),
                     clef: attrs.clef.map(|c| c.as_str().to_owned()),
                     key: attrs.key.map(|k| k.display_name().to_owned()),
                     time: attrs.time.map(|t| t.to_string()),
                     tempo: attrs.tempo_bpm,
                     repeat,
+                    nav,
                     chords,
                     voices,
                     lyrics,
@@ -150,6 +188,24 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
         });
     }
 
+    let mut spanners = Vec::new();
+    for sp in &doc.spanners {
+        if let (Some((_, sm)), Some((_, em))) = (
+            doc.locate_measure(sp.start_measure),
+            doc.locate_measure(sp.end_measure),
+        ) {
+            spanners.push(SpannerSection {
+                kind: sp.kind.as_str().to_owned(),
+                part: sp.part_idx,
+                start_measure: sm,
+                start_beat: format!("{}/{}", sp.start_beat.numer(), sp.start_beat.denom()),
+                end_measure: em,
+                end_beat: format!("{}/{}", sp.end_beat.numer(), sp.end_beat.denom()),
+                written_ottava: sp.written_ottava,
+            });
+        }
+    }
+
     let file = TacetFile {
         score: ScoreSection {
             version: crate::TACET_FORMAT_VERSION,
@@ -160,6 +216,7 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
             tempo: doc.meta.initial_tempo_bpm,
         },
         part: parts,
+        spanner: spanners,
     };
 
     toml::to_string_pretty(&file).map_err(|e| FormatError::Serialize(e.to_string()))
@@ -193,9 +250,9 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
             .collect();
         ordered_measures.sort_by_key(|(n, _)| *n);
 
-        for (m_idx, (num, m_sec)) in ordered_measures.into_iter().enumerate() {
+        for (m_idx, (_key_num, m_sec)) in ordered_measures.into_iter().enumerate() {
             doc.alloc_measure(p_idx);
-            doc.parts[p_idx].measures[m_idx].number = num;
+            doc.parts[p_idx].measures[m_idx].is_pickup = m_sec.pickup.unwrap_or(false);
 
             let attrs = MeasureAttributes {
                 clef: m_sec.clef.as_deref().and_then(Clef::from_name),
@@ -231,6 +288,16 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
                 doc.parts[p_idx].measures[m_idx].repeat = rep;
             }
 
+            if let Some(nav_str) = m_sec.nav {
+                let mut nav = Vec::new();
+                for tag in nav_str.split(',').map(str::trim) {
+                    if let Some(mark) = NavigationMark::from_name(tag) {
+                        nav.push(mark);
+                    }
+                }
+                doc.parts[p_idx].measures[m_idx].navigation = nav;
+            }
+
             for (v_idx, voice_str) in m_sec.voices.iter().enumerate() {
                 for tok in voice_str.split_whitespace() {
                     let ev = decode_event_token(tok)?;
@@ -256,21 +323,56 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
             if let Some(lyrics_str) = m_sec.lyrics {
                 let mut lyrics = Vec::new();
                 for tok in lyrics_str.split_whitespace() {
+                    if let Some(after_v) = tok.strip_prefix('v') {
+                        if let Some((v_s, rest)) = after_v.split_once(':') {
+                            if let (Ok(verse), Some((idx_s, raw))) =
+                                (v_s.parse::<u8>(), rest.split_once(':'))
+                            {
+                                if let Ok(event_index) = idx_s.parse::<usize>() {
+                                    let hyphenated = raw.ends_with('-');
+                                    let text = raw.trim_end_matches('-').to_owned();
+                                    lyrics.push(LyricToken::new(
+                                        event_index,
+                                        text,
+                                        hyphenated,
+                                        verse,
+                                    ));
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     if let Some((idx_s, raw)) = tok.split_once(':') {
                         if let Ok(event_index) = idx_s.parse::<usize>() {
                             let hyphenated = raw.ends_with('-');
                             let text = raw.trim_end_matches('-').to_owned();
-                            lyrics.push(LyricToken {
-                                event_index,
-                                text,
-                                hyphenated,
-                            });
+                            lyrics.push(LyricToken::new(event_index, text, hyphenated, 1));
                         }
                     }
                 }
                 doc.parts[p_idx].measures[m_idx].lyrics = lyrics;
             }
         }
+    }
+
+    doc.renumber_measures();
+
+    for sp_sec in parsed.spanner {
+        let Some(kind) = SpannerKind::from_name(&sp_sec.kind) else {
+            continue;
+        };
+        let Some(part) = doc.parts.get(sp_sec.part) else {
+            continue;
+        };
+        let (Some(sm), Some(em)) = (
+            part.measures.get(sp_sec.start_measure).map(|m| m.id),
+            part.measures.get(sp_sec.end_measure).map(|m| m.id),
+        ) else {
+            continue;
+        };
+        let sb = parse_ratio_offset(&sp_sec.start_beat).unwrap_or_else(|| Ratio::new(0, 1));
+        let eb = parse_ratio_offset(&sp_sec.end_beat).unwrap_or_else(|| Ratio::new(0, 1));
+        doc.add_spanner(kind, sp_sec.part, sm, sb, em, eb, sp_sec.written_ottava);
     }
 
     Ok(doc)
@@ -291,9 +393,7 @@ fn parse_ratio_offset(s: &str) -> Option<MusicalDuration> {
 }
 
 /// Canonical token encoding:
-/// `<head>/<dur>[~][<slur>][!<arts>][@<dyn>]`
-/// where `<head>` is `r` | `c4` | `{c4,e4,g4}`, `<slur>` is `(` | `)` | `()`,
-/// `<arts>` is chars from `s` (staccato), `a` (accent), `t` (tenuto), `f` (fermata).
+/// `<head>/<dur>[~][<slur>][!<arts>][%<orns>][^<graces>][@<dyn>]`
 fn encode_event_token(ev: &TimedEvent) -> String {
     let head = match &ev.kind {
         EventKind::Rest => "r".to_owned(),
@@ -339,6 +439,33 @@ fn encode_event_token(ev: &TimedEvent) -> String {
             out.push('f');
         }
     }
+    if !ev.ornaments.is_empty() {
+        out.push('%');
+        if ev.ornaments.contains(OrnamentSet::TRILL) {
+            out.push('t');
+        }
+        if ev.ornaments.contains(OrnamentSet::MORDENT) {
+            out.push('m');
+        }
+        if ev.ornaments.contains(OrnamentSet::TURN) {
+            out.push('u');
+        }
+        if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
+            out.push('a');
+        }
+    }
+    if !ev.grace_notes.is_empty() {
+        out.push('^');
+        let list: Vec<String> = ev
+            .grace_notes
+            .iter()
+            .map(|g| {
+                let tag = if g.slashed { "s" } else { "p" };
+                format!("{tag}:{}", g.pitch.to_canonical_string())
+            })
+            .collect();
+        out.push_str(&list.join(","));
+    }
     if let Some(d) = ev.dynamic {
         out.push('@');
         out.push_str(d.as_str());
@@ -355,6 +482,35 @@ fn decode_event_token(token: &str) -> Result<TimedEvent, FormatError> {
     if let Some((before_dyn, dyn_part)) = rest.split_once('@') {
         dynamic = DynamicMark::from_name(dyn_part);
         rest = before_dyn;
+    }
+
+    let mut grace_notes = Vec::new();
+    if let Some((before_gr, gr_part)) = rest.split_once('^') {
+        for item in gr_part.split(',') {
+            if let Some((tag, p_s)) = item.split_once(':') {
+                if let Ok(pitch) = Pitch::from_canonical_str(p_s) {
+                    grace_notes.push(GraceNote {
+                        pitch,
+                        slashed: tag == "s",
+                    });
+                }
+            }
+        }
+        rest = before_gr;
+    }
+
+    let mut ornaments = OrnamentSet::empty();
+    if let Some((before_orn, orn_part)) = rest.split_once('%') {
+        for ch in orn_part.chars() {
+            match ch {
+                't' => ornaments |= OrnamentSet::TRILL,
+                'm' => ornaments |= OrnamentSet::MORDENT,
+                'u' => ornaments |= OrnamentSet::TURN,
+                'a' => ornaments |= OrnamentSet::ARPEGGIO,
+                _ => {}
+            }
+        }
+        rest = before_orn;
     }
 
     let mut articulations = ArticulationSet::empty();
@@ -432,8 +588,13 @@ fn decode_event_token(token: &str) -> Result<TimedEvent, FormatError> {
         dots: normalized_dots,
         kind,
         articulations,
+        ornaments,
+        grace_notes,
         dynamic,
         tie_to_next: effective_tie,
         slur,
     })
 }
+
+#[allow(dead_code)]
+fn _keep_spanner_used(_: &ScoreSpanner) {}
