@@ -1,0 +1,742 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use gpui::{Context, PathPromptOptions, PromptLevel, Window};
+use tacet_engraving::{engrave_score, render_to_svg};
+use tacet_format::{export_abc, to_tacet_string};
+use tacet_i18n::bundle;
+use tacet_ir::ScoreDocument;
+
+use crate::cli::load_score_from_path;
+use crate::tab::EditorTab;
+use crate::theme::StudioTheme;
+
+use super::actions::*;
+use super::TacetStudio;
+
+impl TacetStudio {
+    // -------------------------------------------------------------------------
+    // Multi-Tab Lifecycle & Native File Dialogs
+    // -------------------------------------------------------------------------
+
+    pub(crate) fn new_blank_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.audio.stop();
+        self.header_edit = None;
+        self.status_toast.clear();
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let num = self.next_untitled_num;
+        self.next_untitled_num += 1;
+        let tab = EditorTab::new_blank(id, num, self.locale);
+        self.tabs.push(tab);
+        self.active_tab_idx = self.tabs.len() - 1;
+        let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
+        if should_focus {
+            self.ribbon_open = true;
+        }
+        self.refresh_inline_ribbon(window, cx, should_focus);
+        self.sync_window_title(window);
+        cx.notify();
+    }
+
+    pub(crate) fn open_template_tab(
+        &mut self,
+        preset: SamplePreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if preset == SamplePreset::BlankScore {
+            self.new_blank_tab(window, cx);
+            return;
+        }
+        self.audio.stop();
+        self.header_edit = None;
+        self.status_toast.clear();
+        let doc = match preset {
+            SamplePreset::BlankScore => ScoreDocument::sample_blank_lead_sheet(),
+            SamplePreset::AutumnLeaves => ScoreDocument::sample_autumn_leaves_etude(),
+            SamplePreset::OdeToJoy => ScoreDocument::sample_ode_to_joy(),
+            SamplePreset::MinuetTwoPart => ScoreDocument::sample_minuet_two_part(),
+        };
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs
+            .push(EditorTab::from_document(id, doc, None, Some(preset)));
+        self.active_tab_idx = self.tabs.len() - 1;
+        let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
+        self.refresh_inline_ribbon(window, cx, should_focus);
+        self.sync_window_title(window);
+        cx.notify();
+    }
+
+    /// Replaces the active tab with `preset` (used by `--ui-self-test`).
+    pub(crate) fn load_preset(
+        &mut self,
+        preset: SamplePreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.audio.stop();
+        self.header_edit = None;
+        let doc = match preset {
+            SamplePreset::BlankScore => ScoreDocument::sample_blank_lead_sheet(),
+            SamplePreset::AutumnLeaves => ScoreDocument::sample_autumn_leaves_etude(),
+            SamplePreset::OdeToJoy => ScoreDocument::sample_ode_to_joy(),
+            SamplePreset::MinuetTwoPart => ScoreDocument::sample_minuet_two_part(),
+        };
+        let tab_id = self.active_tab().id;
+        self.tabs[self.active_tab_idx] = EditorTab::from_document(tab_id, doc, None, Some(preset));
+        let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
+        self.refresh_inline_ribbon(window, cx, should_focus);
+        self.sync_window_title(window);
+        cx.notify();
+    }
+
+    pub(crate) fn switch_to_tab(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if idx >= self.tabs.len() || idx == self.active_tab_idx {
+            return;
+        }
+        self.audio.stop();
+        self.header_edit = None;
+        self.active_drag = None;
+        self.status_toast.clear();
+        self.active_tab_idx = idx;
+        let should_focus = !self.source_view_mode
+            && self.ribbon_open
+            && self.authoring_mode != AuthoringMode::VimStep;
+        self.refresh_inline_ribbon(window, cx, should_focus);
+        self.sync_window_title(window);
+        cx.notify();
+    }
+
+    pub(crate) fn next_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let next = (self.active_tab_idx + 1) % self.tabs.len();
+        self.switch_to_tab(next, window, cx);
+    }
+
+    pub(crate) fn prev_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let prev = if self.active_tab_idx == 0 {
+            self.tabs.len() - 1
+        } else {
+            self.active_tab_idx - 1
+        };
+        self.switch_to_tab(prev, window, cx);
+    }
+
+    pub(crate) fn select_tab_number(
+        &mut self,
+        one_based: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let target = if one_based >= 9 {
+            self.tabs.len() - 1
+        } else {
+            one_based.saturating_sub(1).min(self.tabs.len() - 1)
+        };
+        self.switch_to_tab(target, window, cx);
+    }
+
+    /// Opens `path` in a tab (deduplicating if the file is already open).
+    pub(crate) fn open_path_in_tab(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<usize> {
+        let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if let Some(existing_idx) = self.tabs.iter().position(|t| {
+            t.file_path
+                .as_ref()
+                .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == canonical)
+                .unwrap_or(false)
+        }) {
+            self.switch_to_tab(existing_idx, window, cx);
+            return Ok(existing_idx);
+        }
+
+        let doc = load_score_from_path(&canonical)?;
+        self.audio.stop();
+        self.header_edit = None;
+        self.status_toast.clear();
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(EditorTab::from_document(
+            id,
+            doc,
+            Some(canonical.clone()),
+            None,
+        ));
+        let idx = self.tabs.len() - 1;
+        self.active_tab_idx = idx;
+        self.prefs.record_recent_file(canonical);
+        self.save_prefs();
+
+        let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
+        self.refresh_inline_ribbon(window, cx, should_focus);
+        self.sync_window_title(window);
+        cx.notify();
+        Ok(idx)
+    }
+
+    pub(super) fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = bundle(self.locale).dialogs.open_dialog_prompt.as_str();
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(prompt.into()),
+        });
+        let studio = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(paths))) = rx.await {
+                    let _ = cx.update(|window, cx| {
+                        let _ = studio.update(cx, |this, cx| {
+                            for path in paths {
+                                if let Err(err) = this.open_path_in_tab(path, window, cx) {
+                                    let b = bundle(this.locale);
+                                    this.status_toast = b.notice_error(
+                                        b.actions.open_file.as_str(),
+                                        &err.to_string(),
+                                    );
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    });
+                }
+            })
+            .detach();
+    }
+
+    fn write_document_to_path(doc: &ScoreDocument, target: &Path) -> anyhow::Result<()> {
+        let ext = target
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "abc" {
+            let abc = export_abc(doc);
+            fs::write(target, abc)?;
+        } else {
+            let text = to_tacet_string(doc)?;
+            fs::write(target, text)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save_active_tab_to_path(
+        &mut self,
+        target: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<PathBuf> {
+        let tab_id = self.active_tab().id;
+        self.save_tab_by_id_to_path(tab_id, target, window, cx)
+    }
+
+    fn save_tab_by_id_to_path(
+        &mut self,
+        tab_id: u64,
+        mut target: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<PathBuf> {
+        if target.extension().is_none() {
+            target.set_extension("tacet");
+        }
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            anyhow::bail!("tab no longer exists");
+        };
+        Self::write_document_to_path(&self.tabs[idx].document, &target)?;
+        self.tabs[idx].mark_saved(Some(target.clone()));
+        self.prefs.record_recent_file(target.clone());
+        self.save_prefs();
+        self.sync_window_title(window);
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("score.tacet");
+        self.status_toast = bundle(self.locale).notice_saved(name);
+        cx.notify();
+        Ok(target)
+    }
+
+    fn default_save_dir(&self) -> PathBuf {
+        if let Some(parent) = self
+            .active_tab()
+            .file_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .filter(|d| d.is_dir())
+        {
+            return parent.to_path_buf();
+        }
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|h| {
+                let docs = h.join("Documents");
+                if docs.is_dir() {
+                    docs
+                } else {
+                    h.join("Downloads")
+                }
+            })
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(std::env::temp_dir)
+    }
+
+    pub(super) fn save_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(existing) = self.active_tab().file_path.clone() {
+            let tab_id = self.active_tab().id;
+            if let Err(err) = self.save_tab_by_id_to_path(tab_id, existing, window, cx) {
+                let b = bundle(self.locale);
+                self.status_toast = b.notice_error(b.actions.save.as_str(), &err.to_string());
+                cx.notify();
+            }
+        } else {
+            self.save_active_tab_as(window, cx, false);
+        }
+    }
+
+    pub(super) fn save_active_tab_as(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        close_after: bool,
+    ) {
+        let tab_id = self.active_tab().id;
+        let dir = self.default_save_dir();
+        let suggested = self.active_tab().suggested_filename("tacet");
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        let studio = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(chosen))) = rx.await {
+                    let _ = cx.update(|window, cx| {
+                        let _ = studio.update(cx, |this, cx| {
+                            match this.save_tab_by_id_to_path(tab_id, chosen, window, cx) {
+                                Ok(_) => {
+                                    if close_after {
+                                        if let Some(idx) =
+                                            this.tabs.iter().position(|t| t.id == tab_id)
+                                        {
+                                            this.close_tab_force(idx, window, cx);
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    let b = bundle(this.locale);
+                                    this.status_toast =
+                                        b.notice_error(b.actions.save.as_str(), &err.to_string());
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    });
+                }
+            })
+            .detach();
+    }
+
+    pub(super) fn export_svg_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab_id = self.active_tab().id;
+        let dir = self.default_save_dir();
+        let suggested = self.active_tab().suggested_filename("svg");
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        let studio = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(mut chosen))) = rx.await {
+                    if chosen.extension().is_none() {
+                        chosen.set_extension("svg");
+                    }
+                    let _ = cx.update(|window, cx| {
+                        let _ = studio.update(cx, |this, cx| {
+                            let Some(idx) = this.tabs.iter().position(|t| t.id == tab_id) else {
+                                return;
+                            };
+                            let doc = this.tabs[idx].document.clone();
+                            let width_sp = ((f32::from(window.viewport_size().width) - 108.0)
+                                .max(460.0))
+                                / this.px_per_sp;
+                            let engraved =
+                                engrave_score(&doc, this.theme.music_font_theme(), width_sp);
+                            let svg = render_to_svg(&engraved, this.px_per_sp);
+                            match fs::write(&chosen, svg) {
+                                Ok(()) => {
+                                    let name = chosen
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("score.svg");
+                                    this.status_toast =
+                                        bundle(this.locale).notice_exported("SVG", name);
+                                }
+                                Err(err) => {
+                                    this.status_toast =
+                                        bundle(this.locale).notice_error("SVG", &err.to_string());
+                                }
+                            }
+                            cx.notify();
+                        });
+                    });
+                }
+            })
+            .detach();
+    }
+
+    pub(super) fn export_abc_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab_id = self.active_tab().id;
+        let dir = self.default_save_dir();
+        let suggested = self.active_tab().suggested_filename("abc");
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        let studio = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(mut chosen))) = rx.await {
+                    if chosen.extension().is_none() {
+                        chosen.set_extension("abc");
+                    }
+                    let _ = cx.update(|_, cx| {
+                        let _ = studio.update(cx, |this, cx| {
+                            let Some(idx) = this.tabs.iter().position(|t| t.id == tab_id) else {
+                                return;
+                            };
+                            let abc = export_abc(&this.tabs[idx].document);
+                            match fs::write(&chosen, abc) {
+                                Ok(()) => {
+                                    let name = chosen
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("score.abc");
+                                    this.status_toast =
+                                        bundle(this.locale).notice_exported("ABC", name);
+                                }
+                                Err(err) => {
+                                    this.status_toast =
+                                        bundle(this.locale).notice_error("ABC", &err.to_string());
+                                }
+                            }
+                            cx.notify();
+                        });
+                    });
+                }
+            })
+            .detach();
+    }
+
+    pub(crate) fn request_close_tab(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if !self.tabs[idx].is_dirty() {
+            self.close_tab_force(idx, window, cx);
+            return;
+        }
+
+        let tab_id = self.tabs[idx].id;
+        let title = self.tabs[idx].tab_title(self.locale);
+        let b = bundle(self.locale);
+        let msg = b.unsaved_prompt_title(&title);
+        let rx = window.prompt(
+            PromptLevel::Warning,
+            &msg,
+            Some(b.dialogs.unsaved_prompt_detail.as_str()),
+            &[
+                b.actions.save.as_str(),
+                b.dialogs.dont_save.as_str(),
+                b.dialogs.cancel.as_str(),
+            ],
+            cx,
+        );
+        let studio = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(answer) = rx.await {
+                    let _ = cx.update(|window, cx| {
+                        let _ = studio.update(cx, |this, cx| {
+                            let Some(cur_idx) = this.tabs.iter().position(|t| t.id == tab_id)
+                            else {
+                                return;
+                            };
+                            match answer {
+                                0 => {
+                                    if let Some(path) = this.tabs[cur_idx].file_path.clone() {
+                                        if this
+                                            .save_tab_by_id_to_path(tab_id, path, window, cx)
+                                            .is_ok()
+                                        {
+                                            if let Some(i) =
+                                                this.tabs.iter().position(|t| t.id == tab_id)
+                                            {
+                                                this.close_tab_force(i, window, cx);
+                                            }
+                                        }
+                                    } else {
+                                        this.switch_to_tab(cur_idx, window, cx);
+                                        this.save_active_tab_as(window, cx, true);
+                                    }
+                                }
+                                1 => {
+                                    this.close_tab_force(cur_idx, window, cx);
+                                }
+                                _ => {}
+                            }
+                        });
+                    });
+                }
+            })
+            .detach();
+    }
+
+    pub(crate) fn close_tab_force(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if idx == self.active_tab_idx {
+            self.audio.stop();
+            self.header_edit = None;
+        }
+        if self.tabs.len() == 1 {
+            let id = self.next_tab_id;
+            self.next_tab_id += 1;
+            let num = self.next_untitled_num;
+            self.next_untitled_num += 1;
+            self.tabs[0] = EditorTab::new_blank(id, num, self.locale);
+            self.active_tab_idx = 0;
+        } else {
+            self.tabs.remove(idx);
+            if self.active_tab_idx >= self.tabs.len() {
+                self.active_tab_idx = self.tabs.len() - 1;
+            } else if idx < self.active_tab_idx {
+                self.active_tab_idx -= 1;
+            }
+        }
+        let should_focus = !self.source_view_mode
+            && self.ribbon_open
+            && self.authoring_mode != AuthoringMode::VimStep;
+        self.refresh_inline_ribbon(window, cx, should_focus);
+        self.sync_window_title(window);
+        cx.notify();
+    }
+
+    // Deterministic export helpers used by `--ui-self-test` without OS modal panels.
+    pub(crate) fn save_tacet_to_dir(
+        &mut self,
+        dir: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        let filename = self.active_tab().suggested_filename("tacet");
+        let target = self
+            .active_tab()
+            .file_path
+            .clone()
+            .unwrap_or_else(|| dir.join(filename));
+        self.save_active_tab_to_path(target, window, cx).ok()
+    }
+
+    pub(crate) fn export_svg_to_dir(
+        &mut self,
+        dir: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        let vp_w: f32 = window.viewport_size().width.into();
+        let engraved = self.ensure_engraved(vp_w);
+        let svg = render_to_svg(&engraved, self.px_per_sp);
+        let out_path = dir.join(self.active_tab().suggested_filename("svg"));
+        match fs::write(&out_path, svg) {
+            Ok(()) => {
+                let name = out_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("score.svg");
+                self.status_toast = bundle(self.locale).notice_exported("SVG", name);
+                cx.notify();
+                Some(out_path)
+            }
+            Err(err) => {
+                self.status_toast = bundle(self.locale).notice_error("SVG", &err.to_string());
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    pub(crate) fn export_abc_to_dir(
+        &mut self,
+        dir: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        let abc = export_abc(&self.active_tab().document);
+        let out_path = dir.join(self.active_tab().suggested_filename("abc"));
+        match fs::write(&out_path, abc) {
+            Ok(()) => {
+                let name = out_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("score.abc");
+                self.status_toast = bundle(self.locale).notice_exported("ABC", name);
+                cx.notify();
+                Some(out_path)
+            }
+            Err(err) => {
+                self.status_toast = bundle(self.locale).notice_error("ABC", &err.to_string());
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Direction B & D Dialog / Deterministic Exporters (PDF, MusicXML, MXL, MIDI, WAV, SF2)
+    // -------------------------------------------------------------------------
+
+    pub(super) fn export_binary_dialog(
+        &mut self,
+        ext: &'static str,
+        kind_label: &'static str,
+        build: impl FnOnce(&ScoreDocument, StudioTheme, Option<&[u8]>, bool) -> anyhow::Result<Vec<u8>>
+            + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_id = self.active_tab().id;
+        let dir = self.default_save_dir();
+        let suggested = self.active_tab().suggested_filename(ext);
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        let studio = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(mut chosen))) = rx.await {
+                    if chosen.extension().is_none() {
+                        chosen.set_extension(ext);
+                    }
+                    let _ = cx.update(|_, cx| {
+                        let _ = studio.update(cx, |this, cx| {
+                            let Some(idx) = this.tabs.iter().position(|t| t.id == tab_id) else {
+                                return;
+                            };
+                            let doc = this.tabs[idx].document.clone();
+                            let sf2 = this.loaded_soundfont_bytes.as_deref();
+                            let metro = this.audio.metronome_enabled();
+                            match build(&doc, this.theme, sf2, metro)
+                                .and_then(|bytes| Ok(fs::write(&chosen, bytes)?))
+                            {
+                                Ok(()) => {
+                                    let name = chosen
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("output");
+                                    this.status_toast =
+                                        bundle(this.locale).notice_exported(kind_label, name);
+                                }
+                                Err(err) => {
+                                    this.status_toast = bundle(this.locale)
+                                        .notice_error(kind_label, &err.to_string());
+                                }
+                            }
+                            cx.notify();
+                        });
+                    });
+                }
+            })
+            .detach();
+    }
+
+    pub(super) fn load_soundfont_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = bundle(self.locale).dialogs.open_soundfont_prompt.as_str();
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        let studio = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(paths))) = rx.await {
+                    if let Some(path) = paths.into_iter().next() {
+                        let _ = cx.update(|_, cx| {
+                            let _ = studio.update(cx, |this, cx| match fs::read(&path) {
+                                Ok(bytes) => {
+                                    this.audio.load_soundfont(bytes.clone());
+                                    this.loaded_soundfont_bytes = Some(bytes);
+                                    let name = path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("bank.sf2");
+                                    this.status_toast =
+                                        bundle(this.locale).notice_soundfont_loaded(name);
+                                    this.refresh_app_menus(cx);
+                                    cx.notify();
+                                }
+                                Err(err) => {
+                                    let b = bundle(this.locale);
+                                    this.status_toast = b.notice_error(
+                                        b.actions.load_soundfont.as_str(),
+                                        &err.to_string(),
+                                    );
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    }
+                }
+            })
+            .detach();
+    }
+
+    pub(crate) fn export_bytes_to_dir(
+        &mut self,
+        ext: &str,
+        kind_label: &str,
+        bytes: Vec<u8>,
+        dir: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        let out_path = dir.join(self.active_tab().suggested_filename(ext));
+        match fs::write(&out_path, bytes) {
+            Ok(()) => {
+                let name = out_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("output");
+                self.status_toast = bundle(self.locale).notice_exported(kind_label, name);
+                cx.notify();
+                Some(out_path)
+            }
+            Err(err) => {
+                self.status_toast = bundle(self.locale).notice_error(kind_label, &err.to_string());
+                cx.notify();
+                None
+            }
+        }
+    }
+}
