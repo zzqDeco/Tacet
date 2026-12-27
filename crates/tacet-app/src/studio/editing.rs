@@ -1161,6 +1161,9 @@ impl TacetStudio {
         if self.about_manual_open {
             self.about_manual_open = false;
             window.focus(&self.canvas_focus, cx);
+        } else if self.palette_open {
+            self.palette_open = false;
+            window.focus(&self.canvas_focus, cx);
         } else if self.header_edit.is_some() {
             self.header_edit = None;
             window.focus(&self.canvas_focus, cx);

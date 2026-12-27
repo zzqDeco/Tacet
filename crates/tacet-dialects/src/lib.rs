@@ -258,11 +258,11 @@ mod tests {
         assert!(preview.is_some());
         history.apply(&mut doc, tx_opt.unwrap()).unwrap();
 
-        // 2. Bob opens the exact same Measure 0 using Lily-Relative!
+        // 2. Bob opens the exact same Measure 0 using Lily-Relative and sees `\mf` & `--` projected back!
         let l_session = InlineSessionState::open(&lily, &doc, 0, 0, 0, true).unwrap();
         assert!(
-            l_session.raw_buffer.contains("e4/4 f g a"),
-            "unexpected lily projection: {}",
+            l_session.raw_buffer.contains("e4/4\\mf") && l_session.raw_buffer.contains("a--"),
+            "unexpected bidirectional lily projection: {}",
             l_session.raw_buffer
         );
 
@@ -298,6 +298,80 @@ mod tests {
             doc.events[orig_ev0].kind.primary_pitch(),
             Some(Pitch::new(DiatonicStep::F, 0, 4))
         );
+    }
+
+    #[test]
+    fn wave4_dialect_parity_jianpu_chords_lily_directives_and_vim_chromatics() {
+        let jianpu = JianpuDialect;
+        let lily = LilyRelativeDialect;
+        let ctx = c_major_ctx();
+
+        // 1. Jianpu `<1 3 5>` chord round-trip preserves all 3 chord tones.
+        let jp = jianpu.parse_measure(&ctx, "<1 3 5> 2 3 4");
+        assert_eq!(jp.events.len(), 4);
+        assert_eq!(jp.events[0].kind.pitches().len(), 3);
+        let mut doc = ScoreDocument::sample_ode_to_joy();
+        let tx = tacet_authoring_api::build_measure_patch_transaction(
+            jianpu.capabilities(),
+            &doc.parts[0].measures[0],
+            0,
+            &jp,
+        );
+        DocumentHistory::default().apply(&mut doc, tx).unwrap();
+        let re_j = jianpu.project_measure(&ctx, &doc.parts[0].measures[0], &doc, 0);
+        assert!(
+            re_j.text.contains("<1 3 5>"),
+            "expected chord preserved in Jianpu: {}",
+            re_j.text
+        );
+
+        // 2. Lily inline measure directives (`@key:G @time:3/4 @pickup @segno`) & ornament/dynamic round-trip.
+        let lp = lily.parse_measure(&ctx, "@key:G @time:3/4 @pickup @segno g4/4-.\\tr\\mf");
+        assert_eq!(lp.is_pickup, Some(true));
+        assert_eq!(
+            lp.attributes_change.unwrap().key,
+            Some(KeySignature::new(1))
+        );
+        assert_eq!(
+            lp.attributes_change.unwrap().time,
+            Some(TimeSignature::new(3, 4))
+        );
+        assert!(lp
+            .navigation
+            .unwrap()
+            .contains(&tacet_ir::NavigationMark::Segno));
+        assert!(lp.diagnostics.is_empty(), "pickup bar should not warn");
+
+        // 3. Vim chromatic accidental (`#`, `=`), slur (`s`), and insert rest (`i`).
+        let mut vim = VimStepController::default();
+        let mut sel = ScoreSelection {
+            part_idx: 0,
+            measure_idx: 0,
+            voice_idx: 0,
+            event_idx: Some(0),
+        };
+        let out_sharp = vim.handle_key(
+            &KeystrokeInput {
+                key: "#".to_owned(),
+                shift: false,
+                alt: false,
+                cmd_or_ctrl: false,
+            },
+            &mut sel,
+            &doc,
+        );
+        assert!(out_sharp.handled && out_sharp.transaction.is_some());
+        let out_ins = vim.handle_key(
+            &KeystrokeInput {
+                key: "i".to_owned(),
+                shift: false,
+                alt: false,
+                cmd_or_ctrl: false,
+            },
+            &mut sel,
+            &doc,
+        );
+        assert!(out_ins.handled && out_ins.transaction.is_some());
     }
 
     #[test]

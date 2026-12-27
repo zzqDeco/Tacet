@@ -4,6 +4,7 @@ mod editing;
 mod file_ops;
 mod manual_view;
 mod menus;
+mod palette;
 mod views;
 
 pub use actions::*;
@@ -55,6 +56,9 @@ pub struct TacetStudio {
     pub(crate) focus_mode: bool,
     pub(crate) about_manual_open: bool,
     pub(crate) manual_chapter_idx: usize,
+    pub(crate) palette_open: bool,
+    pub(crate) palette_selected_idx: usize,
+    pub(crate) palette_input: Entity<InlineTextInput>,
     pub(crate) header_edit: Option<HeaderEditField>,
     pub(crate) clipboard_measures: Vec<ClipboardMeasure>,
     pub(super) loaded_soundfont_bytes: Option<Vec<u8>>,
@@ -120,6 +124,55 @@ impl TacetStudio {
         let title_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
         let composer_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
         let tempo_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
+        let palette_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
+
+        cx.subscribe_in(
+            &palette_input,
+            window,
+            |this, entity, event: &InlineInputEvent, window, cx| match event {
+                InlineInputEvent::TextEdited { .. } => {
+                    this.palette_selected_idx = 0;
+                    cx.notify();
+                }
+                InlineInputEvent::RequestCommit => {
+                    let q = entity.read(cx).content.to_string();
+                    let matches = palette::filter_palette_commands(&q);
+                    if let Some(cmd) = matches.get(
+                        this.palette_selected_idx
+                            .min(matches.len().saturating_sub(1)),
+                    ) {
+                        this.execute_palette_command(cmd.id, window, cx);
+                    } else {
+                        this.close_command_palette(window, cx);
+                    }
+                }
+                InlineInputEvent::RequestNextMeasure => {
+                    let q = entity.read(cx).content.to_string();
+                    let len = palette::filter_palette_commands(&q).len().min(12);
+                    if len > 0 {
+                        this.palette_selected_idx = (this.palette_selected_idx + 1) % len;
+                    }
+                    cx.notify();
+                }
+                InlineInputEvent::RequestPrevMeasure => {
+                    let q = entity.read(cx).content.to_string();
+                    let len = palette::filter_palette_commands(&q).len().min(12);
+                    if len > 0 {
+                        this.palette_selected_idx = if this.palette_selected_idx == 0 {
+                            len - 1
+                        } else {
+                            this.palette_selected_idx - 1
+                        };
+                    }
+                    cx.notify();
+                }
+                InlineInputEvent::RequestDismiss => {
+                    this.close_command_palette(window, cx);
+                }
+                InlineInputEvent::CursorMoved { .. } => {}
+            },
+        )
+        .detach();
 
         cx.subscribe_in(
             &inline_input,
@@ -204,6 +257,9 @@ impl TacetStudio {
             focus_mode: false,
             about_manual_open: false,
             manual_chapter_idx: 0,
+            palette_open: false,
+            palette_selected_idx: 0,
+            palette_input,
             header_edit: None,
             clipboard_measures: Vec::new(),
             loaded_soundfont_bytes: None,
@@ -1434,6 +1490,15 @@ impl Render for TacetStudio {
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))
+            .on_action(
+                cx.listener(|this, _: &ToggleCommandPaletteAction, window, cx| {
+                    if this.palette_open {
+                        this.close_command_palette(window, cx);
+                    } else {
+                        this.open_command_palette(window, cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleFocusModeAction, _, cx| {
                 this.focus_mode = !this.focus_mode;
                 this.refresh_app_menus(cx);
@@ -1499,6 +1564,10 @@ impl Render for TacetStudio {
             // About Tacet & 7-Chapter User Manual Modal (Menu Bar `Tacet -> 关于 Tacet…`)
             .when(self.about_manual_open, |el| {
                 el.child(self.render_about_manual_modal(cx))
+            })
+            // Unified Command Palette (`⌘K` / `/`)
+            .when(self.palette_open, |el| {
+                el.child(self.render_command_palette(cx))
             })
     }
 }

@@ -149,6 +149,13 @@ impl ModalInputController for VimStepController {
                     ModalOutcome::ignored()
                 }
             }
+            "#" | "+" | "-" | "_" | "=" => {
+                let target_mode = input.key.as_str();
+                alter_selected_accidental(selection, doc, target_mode)
+            }
+            "s" => cycle_selected_slur(selection, doc),
+            "i" => insert_rest_relative(selection, doc, self.active_denom, false),
+            "a" if input.shift => insert_rest_relative(selection, doc, self.active_denom, true),
             "0" | "r" => set_selected_rest(selection, doc, self.active_denom),
             k if k.len() == 1 && !input.shift => {
                 let ch = k.chars().next().unwrap();
@@ -360,4 +367,147 @@ fn set_selected_rest(
     );
     step_selection(selection, doc, 1);
     ModalOutcome::mutated(tx, None, Some("Set rest".to_owned()))
+}
+
+fn alter_selected_accidental(
+    selection: &ScoreSelection,
+    doc: &ScoreDocument,
+    mode: &str,
+) -> ModalOutcome {
+    let Some((m_id, ev_id)) = selected_event(selection, doc) else {
+        return ModalOutcome::ignored();
+    };
+    let Some(ev) = doc.events.get(ev_id) else {
+        return ModalOutcome::ignored();
+    };
+    let Some(pitch) = ev.kind.primary_pitch() else {
+        return ModalOutcome::ignored();
+    };
+    let new_alter = match mode {
+        "#" | "+" => (pitch.alter + 1).clamp(-2, 2),
+        "-" | "_" => (pitch.alter - 1).clamp(-2, 2),
+        _ => 0,
+    };
+    let new_pitch = Pitch::new(pitch.step, new_alter, pitch.octave);
+    let tx = ScoreTransaction::new(
+        format!("Accidental -> {new_pitch}"),
+        EditOrigin::ModalController,
+        vec![ScoreOp::MutatePitch {
+            measure: m_id,
+            event: ev_id,
+            note_idx: 0,
+            new_pitch,
+        }],
+    );
+    ModalOutcome::mutated(
+        tx,
+        Some(new_pitch.to_midi()),
+        Some(format!("Pitch -> {new_pitch}")),
+    )
+}
+
+fn cycle_selected_slur(selection: &ScoreSelection, doc: &ScoreDocument) -> ModalOutcome {
+    let Some(measure) = doc
+        .parts
+        .get(selection.part_idx)
+        .and_then(|p| p.measures.get(selection.measure_idx))
+    else {
+        return ModalOutcome::ignored();
+    };
+    let Some(voice) = measure.voices.get(selection.voice_idx) else {
+        return ModalOutcome::ignored();
+    };
+    let target_idx = selection.event_idx.unwrap_or(0);
+    if target_idx >= voice.events.len() {
+        return ModalOutcome::ignored();
+    }
+    let mut specs = Vec::with_capacity(voice.events.len());
+    for (idx, &ev_id) in voice.events.iter().enumerate() {
+        let Some(ev) = doc.events.get(ev_id) else {
+            continue;
+        };
+        let mut spec = VoiceEventSpec::simple(Some(ev_id), ev.duration, ev.dots, ev.kind.clone());
+        if idx == target_idx {
+            use tacet_ir::SlurRole;
+            spec.slur = Some(match ev.slur {
+                SlurRole::None => SlurRole::Start,
+                SlurRole::Start => SlurRole::End,
+                SlurRole::End => SlurRole::StartAndEnd,
+                SlurRole::StartAndEnd => SlurRole::None,
+            });
+        }
+        specs.push(spec);
+    }
+    let tx = ScoreTransaction::new(
+        "Cycle slur",
+        EditOrigin::ModalController,
+        vec![ScoreOp::PatchMeasureVoice {
+            measure: measure.id,
+            voice_idx: selection.voice_idx,
+            specs,
+        }],
+    );
+    ModalOutcome::mutated(tx, None, Some("Cycled slur".to_owned()))
+}
+
+fn insert_rest_relative(
+    selection: &mut ScoreSelection,
+    doc: &ScoreDocument,
+    denom: u32,
+    after: bool,
+) -> ModalOutcome {
+    let Some(measure) = doc
+        .parts
+        .get(selection.part_idx)
+        .and_then(|p| p.measures.get(selection.measure_idx))
+    else {
+        return ModalOutcome::ignored();
+    };
+    let Some(voice) = measure.voices.get(selection.voice_idx) else {
+        return ModalOutcome::ignored();
+    };
+    let cur = selection.event_idx.unwrap_or(0).min(voice.events.len());
+    let insert_at = if after {
+        (cur + 1).min(voice.events.len())
+    } else {
+        cur
+    };
+    let mut specs = Vec::with_capacity(voice.events.len() + 1);
+    for (idx, &ev_id) in voice.events.iter().enumerate() {
+        if idx == insert_at {
+            specs.push(VoiceEventSpec::simple(
+                None,
+                duration_from_denom_and_dots(denom, 0),
+                0,
+                EventKind::Rest,
+            ));
+        }
+        if let Some(ev) = doc.events.get(ev_id) {
+            specs.push(VoiceEventSpec::simple(
+                Some(ev_id),
+                ev.duration,
+                ev.dots,
+                ev.kind.clone(),
+            ));
+        }
+    }
+    if insert_at >= voice.events.len() {
+        specs.push(VoiceEventSpec::simple(
+            None,
+            duration_from_denom_and_dots(denom, 0),
+            0,
+            EventKind::Rest,
+        ));
+    }
+    selection.event_idx = Some(insert_at);
+    let tx = ScoreTransaction::new(
+        "Insert event",
+        EditOrigin::ModalController,
+        vec![ScoreOp::PatchMeasureVoice {
+            measure: measure.id,
+            voice_idx: selection.voice_idx,
+            specs,
+        }],
+    );
+    ModalOutcome::mutated(tx, None, Some("Inserted rest".to_owned()))
 }

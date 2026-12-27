@@ -165,13 +165,16 @@ impl TextDialect for JianpuDialect {
                     format_jianpu_pitch(deg, oct_off, alter)
                 }
                 EventKind::Chord(notes) => {
-                    if let Some(first) = notes.first() {
-                        let (deg, oct_off, alter) =
-                            ctx.active_key.movable_do_from_pitch(first.pitch);
-                        format_jianpu_pitch(deg, oct_off, alter)
-                    } else {
-                        "0".to_owned()
+                    let mut inner = String::from('<');
+                    for (idx, n) in notes.iter().enumerate() {
+                        if idx > 0 {
+                            inner.push(' ');
+                        }
+                        let (deg, oct_off, alter) = ctx.active_key.movable_do_from_pitch(n.pitch);
+                        inner.push_str(&format_jianpu_pitch(deg, oct_off, alter));
                     }
+                    inner.push('>');
+                    inner
                 }
             };
 
@@ -446,6 +449,16 @@ fn scan_jianpu_tokens(source: &str) -> Vec<(Range<usize>, &str)> {
                     i += 1;
                 }
             }
+        } else if bytes[i] == b'<' {
+            while i < bytes.len() && bytes[i] != b'>' {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
         } else if bytes[i].is_ascii_digit() && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
             i += 2;
             while i < bytes.len() && bytes[i] != b'}' {
@@ -489,6 +502,89 @@ fn parse_jianpu_event(
     } else {
         false
     };
+
+    // Chord token: `<1 3 5>`, `<1 3 5>_`, `<b3 5 b7>(`, etc.
+    if let Some(after_open) = s.strip_prefix('<') {
+        let (inner, tail) = after_open
+            .split_once('>')
+            .ok_or(DiagnosticKind::UnclosedChord)?;
+        let mut chord_notes = Vec::new();
+        for part in inner.split_whitespace() {
+            let mut ps = part;
+            let mut chromatic_alter: i8 = 0;
+            if let Some(r) = ps.strip_prefix("##") {
+                chromatic_alter = 2;
+                ps = r;
+            } else if let Some(r) = ps.strip_prefix("bb") {
+                chromatic_alter = -2;
+                ps = r;
+            } else if let Some(r) = ps.strip_prefix('#') {
+                chromatic_alter = 1;
+                ps = r;
+            } else if let Some(r) = ps.strip_prefix('b') {
+                chromatic_alter = -1;
+                ps = r;
+            }
+            let mut pc = ps.chars();
+            let deg_ch = pc
+                .next()
+                .ok_or_else(|| DiagnosticKind::ExpectedJianpuDegree {
+                    token: part.to_owned(),
+                })?;
+            let deg = deg_ch
+                .to_digit(10)
+                .filter(|&d| (1..=7).contains(&d))
+                .ok_or(DiagnosticKind::InvalidJianpuDegree { ch: deg_ch })?
+                as u8;
+            let mut oct_off: i8 = 0;
+            for ch in pc {
+                match ch {
+                    '\'' => oct_off += 1,
+                    ',' => oct_off -= 1,
+                    other => {
+                        return Err(DiagnosticKind::UnexpectedJianpuSuffix {
+                            suffix: other.to_string(),
+                            token: part.to_owned(),
+                        });
+                    }
+                }
+            }
+            let pitch = ctx
+                .active_key
+                .pitch_from_movable_do(deg, oct_off, chromatic_alter);
+            chord_notes.push(NoteData::with_tie(pitch, tie_to_next));
+        }
+        if chord_notes.is_empty() {
+            return Err(DiagnosticKind::EmptyChord);
+        }
+        let mut denom: u32 = 4;
+        let mut dots: u8 = 0;
+        for ch in tail.chars() {
+            match ch {
+                '_' => denom = if denom == 4 { 8 } else { (denom * 2).min(32) },
+                '=' => denom = 16,
+                '.' => dots = (dots + 1).min(2),
+                other => {
+                    return Err(DiagnosticKind::UnexpectedJianpuSuffix {
+                        suffix: other.to_string(),
+                        token: raw.to_owned(),
+                    });
+                }
+            }
+        }
+        return Ok(DraftEvent {
+            duration: duration_from_denom_and_dots(denom, dots),
+            dots,
+            kind: EventKind::Chord(chord_notes),
+            tie_to_next,
+            slur,
+            articulations: None,
+            ornaments: None,
+            grace_notes: None,
+            dynamic: None,
+            source_span,
+        });
+    }
 
     // Prefix accidentals (`#`, `##`, `b`, `bb`)
     let mut chromatic_alter: i8 = 0;

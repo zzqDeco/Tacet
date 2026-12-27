@@ -107,6 +107,73 @@ impl TacetStudio {
             HitTarget::Clef { part_idx, .. } => {
                 self.cycle_part_clef(part_idx, !shift_held, window, cx);
             }
+            HitTarget::KeySignature { .. } => {
+                self.step_key_fifths(if shift_held { -1 } else { 1 }, window, cx);
+            }
+            HitTarget::TimeSignature { .. } => {
+                self.cycle_time_signature(!shift_held, window, cx);
+            }
+            HitTarget::ChordSymbol {
+                part_idx,
+                measure_idx,
+                ..
+            } => {
+                let tab = self.active_tab_mut();
+                tab.range_anchor = None;
+                tab.selection = ScoreSelection {
+                    part_idx,
+                    measure_idx,
+                    voice_idx: 0,
+                    event_idx: Some(0),
+                };
+                self.ribbon_open = true;
+                self.lyrics_mode = false;
+                self.reopen_inline_session(window, cx, true);
+                cx.notify();
+            }
+            HitTarget::Dynamic {
+                part_idx,
+                measure_idx,
+                event_id,
+            } => {
+                let tab = self.active_tab_mut();
+                tab.selection.part_idx = part_idx;
+                tab.selection.measure_idx = measure_idx;
+                if let Some(ev_idx) = tab
+                    .document
+                    .parts
+                    .get(part_idx)
+                    .and_then(|p| p.measures.get(measure_idx))
+                    .and_then(|m| m.voices.first())
+                    .and_then(|v| v.events.iter().position(|id| *id == event_id))
+                {
+                    tab.selection.event_idx = Some(ev_idx);
+                }
+                self.cycle_dynamic_on_selected(window, cx);
+            }
+            HitTarget::Lyric {
+                part_idx,
+                measure_idx,
+                verse,
+            } => {
+                let tab = self.active_tab_mut();
+                tab.selection.part_idx = part_idx;
+                tab.selection.measure_idx = measure_idx;
+                self.active_lyric_verse = verse.max(1);
+                self.lyrics_mode = true;
+                self.ribbon_open = true;
+                self.open_lyrics_for_current_measure(window, cx, true);
+                cx.notify();
+            }
+            HitTarget::RepeatBarline {
+                part_idx,
+                measure_idx,
+            } => {
+                let tab = self.active_tab_mut();
+                tab.selection.part_idx = part_idx;
+                tab.selection.measure_idx = measure_idx;
+                self.cycle_repeat_on_selected(window, cx);
+            }
             HitTarget::Note {
                 part_idx,
                 measure_idx,

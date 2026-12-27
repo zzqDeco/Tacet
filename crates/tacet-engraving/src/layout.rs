@@ -461,12 +461,16 @@ fn shift_rect_y(r: RectSp, dy: f32) -> RectSp {
 struct PendingChordLabel {
     x_sp: f32,
     text: String,
+    measure_idx: usize,
+    chord_idx: usize,
 }
 
 #[derive(Clone)]
 struct PendingDynamicLabel {
     x_sp: f32,
     mark: DynamicMark,
+    measure_idx: usize,
+    event_id: EventId,
 }
 
 #[derive(Clone)]
@@ -474,6 +478,7 @@ struct PendingLyricLabel {
     x_sp: f32,
     text: String,
     verse: u8,
+    measure_idx: usize,
 }
 
 #[derive(Clone)]
@@ -653,7 +658,18 @@ fn build_system(
         cx += 2.75;
 
         let key = doc.effective_key(p_idx, measure_range.start);
+        let key_start_x = cx;
         cx = draw_key_signature(p_prims, key, clef, cx, 0.0);
+        if cx > key_start_x || key.fifths == 0 {
+            let kw = (cx - key_start_x).max(1.2);
+            part_hits[p_idx].push((
+                RectSp::new(key_start_x - 0.15, -0.4, kw + 0.25, STAFF_HEIGHT_SP + 0.8),
+                HitTarget::KeySignature {
+                    part_idx: p_idx,
+                    measure_idx: measure_range.start,
+                },
+            ));
+        }
 
         let show_time = measure_range.start == 0
             || doc.parts[p_idx]
@@ -665,6 +681,13 @@ fn build_system(
         if show_time {
             let ts = doc.effective_time(p_idx, measure_range.start);
             draw_time_signature(p_prims, ts, cx + 0.35, 0.0);
+            part_hits[p_idx].push((
+                RectSp::new(cx + 0.15, -0.4, 2.2, STAFF_HEIGHT_SP + 0.8),
+                HitTarget::TimeSignature {
+                    part_idx: p_idx,
+                    measure_idx: measure_range.start,
+                },
+            ));
         }
 
         // Track open tie & slur endpoints per voice/pitch within this system (local Y).
@@ -716,6 +739,24 @@ fn build_system(
                 }
             }
 
+            if ml.rep_start {
+                part_hits[p_idx].push((
+                    RectSp::new(ml.x_start - 0.35, -0.3, 1.35, STAFF_HEIGHT_SP + 0.6),
+                    HitTarget::RepeatBarline {
+                        part_idx: p_idx,
+                        measure_idx: m_idx,
+                    },
+                ));
+            }
+            if ml.rep_end {
+                part_hits[p_idx].push((
+                    RectSp::new(ml.x_end - 1.0, -0.3, 1.35, STAFF_HEIGHT_SP + 0.6),
+                    HitTarget::RepeatBarline {
+                        part_idx: p_idx,
+                        measure_idx: m_idx,
+                    },
+                ));
+            }
             // Clean staff-focused measure frame so spotlight borders never cut through chords or lyrics.
             let frame_rect = RectSp::new(
                 ml.x_start + 0.08,
@@ -741,7 +782,7 @@ fn build_system(
             ));
 
             // Queue chord symbols for the dedicated above-staff chord lane.
-            for chord in &measure.chords {
+            for (chord_idx, chord) in measure.chords.iter().enumerate() {
                 let ch_x = tp_x
                     .get(&chord.beat_offset)
                     .copied()
@@ -749,6 +790,8 @@ fn build_system(
                 part_chords[p_idx].push(PendingChordLabel {
                     x_sp: ch_x,
                     text: chord.text.clone(),
+                    measure_idx: m_idx,
+                    chord_idx,
                 });
             }
 
@@ -802,6 +845,8 @@ fn build_system(
                         part_dynamics[p_idx].push(PendingDynamicLabel {
                             x_sp: (x - 0.15).max(ml.x_start + 0.35),
                             mark: dyn_mark,
+                            measure_idx: m_idx,
+                            event_id: ev_id,
                         });
                     }
 
@@ -816,6 +861,7 @@ fn build_system(
                                 x_sp: (x - 0.1).max(ml.x_start + 0.3),
                                 text: label,
                                 verse: lyr.verse.max(1),
+                                measure_idx: m_idx,
                             });
                         }
                     }
@@ -1324,6 +1370,15 @@ fn build_system(
         if !part_dynamics[p_idx].is_empty() {
             let dyn_baseline_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 0.7) + 1.55;
             for d in &part_dynamics[p_idx] {
+                let dw = estimate_text_width_sp(d.mark.as_str(), 1.32).max(1.2);
+                part_hits[p_idx].push((
+                    RectSp::new(d.x_sp - 0.2, dyn_baseline_y - 1.3, dw + 0.4, 1.7),
+                    HitTarget::Dynamic {
+                        part_idx: p_idx,
+                        measure_idx: d.measure_idx,
+                        event_id: d.event_id,
+                    },
+                ));
                 p_prims.push(DrawPrimitive::TextLabel {
                     pos_sp: PointSp::new(d.x_sp, dyn_baseline_y),
                     text: d.mark.as_str().to_owned(),
@@ -1390,6 +1445,15 @@ fn build_system(
             for v in verses {
                 let lyr_baseline_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 0.9) + 1.65;
                 for l in part_lyrics[p_idx].iter().filter(|l| l.verse == v) {
+                    let lw = estimate_text_width_sp(&l.text, 1.25).max(1.2);
+                    part_hits[p_idx].push((
+                        RectSp::new(l.x_sp - 0.15, lyr_baseline_y - 1.25, lw + 0.3, 1.6),
+                        HitTarget::Lyric {
+                            part_idx: p_idx,
+                            measure_idx: l.measure_idx,
+                            verse: v,
+                        },
+                    ));
                     p_prims.push(DrawPrimitive::TextLabel {
                         pos_sp: PointSp::new(l.x_sp, lyr_baseline_y),
                         text: l.text.clone(),
@@ -1492,6 +1556,15 @@ fn build_system(
         if !part_chords[p_idx].is_empty() {
             let chord_baseline_y = part_min_y[p_idx].min(-0.85) - 0.85;
             for ch in &part_chords[p_idx] {
+                let cw = estimate_text_width_sp(&ch.text, 1.4).max(1.6);
+                part_hits[p_idx].push((
+                    RectSp::new(ch.x_sp - 0.15, chord_baseline_y - 1.4, cw + 0.3, 1.7),
+                    HitTarget::ChordSymbol {
+                        part_idx: p_idx,
+                        measure_idx: ch.measure_idx,
+                        chord_idx: ch.chord_idx,
+                    },
+                ));
                 p_prims.push(DrawPrimitive::TextLabel {
                     pos_sp: PointSp::new(ch.x_sp, chord_baseline_y),
                     text: ch.text.clone(),

@@ -1298,6 +1298,49 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "Esc (DismissModalOrRibbon) should exit Paginated A4 View",
                 );
 
+                // Stage 13: Unified Command Palette (`⌘K`) + full canvas HitTarget coverage (#29)
+                dispatch_studio_action(
+                    &studio,
+                    &crate::studio::ToggleCommandPaletteAction,
+                    window,
+                    cx,
+                );
+                assert_cond(studio.read(cx).palette_open, "⌘K must open Command Palette");
+                dispatch_studio_action(&studio, &DismissModalOrRibbon, window, cx);
+                assert_cond(!studio.read(cx).palette_open, "Esc must close Command Palette");
+                let before_m_count = studio.read(cx).active_tab().document.measure_count();
+                studio.update(cx, |s, cx| {
+                    s.execute_palette_command("orn_trill", window, cx);
+                    s.execute_palette_command("spanner_cresc", window, cx);
+                    s.execute_palette_command("measure_insert_here", window, cx);
+                });
+                let after_ins = studio.read(cx).active_tab().document.measure_count();
+                assert_cond(
+                    after_ins == before_m_count + 1,
+                    "Command Palette 'measure_insert_here' must insert a measure",
+                );
+                studio.update(cx, |s, cx| {
+                    s.execute_palette_command("measure_delete_here", window, cx);
+                });
+                assert_cond(
+                    studio.read(cx).active_tab().document.measure_count() == before_m_count,
+                    "Command Palette 'measure_delete_here' must restore measure count",
+                );
+                // Confirm KeySignature & TimeSignature HitTargets are present in engraved system 0.
+                let eng = studio.update(cx, |s, _| s.ensure_engraved(1200.0));
+                let has_key_hit = eng.systems[0]
+                    .hit_regions
+                    .iter()
+                    .any(|(_, t)| matches!(t, tacet_engraving::HitTarget::KeySignature { .. }));
+                let has_time_hit = eng.systems[0]
+                    .hit_regions
+                    .iter()
+                    .any(|(_, t)| matches!(t, tacet_engraving::HitTarget::TimeSignature { .. }));
+                assert_cond(
+                    has_key_hit && has_time_hit,
+                    "Engraved system must expose KeySignature and TimeSignature HitTargets",
+                );
+
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(

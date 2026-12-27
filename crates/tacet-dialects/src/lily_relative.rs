@@ -8,8 +8,9 @@ use tacet_authoring_api::{
 };
 use tacet_ir::{
     decompose_duration, decompose_tuplet, duration_from_denom_and_dots, AnchoredChordSymbol,
-    ArticulationSet, Clef, DiatonicStep, DynamicMark, EventKind, Measure, MeasureRepeat, NoteData,
-    Pitch, ScoreDocument, SlurRole,
+    ArticulationSet, Clef, DiatonicStep, DynamicMark, EventKind, GraceNote, KeySignature, Measure,
+    MeasureAttributes, MeasureRepeat, NavigationMark, NoteData, OrnamentSet, Pitch, ScoreDocument,
+    SlurRole, TimeSignature,
 };
 
 /// Anchored LilyPond-style relative-pitch authoring dialect (`lily-relative`).
@@ -33,7 +34,10 @@ impl TextDialect for LilyRelativeDialect {
             short_badge: "LILY-REL",
             target_lens: LensMask::PITCH_AND_RHYTHM
                 | LensMask::TIES_AND_SLURS
-                | LensMask::CHORD_SYMBOLS,
+                | LensMask::ARTICULATIONS
+                | LensMask::DYNAMICS
+                | LensMask::CHORD_SYMBOLS
+                | LensMask::ORNAMENTS,
             supports_downstream_compensation: true,
         }
     }
@@ -56,6 +60,45 @@ impl TextDialect for LilyRelativeDialect {
 
         if measure.repeat.start {
             text.push_str("|:");
+        }
+        if measure.is_pickup {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str("@pickup");
+        }
+        if let Some(attrs) = measure.attributes_change {
+            if let Some(c) = attrs.clef {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&format!("@clef:{}", c.as_str()));
+            }
+            if let Some(k) = attrs.key {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&format!("@key:{}", k.display_name()));
+            }
+            if let Some(t) = attrs.time {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&format!("@time:{t}"));
+            }
+            if let Some(bpm) = attrs.tempo_bpm {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&format!("@tempo:{bpm}"));
+            }
+        }
+        for nav in &measure.navigation {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push('@');
+            text.push_str(nav.as_str());
         }
         if let Some(v) = measure.repeat.volta {
             if !text.is_empty() {
@@ -248,6 +291,34 @@ impl TextDialect for LilyRelativeDialect {
                 SlurRole::End => text.push(')'),
                 SlurRole::StartAndEnd => text.push_str("()"),
             }
+            if ev.articulations.contains(ArticulationSet::STACCATO) {
+                text.push_str("-.");
+            }
+            if ev.articulations.contains(ArticulationSet::ACCENT) {
+                text.push_str("->");
+            }
+            if ev.articulations.contains(ArticulationSet::TENUTO) {
+                text.push_str("--");
+            }
+            if ev.articulations.contains(ArticulationSet::FERMATA) {
+                text.push_str("-^");
+            }
+            if ev.ornaments.contains(OrnamentSet::TRILL) {
+                text.push_str("\\tr");
+            }
+            if ev.ornaments.contains(OrnamentSet::MORDENT) {
+                text.push_str("\\mordent");
+            }
+            if ev.ornaments.contains(OrnamentSet::TURN) {
+                text.push_str("\\turn");
+            }
+            if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
+                text.push_str("\\arp");
+            }
+            if let Some(d) = ev.dynamic {
+                text.push('\\');
+                text.push_str(d.as_str());
+            }
 
             let end_byte = text.len();
             token_anchors.push((start_byte..end_byte, ev_id));
@@ -282,9 +353,55 @@ impl TextDialect for LilyRelativeDialect {
         let mut total_duration = Ratio::new(0, 1);
         let mut repeat_state = MeasureRepeat::default();
         let mut saw_repeat = false;
+        let mut attrs_change = MeasureAttributes::default();
+        let mut saw_attrs = false;
+        let mut is_pickup: Option<bool> = None;
+        let mut navigation: Vec<NavigationMark> = Vec::new();
+        let mut saw_nav = false;
 
         let tokens = scan_tokens(source);
         for (span, tok) in tokens {
+            if let Some(dir) = tok.strip_prefix('@') {
+                if dir.eq_ignore_ascii_case("pickup") {
+                    is_pickup = Some(true);
+                    continue;
+                }
+                if let Some((k, v)) = dir.split_once(':') {
+                    match k.to_ascii_lowercase().as_str() {
+                        "clef" => {
+                            if let Some(c) = Clef::from_name(v) {
+                                attrs_change.clef = Some(c);
+                                saw_attrs = true;
+                            }
+                        }
+                        "key" => {
+                            if let Ok(ks) = KeySignature::from_name(v) {
+                                attrs_change.key = Some(ks);
+                                saw_attrs = true;
+                            }
+                        }
+                        "time" => {
+                            if let Ok(ts) = TimeSignature::from_str_meter(v) {
+                                attrs_change.time = Some(ts);
+                                saw_attrs = true;
+                            }
+                        }
+                        "tempo" => {
+                            if let Ok(bpm) = v.parse::<u16>() {
+                                attrs_change.tempo_bpm = Some(bpm.clamp(30, 280));
+                                saw_attrs = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                if let Some(mark) = NavigationMark::from_name(dir) {
+                    navigation.push(mark);
+                    saw_nav = true;
+                    continue;
+                }
+            }
             if tok == "|:" {
                 repeat_state.start = true;
                 saw_repeat = true;
@@ -396,7 +513,7 @@ impl TextDialect for LilyRelativeDialect {
             total_duration,
             ctx.active_time,
             source.len(),
-            ctx.is_pickup,
+            is_pickup.unwrap_or(ctx.is_pickup),
         ) {
             diagnostics.push(meter_diag);
         }
@@ -405,9 +522,9 @@ impl TextDialect for LilyRelativeDialect {
             events,
             chords: Some(chords),
             repeat: saw_repeat.then_some(repeat_state),
-            attributes_change: None,
-            is_pickup: None,
-            navigation: None,
+            attributes_change: saw_attrs.then_some(attrs_change),
+            is_pickup,
+            navigation: saw_nav.then_some(navigation),
             span_map,
             total_duration,
             diagnostics,
@@ -581,13 +698,43 @@ fn parse_event_token(
 ) -> Result<DraftEvent, DiagnosticKind> {
     let mut s = raw;
     let mut dynamic: Option<DynamicMark> = None;
-    if let Some(idx) = s.rfind('\\') {
-        let dyn_name = &s[idx + 1..];
-        if let Some(d) = DynamicMark::from_name(dyn_name) {
-            dynamic = Some(d);
-            s = &s[..idx];
+    let mut ornaments = OrnamentSet::empty();
+    let grace_notes: Option<Vec<GraceNote>> = None;
+    loop {
+        if let Some(idx) = s.rfind('\\') {
+            let tag = &s[idx + 1..];
+            if let Some(d) = DynamicMark::from_name(tag) {
+                dynamic = Some(d);
+                s = &s[..idx];
+                continue;
+            }
+            match tag.to_ascii_lowercase().as_str() {
+                "tr" | "trill" => {
+                    ornaments |= OrnamentSet::TRILL;
+                    s = &s[..idx];
+                    continue;
+                }
+                "mordent" | "mord" => {
+                    ornaments |= OrnamentSet::MORDENT;
+                    s = &s[..idx];
+                    continue;
+                }
+                "turn" => {
+                    ornaments |= OrnamentSet::TURN;
+                    s = &s[..idx];
+                    continue;
+                }
+                "arp" | "arpeggio" => {
+                    ornaments |= OrnamentSet::ARPEGGIO;
+                    s = &s[..idx];
+                    continue;
+                }
+                _ => {}
+            }
         }
+        break;
     }
+    let orn_opt = (!ornaments.is_empty()).then_some(ornaments);
 
     let mut articulations = ArticulationSet::empty();
     loop {
@@ -639,8 +786,8 @@ fn parse_event_token(
             tie_to_next,
             slur,
             articulations: art_opt,
-            ornaments: None,
-            grace_notes: None,
+            ornaments: orn_opt,
+            grace_notes: grace_notes.clone(),
             dynamic,
             source_span,
         });
@@ -677,8 +824,8 @@ fn parse_event_token(
             tie_to_next,
             slur,
             articulations: art_opt,
-            ornaments: None,
-            grace_notes: None,
+            ornaments: orn_opt,
+            grace_notes: grace_notes.clone(),
             dynamic,
             source_span,
         });
@@ -694,8 +841,8 @@ fn parse_event_token(
         tie_to_next,
         slur,
         articulations: art_opt,
-        ornaments: None,
-        grace_notes: None,
+        ornaments: orn_opt,
+        grace_notes,
         dynamic,
         source_span,
     })

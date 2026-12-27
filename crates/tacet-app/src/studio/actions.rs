@@ -27,6 +27,7 @@ actions!(
     [
         QuitApp,
         ToggleAboutManualAction,
+        ToggleCommandPaletteAction,
         ToggleLocaleAction,
         SetThemeClassicAction,
         SetThemeRealBookAction,
@@ -125,6 +126,8 @@ pub fn bind_studio_keys(cx: &mut App) {
         // System, About User Manual & Language
         KeyBinding::new("cmd-q", QuitApp, None),
         KeyBinding::new("cmd-shift-/", ToggleAboutManualAction, None),
+        KeyBinding::new("cmd-k", ToggleCommandPaletteAction, None),
+        KeyBinding::new("/", ToggleCommandPaletteAction, Some("TacetCanvas")),
         KeyBinding::new("f1", ToggleAboutManualAction, None),
         KeyBinding::new("cmd-shift-l", ToggleLocaleAction, None),
         // File & Tabs
