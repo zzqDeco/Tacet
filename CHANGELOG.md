@@ -4,7 +4,7 @@ All notable changes to **Tacet** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-27
 
 ### Added
 - Apple Developer ID code signing, Hardened Runtime entitlements (`assets/macos/entitlements.plist`), `dev.tacet.score` exported UTI, Universal Binary `lipo` support, `xcrun notarytool` + `xcrun stapler` automation in `scripts/package-macos.sh`, and `scripts/setup-apple-signing.sh` helper.
@@ -12,12 +12,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Linux FreeDesktop AppStream MetaInfo (`dev.tacet.studio.metainfo.xml`) and shared-mime-info (`dev.tacet.studio.xml`) desktop integration.
 - Supply-chain & license CI audit (`deny.toml` + `cargo-deny`), Dependabot configuration, `SECURITY.md`, Issue/PR templates, and GitHub Repository Rulesets protecting `main`, `release/v*`, and `v*` tags.
 - 100% 6-language localization covering sidebar `PARTS`/`REHEARSALS`/`REC` and all 62 `⌘K` Command Palette commands with bilingual search.
+- `crates.io`-ready package metadata (`rust-version`, `homepage`, `description`, `readme`, `keywords`, `categories`) across all 9 crates plus `crates/tacet-dialect-sdk/README.md`.
 
 ### Changed
 - Enforced `[workspace.lints]` (`unsafe_op_in_unsafe_fn`, `undocumented_unsafe_blocks`, `dbg_macro`, `todo`, `unimplemented`) across all 9 crates with explicit `// SAFETY:` invariants on every `unsafe` block.
 - Replaced `Box::leak` / `intern_static` in `tacet-dialects` with `Cow<'static, str>` on `DialectCapabilities` and extracted bundled `.wat` plugins into `crates/tacet-dialects/plugins/*.wat`.
 - Eliminated remaining production `.unwrap()` calls across the workspace.
 - Decomposed `crates/tacet-engraving/src/layout.rs` into focused submodules (`layout/{mod,sizing,multirest,beaming,glyphs}.rs`).
+- Rewrote `docs/ARCHITECTURE.md` and `CONTRIBUTING.md` to reflect the complete `v0.7.0` 9-crate architecture and signed release workflow.
 
 ## [0.6.0] - 2026-12-27
 

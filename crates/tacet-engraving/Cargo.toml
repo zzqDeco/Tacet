@@ -2,8 +2,13 @@
 name = "tacet-engraving"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories = ["multimedia::audio", "graphics"]
+readme = "../../README.md"
+description = "Headless pure-Rust SMuFL music engraving engine (Bravura/Petaluma), Jianpu Dual View, incremental cache, SVG, and vector PDF"
 
 [lints]
 workspace = true

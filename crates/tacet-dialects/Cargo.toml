@@ -2,8 +2,13 @@
 name = "tacet-dialects"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories = ["multimedia::audio", "wasm"]
+readme = "../../README.md"
+description = "Built-in music authoring frontends (Lily-Relative, Jianpu, Vim Step) and sandboxed wasmi WebAssembly plugin runtime"
 
 [lints]
 workspace = true

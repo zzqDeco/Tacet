@@ -2,8 +2,13 @@
 name = "tacet-format"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories = ["multimedia::audio", "encoding"]
+readme = "../../README.md"
+description = "Lossless .tacet TOML serializer and ABC, MusicXML 4.0 / .mxl, and Standard MIDI File codecs"
 
 [lints]
 workspace = true

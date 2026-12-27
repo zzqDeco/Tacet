@@ -2,8 +2,13 @@
 name = "tacet-i18n"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories = ["internationalization"]
+readme = "../../README.md"
+description = "Declarative TOML localization bundles (zh-CN, en-US, ja-JP, ko-KR, fr-FR, de-DE) for Tacet"
 
 [lints]
 workspace = true

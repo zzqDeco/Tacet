@@ -5090,7 +5090,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5116,7 +5116,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-audio"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -5128,7 +5128,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-authoring-api"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bitflags",
  "num-rational",
@@ -5138,11 +5138,11 @@ dependencies = [
 
 [[package]]
 name = "tacet-dialect-sdk"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "tacet-dialects"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bitflags",
  "num-rational",
@@ -5156,7 +5156,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-engraving"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "flate2",
  "num-rational",
@@ -5170,7 +5170,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-format"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -5184,7 +5184,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-i18n"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -5195,7 +5195,7 @@ dependencies = [
 
 [[package]]
 name = "tacet-ir"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bitflags",
  "num-rational",

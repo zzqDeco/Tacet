@@ -2,8 +2,13 @@
 name = "tacet-audio"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories = ["multimedia::audio"]
+readme = "../../README.md"
+description = "Real-time safe cpal piano synthesizer, SoundFont (.sf2) playback, offline WAV renderer, and hardware/virtual MIDI I/O"
 
 [lints]
 workspace = true

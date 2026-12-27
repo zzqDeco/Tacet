@@ -2,8 +2,13 @@
 name = "tacet-ir"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories = ["multimedia::audio", "data-structures"]
+readme = "../../README.md"
+description = "Canonical semantic sheet music IR, exact pitch spelling, rational durations, and reversible score transactions"
 
 [lints]
 workspace = true
