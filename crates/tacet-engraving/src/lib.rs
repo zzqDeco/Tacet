@@ -30,7 +30,8 @@ pub use types::{
     HitTarget, MeasureFrameSp, MusicFontTheme, NotationViewMode, PathCmdSp, PointSp, RectSp,
 };
 pub use visual_regression::{
-    audit_engraved_score, audit_paginated_score, build_visual_torture_score, VisualViolation,
+    audit_engraved_score, audit_paginated_score, build_visual_torture_score, visual_digest,
+    VisualViolation,
 };
 
 #[cfg(test)]
@@ -511,5 +512,48 @@ mod tests {
                 "sys {si} height mismatch"
             );
         }
+    }
+
+    #[test]
+    fn visual_digest_is_deterministic_across_views_and_extracted_parts() {
+        let ode = ScoreDocument::sample_ode_to_joy();
+        let minuet = ScoreDocument::sample_minuet_two_part();
+        let torture = build_visual_torture_score();
+
+        for doc in [&ode, &minuet, &torture] {
+            for mode in [
+                NotationViewMode::Staff,
+                NotationViewMode::Jianpu,
+                NotationViewMode::Dual,
+            ] {
+                let a = engrave_score_with_view(doc, MusicFontTheme::Bravura, 92.0, mode);
+                let b = engrave_score_with_view(doc, MusicFontTheme::Bravura, 92.0, mode);
+                assert_eq!(visual_digest(&a), visual_digest(&b));
+                if mode == NotationViewMode::Staff {
+                    assert!(audit_engraved_score(doc, &a).is_empty());
+                }
+            }
+        }
+        let extracted = minuet.extract_part(1).expect("extract bass part");
+        let p_a = engrave_score_with_options(
+            &extracted,
+            MusicFontTheme::Bravura,
+            92.0,
+            EngraveOptions {
+                view_mode: NotationViewMode::Staff,
+                collapse_multimeasure_rests: true,
+            },
+        );
+        let p_b = engrave_score_with_options(
+            &extracted,
+            MusicFontTheme::Bravura,
+            92.0,
+            EngraveOptions {
+                view_mode: NotationViewMode::Staff,
+                collapse_multimeasure_rests: true,
+            },
+        );
+        assert_eq!(visual_digest(&p_a), visual_digest(&p_b));
+        assert!(audit_engraved_score(&extracted, &p_a).is_empty());
     }
 }

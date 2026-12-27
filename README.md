@@ -6,12 +6,12 @@ Tacet decouples **how you like to write music** from **what the score means** an
 
 ---
 
-## Key Highlights (`v0.4.0`)
+## Key Highlights (`v0.6.0`)
 
-- **Complete Score-Writing Superpowers (Clefs, Grand Staff, Multi-Voice, Tuplets, Repeats, Lyrics & Auto-Tie)**: Click any clef directly to cycle **Treble / Bass / Alto** (`Ctrl+Opt+C`), add/remove Grand Staff parts (`Shift+Cmd+P`), switch **Voice 1 / Voice 2** (`Opt+V`), write **tuplets** (`3{c8 d e}`, `5{...}`), **repeat barlines & volta endings** (`|:`, `:|`, `[1.`, `[2.`), inline **dynamics/articulations** (`\f`, `-.`, `->`, `--`, `-^`, or `Opt+S/A/-/F`, `Ctrl+Opt+D`), enter CJK/Latin **inline lyrics** (`Cmd+L`), select multi-measure ranges (`Shift+Click` / `Shift+Arrows` / `Cmd+A`) for phrase **Copy / Cut / Paste**, and enjoy **automatic cross-measure barline splitting with ties** when typing overflows a bar.
-- **Industry Interchange & Paginated Vector Print (`MusicXML`, `.mxl`, `MIDI`, `PDF`)**: Bidirectional **MusicXML 4.0 / compressed `.mxl`**, **Standard MIDI (`.mid`)** export & quantized import, **A4 paginated print preview** (`Opt+Cmd+P`), and **pure-vector multi-page PDF export** (`Cmd+P`) with embedded SMuFL outlines and system CJK vector fallback.
-- **Sandboxed WebAssembly Dialect Plugins (`wasmi`)**: Loads third-party `.wasm` / `.wat` authoring frontends from `~/Library/Application Support/Tacet/dialects/` inside a fuel-metered `wasmi` sandbox (supports zero-alloc Host-Import ABI and linear-memory JSON ABI), shipping **`Fixed-Do Numeric (WASM)`** (`1=C..7=B`) out of the box alongside `Lily-Relative`, `Jianpu 首调`, and `Vim Step`.
-- **Native macOS Studio Packaging & Audio**: Auto-generated high-res Bravura G-clef `.icns` icon, Finder double-click document associations (`.tacet`, `.musicxml`, `.mxl`, `.abc`, `.mid`), **`.dmg` installer**, zero-allocation **woodblock metronome** (`Opt+Cmd+K`), custom **`.sf2` SoundFont** loading, and offline **`.wav` rendering** (`Opt+Cmd+E`).
+- **Publication Engraving, Part Extraction & 6-Language Polish**: Multi-voice rest separation and simultaneous notehead 2nd/unison collision avoidance, boxed **Rehearsal Marks** (`[A]`/`[B]`), **Tremolo** slashes & **Glissando** strokes, **Part Extraction** (`⌥⌘E` / `--export-parts-pdf`) with automatic H-bar **multi-measure rest collapsing**, native **Jianpu** & synchronized **Staff + Jianpu Dual View** (`⌥⌘J`), and 100% localized 6-language UI (`zh-CN`, `en-US`, `ja-JP`, `ko-KR`, `fr-FR`, `de-DE`) + updated 7-chapter User Manual.
+- **Unified Command Palette (`⌘K` / `/`), Live MIDI Recording & Mixer**: Searchable palette for hairpins, sustain pedal, `8va`/`8vb`, grace notes, ornaments, pickups, D.C./D.S./Fine/Coda, multi-verse lyrics, smart transposition, and GM instruments. Real-time hardware **MIDI In/Out** (with virtual MIDI source for DAWs), **live MIDI recording & quantization** (`⇧⌘R`), per-part **Mute / Solo** & Rehearsal jump list inside the File Drawer (`⌘B`), atomic **20s autosave & crash recovery**, and **system-level incremental engraving** (`--benchmark`).
+- **Official Zero-Dependency WASM Dialect SDK (`tacet-dialect-sdk`)**: Ergonomic Rust SDK wrapping Tacet's fuel-metered `"tacet_host"` WASM ABI (`export_tacet_dialect!`, native stub tests, `--check-plugins` diagnostics), shipping **three** real WebAssembly dialects out of the box: **`fixed-do-wasm`**, **`guitar-tab-wasm`** (`1:0`..`6:24` EADGBE), and **`drum-grid-wasm`** (`bd`/`sn`/`hh`/`oh`/`cr`/`rd`).
+- **Three-Platform Releases & CLI Utilities**: Native builds and verified archives for **macOS (arm64 `.dmg` + Homebrew Cask `tacet.rb`)**, **Windows (x86_64 `.zip`)**, and **Linux (x86_64 `.tar.gz` with PNG icon & `install-linux.sh`)**, plus CJK PDF vector font fallback and `--batch-convert`.
 
 - **Paper-First Minimalist Multi-Tab Editor**: Clean document tab strip with content-hash dirty tracking (`●`, automatically cleared when undoing back to the saved state), native macOS Open / Save / Save As / unsaved-close dialogs, optional File Drawer (`Cmd+B`), and distraction-free Focus Mode (`Shift+Cmd+F`) with zero editing toolbar clutter.
 - **Zero-Layout-Shift Live WYSIWYM & Direct Score Interactions**:
@@ -50,7 +50,8 @@ Tacet/
     ├── tacet-format          # Lossless .tacet TOML format + ABC, MusicXML 4.0 / .mxl, and MIDI codecs
     ├── tacet-engraving       # Pure-Rust SMuFL layout engine, Alto clef, tuplets, repeats, SVG, A4 pagination & vector PDF
     ├── tacet-authoring-api   # TextDialect, ModalInputController, LensMask, InlineSessionState
-    ├── tacet-dialects        # Built-in authoring frontends + fuel-metered wasmi WASM plugin runtime (fixed-do-wasm)
+    ├── tacet-dialect-sdk     # Zero-dependency Rust SDK for authoring sandboxed WASM dialects
+    ├── tacet-dialects        # Built-in authoring frontends + wasmi plugins (fixed-do, guitar-tab, drum-grid)
     ├── tacet-i18n            # Decoupled TOML resource bundles (zh-CN, en-US, ja-JP, ko-KR, fr-FR, de-DE) & localized diagnostics
     ├── tacet-audio           # Lock-free cpal acoustic piano DSP + metronome + rustysynth SF2 + offline WAV + midir + atomic clock
     └── tacet-app             # GPUI 0.3 native multi-tab studio, .icns rasterizer & CLI (--export-svg/pdf/musicxml/mxl/midi/wav)
