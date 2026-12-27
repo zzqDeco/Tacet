@@ -132,6 +132,33 @@ pub enum HitTarget {
         part_idx: usize,
         clef: Clef,
     },
+    KeySignature {
+        part_idx: usize,
+        measure_idx: usize,
+    },
+    TimeSignature {
+        part_idx: usize,
+        measure_idx: usize,
+    },
+    ChordSymbol {
+        part_idx: usize,
+        measure_idx: usize,
+        chord_idx: usize,
+    },
+    Dynamic {
+        part_idx: usize,
+        measure_idx: usize,
+        event_id: EventId,
+    },
+    Lyric {
+        part_idx: usize,
+        measure_idx: usize,
+        verse: u8,
+    },
+    RepeatBarline {
+        part_idx: usize,
+        measure_idx: usize,
+    },
     Measure {
         part_idx: usize,
         measure_id: MeasureId,
@@ -173,12 +200,10 @@ pub struct EngravedSystem {
 }
 
 impl EngravedSystem {
-    /// Performs spatial hit-testing, prioritizing notes and clefs over surrounding measure frames.
+    /// Performs spatial hit-testing, prioritizing notes and explicit symbols over surrounding measure frames.
     pub fn hit_test(&self, pt: PointSp) -> Option<HitTarget> {
         for (rect, target) in &self.hit_regions {
-            if matches!(target, HitTarget::Note { .. } | HitTarget::Clef { .. })
-                && rect.contains(pt)
-            {
+            if !matches!(target, HitTarget::Measure { .. }) && rect.contains(pt) {
                 return Some(*target);
             }
         }

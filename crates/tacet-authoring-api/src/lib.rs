@@ -388,16 +388,25 @@ pub fn build_measure_patch_transaction(
             spec.tie_to_next = Some(draft.tie_to_next);
             spec.slur = Some(draft.slur);
         }
-        if draft.articulations.is_some() {
+        if caps.target_lens.contains(LensMask::ARTICULATIONS) {
+            spec.articulations = Some(draft.articulations.unwrap_or_default());
+        } else if draft.articulations.is_some() {
             spec.articulations = draft.articulations;
         }
-        if draft.ornaments.is_some() {
-            spec.ornaments = draft.ornaments;
+        if caps.target_lens.contains(LensMask::ORNAMENTS) {
+            spec.ornaments = Some(draft.ornaments.unwrap_or_default());
+            spec.grace_notes = Some(draft.grace_notes.clone().unwrap_or_default());
+        } else {
+            if draft.ornaments.is_some() {
+                spec.ornaments = draft.ornaments;
+            }
+            if draft.grace_notes.is_some() {
+                spec.grace_notes = draft.grace_notes.clone();
+            }
         }
-        if draft.grace_notes.is_some() {
-            spec.grace_notes = draft.grace_notes.clone();
-        }
-        if draft.dynamic.is_some() {
+        if caps.target_lens.contains(LensMask::DYNAMICS) {
+            spec.dynamic = Some(draft.dynamic);
+        } else if draft.dynamic.is_some() {
             spec.dynamic = draft.dynamic.map(Some);
         }
         // Notice: `articulations` and `dynamic` remain `None` unless explicitly provided in source,
