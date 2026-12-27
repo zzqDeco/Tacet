@@ -351,4 +351,51 @@ mod tests {
         assert_eq!(doc.parts[0].measures[0].number, 0);
         assert_eq!(doc.parts[0].measures[1].number, 1);
     }
+
+    #[test]
+    fn extract_part_and_rehearsal_mark_undo_work() {
+        let mut doc = ScoreDocument::sample_minuet_two_part();
+        let m0 = doc.parts[0].measures[0].id;
+        let mut hist = DocumentHistory::default();
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "Rehearsal A",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::SetRehearsalMark {
+                    measure: m0,
+                    mark: Some("A".to_owned()),
+                }],
+            ),
+        )
+        .expect("rehearsal mark");
+        assert_eq!(
+            doc.parts[0].measures[0].rehearsal_mark.as_deref(),
+            Some("A")
+        );
+        assert_eq!(
+            doc.parts[1].measures[0].rehearsal_mark.as_deref(),
+            Some("A")
+        );
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            1,
+            doc.parts[1].measures[0].id,
+            Ratio::new(0, 1),
+            doc.parts[1].measures[1].id,
+            Ratio::new(1, 1),
+            false,
+        );
+        let extracted = doc.extract_part(1).expect("extract part 1");
+        assert_eq!(extracted.parts.len(), 1);
+        assert_eq!(extracted.spanners.len(), 1);
+        assert_eq!(extracted.spanners[0].part_idx, 0);
+        assert_eq!(
+            extracted.parts[0].measures[0].rehearsal_mark.as_deref(),
+            Some("A")
+        );
+
+        assert!(hist.undo(&mut doc).is_some());
+        assert_eq!(doc.parts[0].measures[0].rehearsal_mark, None);
+    }
 }

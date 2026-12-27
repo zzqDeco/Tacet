@@ -23,6 +23,52 @@ pub fn engrave_score(
     font_theme: MusicFontTheme,
     viewport_width_sp: f32,
 ) -> EngravedScore {
+    engrave_score_with_mm_rests(doc, font_theme, viewport_width_sp, false)
+}
+
+/// Checks whether measure `m_idx` in a single-part score is a pure-rest bar eligible for
+/// multi-measure rest collapsing (no attrs change, repeats, volta, nav, rehearsal, chords, lyrics, or spanners).
+pub(crate) fn is_collapsible_rest_measure(doc: &ScoreDocument, m_idx: usize) -> bool {
+    if doc.parts.len() != 1 {
+        return false;
+    }
+    let Some(m) = doc.parts[0].measures.get(m_idx) else {
+        return false;
+    };
+    if m.is_pickup
+        || m.attributes_change.is_some()
+        || !m.repeat.is_empty()
+        || !m.navigation.is_empty()
+        || m.rehearsal_mark.is_some()
+        || !m.chords.is_empty()
+        || !m.lyrics.is_empty()
+    {
+        return false;
+    }
+    if doc.spanners.iter().any(|sp| {
+        let sm = doc.locate_measure(sp.start_measure).map(|(_, i)| i);
+        let em = doc.locate_measure(sp.end_measure).map(|(_, i)| i);
+        matches!((sm, em), (Some(s), Some(e)) if m_idx >= s && m_idx <= e)
+    }) {
+        return false;
+    }
+    if m.voices.len() != 1 || m.voices[0].events.is_empty() {
+        return false;
+    }
+    m.voices[0].events.iter().all(|&eid| {
+        doc.events
+            .get(eid)
+            .is_some_and(|e| matches!(e.kind, EventKind::Rest) && e.dynamic.is_none())
+    })
+}
+
+/// Runs the staff layout pipeline with optional multi-measure rest collapsing for extracted parts.
+pub fn engrave_score_with_mm_rests(
+    doc: &ScoreDocument,
+    font_theme: MusicFontTheme,
+    viewport_width_sp: f32,
+    collapse_multimeasure_rests: bool,
+) -> EngravedScore {
     let metrics = EngravingMetrics::from_theme(font_theme);
     let usable_width = viewport_width_sp.max(36.0);
     let measure_count = doc.measure_count();
@@ -59,7 +105,7 @@ pub fn engrave_score(
     // Stage 3 & 4: Two-pass collision-free geometry & DisplayList generation per system.
     let mut systems = Vec::with_capacity(system_ranges.len());
     for (sys_idx, range) in system_ranges.into_iter().enumerate() {
-        let sys = build_system(
+        let mut sys = build_system(
             doc,
             font_theme,
             &metrics,
@@ -70,6 +116,9 @@ pub fn engrave_score(
             usable_width,
             measure_count,
         );
+        if collapse_multimeasure_rests && doc.parts.len() == 1 {
+            collapse_mm_rests_in_system(doc, &mut sys);
+        }
         systems.push(sys);
     }
 
@@ -80,6 +129,80 @@ pub fn engrave_score(
         viewport_width_sp: usable_width,
         systems,
         total_quarter_beats: running_quarters,
+    }
+}
+
+/// Replaces consecutive pure-rest measure runs inside a system with a single H-bar multi-measure rest.
+fn collapse_mm_rests_in_system(doc: &ScoreDocument, sys: &mut EngravedSystem) {
+    let range = sys.measure_range.clone();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut m = range.start;
+    while m < range.end {
+        if is_collapsible_rest_measure(doc, m) {
+            let start = m;
+            while m < range.end && is_collapsible_rest_measure(doc, m) {
+                m += 1;
+            }
+            if m - start >= 2 {
+                runs.push((start, m));
+            }
+        } else {
+            m += 1;
+        }
+    }
+    if runs.is_empty() {
+        return;
+    }
+    for (start_m, end_m) in runs {
+        let Some(f_start) = sys.measure_frame(0, start_m) else {
+            continue;
+        };
+        let Some(f_end) = sys.measure_frame(0, end_m - 1) else {
+            continue;
+        };
+        let run_count = end_m - start_m;
+        let x0 = f_start.bounds_sp.x;
+        let x1 = f_end.bounds_sp.x + f_end.bounds_sp.w;
+        let staff_top = f_start.staff_top_y_sp;
+        let run_event_ids: std::collections::HashSet<EventId> = (start_m..end_m)
+            .flat_map(|mi| doc.parts[0].measures[mi].voices[0].events.iter().copied())
+            .collect();
+        // Remove individual rest glyphs in this run so the H-bar stands cleanly.
+        sys.primitives.retain(|p| match p {
+            DrawPrimitive::SmuflGlyph {
+                event_id: Some(eid),
+                ..
+            } => !run_event_ids.contains(eid),
+            _ => true,
+        });
+        let bar_x0 = (x0 + 1.1).min(x1 - 1.5);
+        let bar_x1 = (x1 - 1.1).max(bar_x0 + 1.5);
+        let mid_y = staff_top + 2.0;
+        sys.primitives.push(DrawPrimitive::Rect {
+            rect_sp: RectSp::new(bar_x0, mid_y - 0.35, bar_x1 - bar_x0, 0.7),
+            role: ColorRole::Ink,
+            pixel_snap_y: false,
+        });
+        sys.primitives.push(DrawPrimitive::Rect {
+            rect_sp: RectSp::new(bar_x0, mid_y - 1.0, 0.16, 2.0),
+            role: ColorRole::Ink,
+            pixel_snap_y: false,
+        });
+        sys.primitives.push(DrawPrimitive::Rect {
+            rect_sp: RectSp::new(bar_x1 - 0.16, mid_y - 1.0, 0.16, 2.0),
+            role: ColorRole::Ink,
+            pixel_snap_y: false,
+        });
+        let count_str = run_count.to_string();
+        let cw = estimate_text_width_sp(&count_str, 1.55);
+        sys.primitives.push(DrawPrimitive::TextLabel {
+            pos_sp: PointSp::new((bar_x0 + bar_x1 - cw) * 0.5, staff_top - 0.45),
+            text: count_str,
+            size_sp: 1.55,
+            bold: true,
+            italic: false,
+            role: ColorRole::Ink,
+        });
     }
 }
 
@@ -482,6 +605,12 @@ struct PendingLyricLabel {
 }
 
 #[derive(Clone)]
+struct PendingRehearsalMark {
+    x_sp: f32,
+    label: String,
+}
+
+#[derive(Clone)]
 struct PendingNavMark {
     x_sp: f32,
     mark: NavigationMark,
@@ -630,6 +759,7 @@ fn build_system(
     let mut part_dynamics: Vec<Vec<PendingDynamicLabel>> = vec![Vec::new(); part_count];
     let mut part_lyrics: Vec<Vec<PendingLyricLabel>> = vec![Vec::new(); part_count];
     let mut part_navs: Vec<Vec<PendingNavMark>> = vec![Vec::new(); part_count];
+    let mut part_rehearsals: Vec<PendingRehearsalMark> = Vec::new();
     let mut part_spanners: Vec<Vec<PendingSpannerSlice>> = vec![Vec::new(); part_count];
     let mut part_min_y: Vec<f32> = vec![-0.4; part_count];
     let mut part_max_y: Vec<f32> = vec![STAFF_HEIGHT_SP + 0.4; part_count];
@@ -819,8 +949,19 @@ fn build_system(
                 }
             }
 
+            // Queue rehearsal mark (e.g. boxed [A], [B]) on Part 0.
+            if p_idx == 0 {
+                if let Some(reh) = &measure.rehearsal_mark {
+                    part_rehearsals.push(PendingRehearsalMark {
+                        x_sp: ml.x_start + 0.35,
+                        label: reh.clone(),
+                    });
+                }
+            }
+
             let voice_count = measure.voices.len();
             let mut pending_fermatas: Vec<PendingFermata> = Vec::new();
+            let mut v0_note_positions: HashMap<MusicalDuration, Vec<i32>> = HashMap::new();
 
             for (v_idx, voice) in measure.voices.iter().enumerate() {
                 let mut offset = Ratio::new(0, 1);
@@ -868,7 +1009,16 @@ fn build_system(
 
                     match &ev.kind {
                         EventKind::Rest => {
-                            let (glyph, y_sp) = rest_glyph_and_y(base_denom, 0.0);
+                            let rest_y_offset = if voice_count > 1 {
+                                if v_idx == 0 {
+                                    -1.0
+                                } else {
+                                    1.0
+                                }
+                            } else {
+                                0.0
+                            };
+                            let (glyph, y_sp) = rest_glyph_and_y(base_denom, rest_y_offset);
                             p_prims.push(DrawPrimitive::SmuflGlyph {
                                 pos_sp: PointSp::new(x, y_sp),
                                 glyph,
@@ -880,7 +1030,10 @@ fn build_system(
                             if dots > 0 {
                                 for d in 0..dots {
                                     p_prims.push(DrawPrimitive::SmuflGlyph {
-                                        pos_sp: PointSp::new(x + 1.35 + (d as f32) * 0.55, 1.5),
+                                        pos_sp: PointSp::new(
+                                            x + 1.35 + (d as f32) * 0.55,
+                                            1.5 + rest_y_offset,
+                                        ),
                                         glyph: Glyph::AugmentationDot,
                                         codepoint: Glyph::AugmentationDot.codepoint(),
                                         scale: 1.0,
@@ -956,18 +1109,42 @@ fn build_system(
                             }
 
                             let mut head_xs = Vec::with_capacity(pitches.len());
-                            let mut min_head_x = x;
-                            let mut max_head_right = x + head_w;
-                            for (k, _) in pitches.iter().enumerate() {
-                                let hx = if displaced[k] {
-                                    if stem_up {
-                                        x + head_w - metrics.stem_thickness
-                                    } else {
-                                        x - head_w + metrics.stem_thickness
-                                    }
+                            let v_shift = if voice_count > 1 && v_idx > 0 {
+                                let collides =
+                                    v0_note_positions.get(&offset).is_some_and(|v0_ps| {
+                                        pitches.iter().any(|p| {
+                                            let vp = vis_pos(*p);
+                                            v0_ps.iter().any(|&p0| (vp - p0).abs() <= 1)
+                                        })
+                                    });
+                                if collides {
+                                    head_w - metrics.stem_thickness
                                 } else {
-                                    x
-                                };
+                                    0.0
+                                }
+                            } else {
+                                0.0
+                            };
+                            if v_idx == 0 {
+                                let entry = v0_note_positions.entry(offset).or_default();
+                                for p in &pitches {
+                                    entry.push(vis_pos(*p));
+                                }
+                            }
+                            let mut min_head_x = x + v_shift;
+                            let mut max_head_right = x + v_shift + head_w;
+                            for (k, _) in pitches.iter().enumerate() {
+                                let hx = x
+                                    + v_shift
+                                    + if displaced[k] {
+                                        if stem_up {
+                                            head_w - metrics.stem_thickness
+                                        } else {
+                                            -head_w + metrics.stem_thickness
+                                        }
+                                    } else {
+                                        0.0
+                                    };
                                 min_head_x = min_head_x.min(hx);
                                 max_head_right = max_head_right.max(hx + head_w);
                                 head_xs.push(hx);
@@ -1255,9 +1432,19 @@ fn build_system(
 
                             let beat_unit = time.beat_unit();
                             let beat_bucket = (offset / beat_unit).to_integer();
+                            let tremolo_strokes = if ev.ornaments.contains(OrnamentSet::TREMOLO_3) {
+                                3
+                            } else if ev.ornaments.contains(OrnamentSet::TREMOLO_2) {
+                                2
+                            } else if ev.ornaments.contains(OrnamentSet::TREMOLO_1) {
+                                1
+                            } else {
+                                0
+                            };
+                            let has_glissando = ev.ornaments.contains(OrnamentSet::GLISSANDO);
                             placed_events.push(PlacedNoteInfo {
                                 event_id: ev_id,
-                                x,
+                                x: x + v_shift,
                                 head_w,
                                 top_y,
                                 bot_y,
@@ -1267,6 +1454,8 @@ fn build_system(
                                 stem_up,
                                 tuplet: tuplet_info,
                                 has_fermata: ev.articulations.contains(ArticulationSet::FERMATA),
+                                tremolo_strokes,
+                                has_glissando,
                                 stem_tip_y: if stem_up { top_y - 3.5 } else { bot_y + 3.5 },
                                 is_beamed: false,
                             });
@@ -1279,6 +1468,55 @@ fn build_system(
                 // Draw stems, flags, and beat-grouped beams (recording actual stem tips & beam flags).
                 draw_stems_and_beams(p_prims, metrics, &mut placed_events, voice_count > 1, v_idx);
                 draw_tuplet_markings(p_prims, &placed_events);
+
+                // Draw tremolo slashes and glissando lines for ornamented notes.
+                for (ni, n) in placed_events.iter().enumerate() {
+                    if n.tremolo_strokes > 0 && n.base_denom >= 2 {
+                        let trem_glyph = match n.tremolo_strokes {
+                            1 => Glyph::Tremolo1,
+                            2 => Glyph::Tremolo2,
+                            _ => Glyph::Tremolo3,
+                        };
+                        let sx = if n.stem_up {
+                            n.x + metrics.stem_up_se.0.min(n.head_w) - metrics.stem_thickness
+                        } else {
+                            n.x + metrics.stem_down_nw.0
+                        };
+                        let mid_stem_y = if n.stem_up {
+                            n.top_y - 1.75
+                        } else {
+                            n.bot_y + 1.75
+                        };
+                        p_prims.push(DrawPrimitive::SmuflGlyph {
+                            pos_sp: PointSp::new(sx, mid_stem_y),
+                            glyph: trem_glyph,
+                            codepoint: trem_glyph.codepoint(),
+                            scale: 0.92,
+                            role: ColorRole::Ink,
+                            event_id: Some(n.event_id),
+                        });
+                    }
+                    if n.has_glissando {
+                        if let Some(next_n) = placed_events.get(ni + 1) {
+                            let x0 = n.x + n.head_w + 0.25;
+                            let y0 = (n.top_y + n.bot_y) * 0.5;
+                            let x1 = (next_n.x - 0.35).max(x0 + 0.6);
+                            let y1 = (next_n.top_y + next_n.bot_y) * 0.5;
+                            let cmds = vec![
+                                PathCmdSp::MoveTo(PointSp::new(x0, y0 - 0.08)),
+                                PathCmdSp::LineTo(PointSp::new(x1, y1 - 0.08)),
+                                PathCmdSp::LineTo(PointSp::new(x1, y1 + 0.08)),
+                                PathCmdSp::LineTo(PointSp::new(x0, y0 + 0.08)),
+                                PathCmdSp::Close,
+                            ];
+                            p_prims.push(DrawPrimitive::FilledPath {
+                                commands: cmds,
+                                role: ColorRole::Ink,
+                                event_id: Some(n.event_id),
+                            });
+                        }
+                    }
+                }
 
                 // Queue Fermatas with exact stem-tip clearance so they always float above staff + stems.
                 for n in &placed_events {
@@ -1649,6 +1887,47 @@ fn build_system(
             part_min_y[0] = nav_top;
         }
 
+        // 8. Boxed Rehearsal Marks lane (`[A]`, `[B]`, ...) strictly above navigation/volta.
+        if p_idx == 0 && !part_rehearsals.is_empty() {
+            let box_h = 1.65;
+            let box_top = part_min_y[0].min(-1.5) - 2.1;
+            for reh in &part_rehearsals {
+                let text_w = estimate_text_width_sp(&reh.label, 1.15);
+                let box_w = (text_w + 0.9).max(1.65);
+                let bx = reh.x_sp;
+                let border = 0.13;
+                p_prims.push(DrawPrimitive::Rect {
+                    rect_sp: RectSp::new(bx, box_top, box_w, border),
+                    role: ColorRole::Ink,
+                    pixel_snap_y: true,
+                });
+                p_prims.push(DrawPrimitive::Rect {
+                    rect_sp: RectSp::new(bx, box_top + box_h - border, box_w, border),
+                    role: ColorRole::Ink,
+                    pixel_snap_y: true,
+                });
+                p_prims.push(DrawPrimitive::Rect {
+                    rect_sp: RectSp::new(bx, box_top, border, box_h),
+                    role: ColorRole::Ink,
+                    pixel_snap_y: false,
+                });
+                p_prims.push(DrawPrimitive::Rect {
+                    rect_sp: RectSp::new(bx + box_w - border, box_top, border, box_h),
+                    role: ColorRole::Ink,
+                    pixel_snap_y: false,
+                });
+                p_prims.push(DrawPrimitive::TextLabel {
+                    pos_sp: PointSp::new(bx + (box_w - text_w) * 0.5, box_top + 1.25),
+                    text: reh.label.clone(),
+                    size_sp: 1.15,
+                    bold: true,
+                    italic: false,
+                    role: ColorRole::Ink,
+                });
+            }
+            part_min_y[0] = box_top - 0.35;
+        }
+
         // Measure number above the Clef on systems after System 0 (skipping pickup bar number 0!).
         let first_m_num = doc
             .parts
@@ -1921,6 +2200,8 @@ struct PlacedNoteInfo {
     stem_up: bool,
     tuplet: Option<(u8, u8)>,
     has_fermata: bool,
+    tremolo_strokes: u8,
+    has_glissando: bool,
     stem_tip_y: f32,
     is_beamed: bool,
 }

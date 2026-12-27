@@ -22,10 +22,7 @@ use tacet_authoring_api::{InlineSessionState, TextDialect};
 use tacet_dialects::{
     default_plugin_dir, seed_default_plugins_in_dir, DialectRegistry, VimStepController,
 };
-use tacet_engraving::{
-    engrave_score_with_view, render_to_pdf_with_view, EngravedScore, NotationViewMode,
-    PageLayoutConfig,
-};
+use tacet_engraving::{EngravedScore, NotationViewMode, PageLayoutConfig};
 use tacet_format::{export_midi, export_musicxml, export_mxl};
 use tacet_i18n::{bundle, Locale};
 use tacet_ir::{ArticulationSet, ScoreDocument};
@@ -388,22 +385,54 @@ impl TacetStudio {
         let view_mode = self.notation_view;
 
         let tab = self.active_tab_mut();
-        if let Some((rev, th, q, vm, ref cached)) = tab.engraved_cache {
-            if rev == tab.doc_revision && th == theme && q == quantized && vm == view_mode {
+        let focused = tab
+            .focused_part_idx
+            .filter(|&p| p < tab.document.parts.len());
+        tab.focused_part_idx = focused;
+        if let Some((rev, th, q, vm, fp, ref cached)) = tab.engraved_cache {
+            if rev == tab.doc_revision
+                && th == theme
+                && q == quantized
+                && vm == view_mode
+                && fp == focused
+            {
                 return cached.clone();
             }
         }
-        let engraved = Arc::new(engrave_score_with_view(
-            &tab.document,
-            theme.music_font_theme(),
-            width_sp,
+        let opts = tacet_engraving::EngraveOptions {
             view_mode,
-        ));
+            collapse_multimeasure_rests: focused.is_some(),
+        };
+        let engraved = if let Some(p_idx) = focused {
+            if let Some(part_doc) = tab.document.extract_part(p_idx) {
+                Arc::new(tacet_engraving::engrave_score_with_options(
+                    &part_doc,
+                    theme.music_font_theme(),
+                    width_sp,
+                    opts,
+                ))
+            } else {
+                Arc::new(tacet_engraving::engrave_score_with_options(
+                    &tab.document,
+                    theme.music_font_theme(),
+                    width_sp,
+                    opts,
+                ))
+            }
+        } else {
+            Arc::new(tacet_engraving::engrave_score_with_options(
+                &tab.document,
+                theme.music_font_theme(),
+                width_sp,
+                opts,
+            ))
+        };
         tab.engraved_cache = Some((
             tab.doc_revision,
             theme,
             quantized,
             view_mode,
+            focused,
             engraved.clone(),
         ));
         engraved
@@ -1140,20 +1169,76 @@ impl Render for TacetStudio {
             }))
             .on_action(cx.listener(|this, _: &ExportPdfAction, window, cx| {
                 let vm = this.notation_view;
+                let focused = this.active_tab().focused_part_idx;
                 this.export_binary_dialog(
                     "pdf",
                     "PDF",
                     move |doc, theme, _, _| {
-                        Ok(render_to_pdf_with_view(
-                            doc,
-                            theme.music_font_theme(),
-                            PageLayoutConfig::default(),
-                            vm,
-                        ))
+                        let opts = tacet_engraving::EngraveOptions {
+                            view_mode: vm,
+                            collapse_multimeasure_rests: focused.is_some(),
+                        };
+                        if let Some(p_idx) = focused.and_then(|p| doc.extract_part(p)) {
+                            Ok(tacet_engraving::render_to_pdf_with_options(
+                                &p_idx,
+                                theme.music_font_theme(),
+                                PageLayoutConfig::default(),
+                                opts,
+                            ))
+                        } else {
+                            Ok(tacet_engraving::render_to_pdf_with_options(
+                                doc,
+                                theme.music_font_theme(),
+                                PageLayoutConfig::default(),
+                                opts,
+                            ))
+                        }
                     },
                     window,
                     cx,
                 );
+            }))
+            .on_action(cx.listener(|this, _: &ExportAllPartsPdfAction, _, cx| {
+                let doc = this.active_tab().document.clone();
+                let theme = this.theme.music_font_theme();
+                let vm = this.notation_view;
+                let out_dir = this
+                    .active_tab()
+                    .file_path
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| std::env::temp_dir().join("tacet-parts"));
+                let _ = std::fs::create_dir_all(&out_dir);
+                let mut exported = 0usize;
+                for p_idx in 0..doc.parts.len() {
+                    if let Some(part_doc) = doc.extract_part(p_idx) {
+                        let safe_name = doc.parts[p_idx]
+                            .name
+                            .chars()
+                            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+                            .collect::<String>();
+                        let path = out_dir.join(format!("part-{}-{}.pdf", p_idx + 1, safe_name));
+                        let pdf = tacet_engraving::render_to_pdf_with_options(
+                            &part_doc,
+                            theme,
+                            PageLayoutConfig::default(),
+                            tacet_engraving::EngraveOptions {
+                                view_mode: vm,
+                                collapse_multimeasure_rests: true,
+                            },
+                        );
+                        if std::fs::write(&path, pdf).is_ok() {
+                            exported += 1;
+                        }
+                    }
+                }
+                let b = bundle(this.locale);
+                this.status_toast = b.notice_exported(
+                    "Parts PDF",
+                    &format!("{exported} parts -> {}", out_dir.display()),
+                );
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ExportMusicXmlAction, window, cx| {
                 this.export_binary_dialog(
@@ -1374,6 +1459,22 @@ impl Render for TacetStudio {
                     cx.notify();
                 }),
             )
+            .on_action(cx.listener(|this, _: &CyclePartViewAction, window, cx| {
+                let part_count = this.active_tab().document.parts.len();
+                let next = match this.active_tab().focused_part_idx {
+                    None if part_count > 0 => Some(0),
+                    Some(i) if i + 1 < part_count => Some(i + 1),
+                    _ => None,
+                };
+                let tab = this.active_tab_mut();
+                tab.focused_part_idx = next;
+                if let Some(p) = next {
+                    tab.selection.part_idx = p;
+                }
+                this.bump_doc_revision(window);
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &TogglePageViewAction, _, cx| {
                 this.page_view_mode = !this.page_view_mode;
                 if this.page_view_mode {

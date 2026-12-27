@@ -72,6 +72,13 @@ toggle_sidebar = "Panneau des fichiers"
 toggle_focus_mode = "Mode concentration"
 toggle_source_view = "Vue source projetée"
 toggle_page_view = "Aperçu imprimé A4"
+command_palette = "Palette de commandes…"
+export_parts_pdf = "Exporter toutes les parties (PDF)…"
+notation_view_staff = "Affichage : Portée standard"
+notation_view_jianpu = "Affichage : Jianpu"
+notation_view_dual = "Affichage : Portée + Jianpu"
+part_view_full = "Vue partie : Partition complète"
+part_view_prefix = "Vue partie"
 cycle_theme = "Changer de thème"
 zoom_in = "Zoom avant"
 zoom_out = "Zoom arrière"
@@ -81,6 +88,11 @@ play_from_start = "Lire depuis le début"
 toggle_metronome = "Métronome"
 load_soundfont = "Charger un SoundFont (.sf2)…"
 use_builtin_piano = "Piano acoustique intégré"
+toggle_midi_record = "Enregistrer MIDI matériel"
+midi_in_auto = "MIDI Entrée : Auto (matériel)"
+midi_out_disabled = "MIDI Sortie : Désactivée"
+midi_out_virtual = "MIDI Sortie : Tacet Virtuel (DAW)"
+refresh_midi_ports = "Actualiser les ports MIDI"
 switch_language = "Changer la langue de l'interface"
 quit = "Quitter Tacet"
 
@@ -371,4 +383,11 @@ table = [
     ["⇧⌘L", "Faire défiler les 6 langues de l'interface en direct"],
     ["⌘? / F1", "Ouvrir / fermer À propos de Tacet et le manuel"],
     ["⌘Q", "Quitter Tacet"],
+]
+
+[[manual.sections]]
+heading = "Palette de commandes, double vue, parties et MIDI (v0.5–v0.6)"
+paragraphs = [
+    "Appuyez sur ⌘K (ou / sur la partition) pour ouvrir la palette de commandes : soufflets, pédale, lignes d'octave, ornements (trémolo, glissando), repères de répétition, anacrouse, D.C./D.S./Coda, paroles multi-couplets, instruments GM et transposition intelligente.",
+    "Appuyez sur ⌥⌘J pour alterner entre Portée, Jianpu et Double vue synchronisée, et ⌥⌘E pour basculer entre partition complète et parties séparées (pauses multi-mesures regroupées). Le menu Lecture gère les entrées/sorties MIDI et l'enregistrement (⌥⌘R).",
 ]

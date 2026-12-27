@@ -72,6 +72,13 @@ toggle_sidebar = "Datei-Seitenleiste"
 toggle_focus_mode = "Fokusmodus"
 toggle_source_view = "Projizierte Quellansicht"
 toggle_page_view = "A4-Druckvorschau"
+command_palette = "Befehlspalette…"
+export_parts_pdf = "Alle Stimmen exportieren (PDF)…"
+notation_view_staff = "Notation: Fünfliniensystem"
+notation_view_jianpu = "Notation: Jianpu"
+notation_view_dual = "Notation: System + Jianpu"
+part_view_full = "Stimmenansicht: Gesamtpartitur"
+part_view_prefix = "Stimmenansicht"
 cycle_theme = "Design wechseln"
 zoom_in = "Vergrößern"
 zoom_out = "Verkleinern"
@@ -81,6 +88,11 @@ play_from_start = "Ab Takt 1 abspielen"
 toggle_metronome = "Metronom-Klick"
 load_soundfont = "SoundFont (.sf2) laden…"
 use_builtin_piano = "Integriertes Klavier verwenden"
+toggle_midi_record = "Hardware-MIDI aufnehmen"
+midi_in_auto = "MIDI-Eingang: Auto (Hardware)"
+midi_out_disabled = "MIDI-Ausgang: Aus"
+midi_out_virtual = "MIDI-Ausgang: Tacet Virtuell (DAW)"
+refresh_midi_ports = "MIDI-Ports aktualisieren"
 switch_language = "Oberflächensprache wechseln"
 quit = "Tacet beenden"
 
@@ -371,4 +383,11 @@ table = [
     ["⇧⌘L", "Alle 6 UI-Sprachen live durchschalten"],
     ["⌘? / F1", "Über Tacet & Benutzerhandbuch öffnen / schließen"],
     ["⌘Q", "Tacet beenden"],
+]
+
+[[manual.sections]]
+heading = "Befehlspalette, Doppelansicht, Stimmen & MIDI (v0.5–v0.6)"
+paragraphs = [
+    "Drücken Sie ⌘K (oder / auf der Partitur), um die Befehlspalette zu öffnen: Dynamikgabeln, Pedal, Oktavierungslinien, Verzierungen (inkl. Tremolo & Glissando), Studienziffern, Auftakt, D.C./D.S./Coda, mehrstrophige Texte, GM-Instrumente und intelligente Transposition.",
+    "Mit ⌥⌘J wechseln Sie zwischen Fünfliniensystem, Jianpu und synchronisierter Doppelansicht; mit ⌥⌘E zwischen Gesamtpartitur und Einzelstimmen (Mehrtaktpausen). Im Wiedergabe-Menü finden Sie MIDI-Eingang, virtuellen/Hardware-MIDI-Ausgang sowie MIDI-Aufnahme (⌥⌘R).",
 ]

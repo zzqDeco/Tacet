@@ -72,6 +72,13 @@ toggle_sidebar = "파일 사이드바"
 toggle_focus_mode = "집중 모드"
 toggle_source_view = "전체 소스 보기"
 toggle_page_view = "A4 인쇄 페이지 미리 보기"
+command_palette = "명령 팔레트…"
+export_parts_pdf = "모든 파트보 내보내기 (PDF)…"
+notation_view_staff = "악보 보기: 오선보"
+notation_view_jianpu = "악보 보기: 숫자보 (간보)"
+notation_view_dual = "악보 보기: 오선보 + 숫자보"
+part_view_full = "파트 보기: 총보"
+part_view_prefix = "파트 보기"
 cycle_theme = "테마 순환 전환"
 zoom_in = "악보 확대"
 zoom_out = "악보 축소"
@@ -81,6 +88,11 @@ play_from_start = "첫 마디부터 재생"
 toggle_metronome = "메트로놈 클릭"
 load_soundfont = "SoundFont (.sf2) 불러오기…"
 use_builtin_piano = "내장 어쿠스틱 피아노 사용"
+toggle_midi_record = "하드웨어 MIDI 녹음"
+midi_in_auto = "MIDI 입력: 자동 (하드웨어 우선)"
+midi_out_disabled = "MIDI 출력: 사용 안 함"
+midi_out_virtual = "MIDI 출력: Tacet 가상 MIDI (DAW)"
+refresh_midi_ports = "MIDI 포트 새로 고침"
 switch_language = "인터페이스 언어 전환"
 quit = "Tacet 종료"
 
@@ -371,4 +383,11 @@ table = [
     ["⇧⌘L", "6개 UI 언어 실시간 순환 전환"],
     ["⌘? / F1", "Tacet 정보 및 사용자 매뉴얼 열기 / 닫기"],
     ["⌘Q", "Tacet 종료"],
+]
+
+[[manual.sections]]
+heading = "명령 팔레트, 이중 보기, 파트보 및 MIDI 입출력 (v0.5–v0.6)"
+paragraphs = [
+    "⌘K(또는 캔버스에서 /)로 명령 팔레트를 열어 크레센도/디미누엔도, 페달, 옥타브 기호, 꾸밈음(트레몰로·글리산도 포함), 리허설 마크, 못갖춘마디, D.C./D.S./Coda, 다절 가사, GM 악기 및 스마트 조옮김을 빠르게 실행할 수 있습니다.",
+    "⌥⌘J로 오선보·숫자보(간보)·동시 보기를 전환하고, ⌥⌘E로 총보와 개별 파트보(연속 쉼표 자동 병합)를 전환합니다. 재생 메뉴에서 MIDI 입력, 가상/하드웨어 MIDI 출력 및 실시간 녹음(⌥⌘R)을 설정할 수 있습니다.",
 ]

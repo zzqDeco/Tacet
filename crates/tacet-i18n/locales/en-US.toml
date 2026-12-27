@@ -72,6 +72,13 @@ toggle_sidebar = "File Drawer"
 toggle_focus_mode = "Focus Mode"
 toggle_source_view = "Projected Source View"
 toggle_page_view = "A4 Paginated Print View"
+command_palette = "Command Palette…"
+export_parts_pdf = "Export All Parts (PDF)…"
+notation_view_staff = "Notation View: Five-Line Staff"
+notation_view_jianpu = "Notation View: Jianpu"
+notation_view_dual = "Notation View: Staff + Jianpu Dual"
+part_view_full = "Part View: Full Score"
+part_view_prefix = "Part View"
 cycle_theme = "Cycle Theme"
 zoom_in = "Zoom In"
 zoom_out = "Zoom Out"
@@ -79,8 +86,13 @@ zoom_reset = "Actual Size (100%)"
 play_stop = "Play / Stop"
 play_from_start = "Play from Beginning"
 toggle_metronome = "Metronome Click"
+toggle_midi_record = "Record Hardware MIDI"
 load_soundfont = "Load SoundFont (.sf2)…"
 use_builtin_piano = "Use Built-in Acoustic Piano"
+midi_in_auto = "MIDI In: Auto / Hardware First"
+midi_out_disabled = "MIDI Out: Disabled"
+midi_out_virtual = "MIDI Out: Tacet Virtual MIDI (DAW)"
+refresh_midi_ports = "Refresh MIDI Ports"
 switch_language = "Cycle Interface Language"
 quit = "Quit Tacet"
 
@@ -371,4 +383,11 @@ table = [
     ["⇧⌘L", "Cycle all 6 UI languages live"],
     ["⌘? / F1", "Open / close About Tacet & User Manual"],
     ["⌘Q", "Quit Tacet"],
+]
+
+[[manual.sections]]
+heading = "Command Palette, Dual View, Parts & MIDI I/O (v0.5–v0.6)"
+paragraphs = [
+    "Press ⌘K (or / on the canvas) to open the searchable Command Palette for hairpins, sustain pedal, ottava lines (8va/8vb), grace notes, ornaments (trill, mordent, turn, arpeggio, tremolo, glissando), rehearsal marks ([A]/[B]), pickup bars, D.C./D.S./Fine/Coda, multi-verse lyrics, GM instruments, and smart transposition.",
+    "Press ⌥⌘J to cycle Five-Line Staff, native Jianpu, and synchronized Staff + Jianpu Dual View across canvas, A4 print preview, SVG, and PDF. Press ⌥⌘E to switch between Full Score and individual extracted parts with automatic multi-measure rest collapsing. Use the Playback menu to select hardware MIDI In, virtual/hardware MIDI Out for DAWs, and live MIDI recording (⌥⌘R).",
 ]

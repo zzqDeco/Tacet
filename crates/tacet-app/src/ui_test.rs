@@ -1396,6 +1396,37 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "Command Palette 'gm_violin' must set active part GM program to 40",
                 );
 
+                // Stage 16: Wave A — Rehearsal mark, Tremolo, Glissando & Part Extraction cycling
+                studio.update(cx, |s, cx| {
+                    s.execute_palette_command("rehearsal_a", window, cx);
+                    s.execute_palette_command("orn_tremolo", window, cx);
+                    s.execute_palette_command("orn_glissando", window, cx);
+                });
+                assert_cond(
+                    studio.read(cx).active_tab().document.parts[0].measures[0]
+                        .rehearsal_mark
+                        .as_deref()
+                        == Some("A"),
+                    "Command Palette 'rehearsal_a' must set rehearsal mark A",
+                );
+                dispatch_studio_action(
+                    &studio,
+                    &crate::studio::CyclePartViewAction,
+                    window,
+                    cx,
+                );
+                assert_cond(
+                    studio.read(cx).active_tab().focused_part_idx == Some(0),
+                    "CyclePartViewAction must focus part 0",
+                );
+                let _eng_part = studio.update(cx, |s, _| s.ensure_engraved(1200.0));
+                dispatch_studio_action(
+                    &studio,
+                    &crate::studio::CyclePartViewAction,
+                    window,
+                    cx,
+                );
+
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(

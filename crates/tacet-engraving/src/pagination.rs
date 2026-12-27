@@ -2,9 +2,8 @@
 
 use tacet_ir::ScoreDocument;
 
-use crate::jianpu_layout::engrave_score_with_view;
-use crate::layout::engrave_score;
-use crate::types::{EngravedSystem, MusicFontTheme, NotationViewMode};
+use crate::jianpu_layout::engrave_score_with_options;
+use crate::types::{EngraveOptions, EngravedSystem, MusicFontTheme, NotationViewMode};
 
 /// Standard printable sheet music paper dimensions in typographic points (`1 pt = 1/72 in`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,14 +71,28 @@ pub fn paginate_score_with_view(
     cfg: PageLayoutConfig,
     view_mode: NotationViewMode,
 ) -> Vec<EngravedPage> {
+    paginate_score_with_options(
+        doc,
+        font_theme,
+        cfg,
+        EngraveOptions {
+            view_mode,
+            collapse_multimeasure_rests: false,
+        },
+    )
+}
+
+/// Engraves and paginates `doc` using full `EngraveOptions` (including multi-measure rest collapsing).
+pub fn paginate_score_with_options(
+    doc: &ScoreDocument,
+    font_theme: MusicFontTheme,
+    cfg: PageLayoutConfig,
+    opts: EngraveOptions,
+) -> Vec<EngravedPage> {
     let (width_pt, height_pt) = cfg.page_size.dimensions_pt();
     let content_w_pt = (width_pt - 2.0 * cfg.margin_pt).max(200.0);
     let viewport_w_sp = content_w_pt / cfg.pt_per_sp.max(1.0);
-    let engraved = if view_mode == NotationViewMode::Staff {
-        engrave_score(doc, font_theme, viewport_w_sp)
-    } else {
-        engrave_score_with_view(doc, font_theme, viewport_w_sp, view_mode)
-    };
+    let engraved = engrave_score_with_options(doc, font_theme, viewport_w_sp, opts);
 
     let first_header_pt = 64.0f32;
     let cont_header_pt = 24.0f32;

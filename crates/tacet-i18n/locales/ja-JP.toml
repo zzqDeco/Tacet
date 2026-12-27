@@ -72,6 +72,13 @@ toggle_sidebar = "ファイルサイドバー"
 toggle_focus_mode = "フォーカスモード"
 toggle_source_view = "全譜ソースビュー"
 toggle_page_view = "A4 印刷ページプレビュー"
+command_palette = "コマンドパレット…"
+export_parts_pdf = "全パート譜を書き出し (PDF)…"
+notation_view_staff = "楽譜表示：五線譜"
+notation_view_jianpu = "楽譜表示：数字譜 (簡譜)"
+notation_view_dual = "楽譜表示：五線譜 + 数字譜"
+part_view_full = "パート表示：総譜"
+part_view_prefix = "パート表示"
 cycle_theme = "テーマを切り替え"
 zoom_in = "譜面を拡大"
 zoom_out = "譜面を縮小"
@@ -81,6 +88,11 @@ play_from_start = "第 1 小節から再生"
 toggle_metronome = "メトロノームクリック"
 load_soundfont = "SoundFont (.sf2) を読み込む…"
 use_builtin_piano = "内蔵アコースティックピアノに戻す"
+toggle_midi_record = "MIDI 録音を開始 / 停止"
+midi_in_auto = "MIDI 入力：自動（ハードウェア優先）"
+midi_out_disabled = "MIDI 出力：無効"
+midi_out_virtual = "MIDI 出力：Tacet 仮想 MIDI (DAW)"
+refresh_midi_ports = "MIDI ポートを更新"
 switch_language = "表示言語を切り替え"
 quit = "Tacet を終了"
 
@@ -371,4 +383,11 @@ table = [
     ["⇧⌘L", "6 言語の UI をリアルタイムに切り替え"],
     ["⌘? / F1", "「Tacet について（ユーザーマニュアル）」を開閉"],
     ["⌘Q", "Tacet を終了"],
+]
+
+[[manual.sections]]
+heading = "コマンドパレット・双譜表示・パート譜・MIDI 入出力 (v0.5–v0.6)"
+paragraphs = [
+    "⌘K（またはキャンバス上で /）でコマンドパレットを開き、松葉記号、ペダル、オクターブ線、装飾音（トレモロ・グリッサンド含む）、リハーサルマーク、弱起、D.C./D.S./Coda、複数歌詞、GM 音色、スマート移調を素早く操作できます。",
+    "⌥⌘J で五線譜・数字譜（簡譜）・五線譜+数字譜の同期表示を切り替え、⌥⌘E で総譜と個別パート譜（連続休符の自動結合対応）を切り替えます。再生メニューから MIDI 入力・仮想/ハードウェア MIDI 出力・リアルタイム録音 (⌥⌘R) を利用できます。",
 ]

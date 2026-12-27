@@ -70,6 +70,7 @@ impl TacetStudio {
                 MenuItem::separator(),
                 MenuItem::action(b.actions.export_svg.as_str(), ExportSvgAction),
                 MenuItem::action(b.actions.export_pdf.as_str(), ExportPdfAction),
+                MenuItem::action(b.actions.export_parts_pdf.as_str(), ExportAllPartsPdfAction),
                 MenuItem::action(b.actions.export_musicxml.as_str(), ExportMusicXmlAction),
                 MenuItem::action(b.actions.export_mxl.as_str(), ExportMxlAction),
                 MenuItem::action(b.actions.export_midi.as_str(), ExportMidiAction),
@@ -176,15 +177,39 @@ impl TacetStudio {
             }),
             Menu::new(b.menus.view.as_str()).items([
                 MenuItem::action(
-                    format!(
-                        "Notation View: {}",
-                        match self.notation_view {
-                            tacet_engraving::NotationViewMode::Staff => "Five-Line Staff",
-                            tacet_engraving::NotationViewMode::Jianpu => "Jianpu",
-                            tacet_engraving::NotationViewMode::Dual => "Staff + Jianpu Dual",
+                    b.actions.command_palette.as_str(),
+                    ToggleCommandPaletteAction,
+                ),
+                MenuItem::separator(),
+                MenuItem::action(
+                    match self.notation_view {
+                        tacet_engraving::NotationViewMode::Staff => {
+                            b.actions.notation_view_staff.as_str()
                         }
-                    ),
+                        tacet_engraving::NotationViewMode::Jianpu => {
+                            b.actions.notation_view_jianpu.as_str()
+                        }
+                        tacet_engraving::NotationViewMode::Dual => {
+                            b.actions.notation_view_dual.as_str()
+                        }
+                    },
                     CycleNotationViewAction,
+                ),
+                MenuItem::action(
+                    match self.active_tab().focused_part_idx {
+                        None => b.actions.part_view_full.clone(),
+                        Some(p_idx) => {
+                            let pname = self
+                                .active_tab()
+                                .document
+                                .parts
+                                .get(p_idx)
+                                .map(|p| p.name.as_str())
+                                .unwrap_or("Part");
+                            format!("{}: {} ({})", b.actions.part_view_prefix, pname, p_idx + 1)
+                        }
+                    },
+                    CyclePartViewAction,
                 ),
                 MenuItem::action(b.actions.toggle_source_view.as_str(), ToggleSourceView)
                     .checked(self.source_view_mode),
@@ -210,11 +235,8 @@ impl TacetStudio {
                     MenuItem::action(b.actions.use_builtin_piano.as_str(), UseBuiltinPianoAction)
                         .checked(self.loaded_soundfont_bytes.is_none()),
                     MenuItem::separator(),
-                    MenuItem::action(
-                        "MIDI In: Auto / Hardware First",
-                        SelectMidiInputAction(None),
-                    )
-                    .checked(self.midi.preferred_port.is_none()),
+                    MenuItem::action(b.actions.midi_in_auto.as_str(), SelectMidiInputAction(None))
+                        .checked(self.midi.preferred_port.is_none()),
                 ];
                 for port in self.midi.available_ports() {
                     let checked = self.midi.port_name.as_deref() == Some(port.as_str());
@@ -229,13 +251,16 @@ impl TacetStudio {
                 items.push(MenuItem::separator());
                 let cur_out = self.audio.selected_midi_output();
                 items.push(
-                    MenuItem::action("MIDI Out: Disabled", SelectMidiOutputAction(None))
-                        .checked(cur_out.is_none()),
+                    MenuItem::action(
+                        b.actions.midi_out_disabled.as_str(),
+                        SelectMidiOutputAction(None),
+                    )
+                    .checked(cur_out.is_none()),
                 );
                 #[cfg(not(target_os = "windows"))]
                 items.push(
                     MenuItem::action(
-                        "MIDI Out: Tacet Virtual MIDI (DAW)",
+                        b.actions.midi_out_virtual.as_str(),
                         SelectMidiOutputAction(Some(
                             tacet_audio::MidiOutputBridge::VIRTUAL_PORT_KEY.into(),
                         )),
@@ -256,7 +281,7 @@ impl TacetStudio {
                 }
                 items.push(MenuItem::separator());
                 items.push(MenuItem::action(
-                    "Refresh MIDI Ports",
+                    b.actions.refresh_midi_ports.as_str(),
                     RefreshMidiPortsAction,
                 ));
                 items

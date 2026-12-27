@@ -115,6 +115,10 @@ pub enum ScoreOp {
         measure: MeasureId,
         marks: Vec<NavigationMark>,
     },
+    SetRehearsalMark {
+        measure: MeasureId,
+        mark: Option<String>,
+    },
     ToggleOrnament {
         measure: MeasureId,
         event: EventId,
@@ -561,6 +565,22 @@ fn apply_single_op(
             dirty.dirty_measure_indices.insert(m_idx);
             dirty.structure_changed = true;
         }
+        ScoreOp::SetRehearsalMark { measure, mark } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            let cleaned = mark.and_then(|s| {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            });
+            for part in &mut doc.parts {
+                if let Some(m) = part.measures.get_mut(m_idx) {
+                    m.rehearsal_mark = cleaned.clone();
+                }
+            }
+            dirty.dirty_measure_indices.insert(m_idx);
+            dirty.structure_changed = true;
+        }
         ScoreOp::ToggleOrnament {
             measure,
             event,
@@ -714,6 +734,7 @@ fn apply_single_op(
                         attributes_change: None,
                         repeat: MeasureRepeat::default(),
                         navigation: Vec::new(),
+                        rehearsal_mark: None,
                         voices: vec![Voice {
                             events: vec![ev_id],
                         }],

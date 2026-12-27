@@ -72,6 +72,13 @@ toggle_sidebar = "文件侧边栏"
 toggle_focus_mode = "专注模式"
 toggle_source_view = "全谱源码视图"
 toggle_page_view = "A4 分页打印预览"
+command_palette = "命令面板…"
+export_parts_pdf = "导出全部单声部分谱 (PDF)…"
+notation_view_staff = "谱面视图：五线谱"
+notation_view_jianpu = "谱面视图：简谱"
+notation_view_dual = "谱面视图：五线谱 + 简谱双谱"
+part_view_full = "分谱视图：完整总谱"
+part_view_prefix = "分谱视图"
 cycle_theme = "切换配色与字体主题"
 zoom_in = "放大谱面"
 zoom_out = "缩小谱面"
@@ -79,8 +86,13 @@ zoom_reset = "实际大小 (100%)"
 play_stop = "播放 / 停止"
 play_from_start = "从第 1 小节播放"
 toggle_metronome = "节拍器提示音"
+toggle_midi_record = "录制硬件 MIDI"
 load_soundfont = "加载 SoundFont (.sf2)…"
 use_builtin_piano = "恢复内置原声钢琴"
+midi_in_auto = "MIDI 输入：自动（硬件优先）"
+midi_out_disabled = "MIDI 输出：关闭"
+midi_out_virtual = "MIDI 输出：Tacet 虚拟端口 (DAW)"
+refresh_midi_ports = "刷新 MIDI 端口"
 switch_language = "循环切换界面语言"
 quit = "退出 Tacet"
 
@@ -371,4 +383,11 @@ table = [
     ["⇧⌘L", "实时循环切换六种界面语言"],
     ["⌘? / F1", "打开 / 关闭「关于 Tacet 与用户手册」"],
     ["⌘Q", "退出 Tacet"],
+]
+
+[[manual.sections]]
+heading = "命令面板、双谱视图、分谱与 MIDI 出入 (v0.5–v0.6)"
+paragraphs = [
+    "按 ⌘K（或在谱面画布按 /）打开可搜索命令面板，即可快速插入渐强渐弱记号、延音踏板、八度线 (8va/8vb)、倚音与装饰音（颤音、波音、回音、琶音、震音、滑音）、排练记号 ([A]/[B])、弱起小节、D.C./D.S./Fine/Coda、多段歌词、GM 音色与智能移调。",
+    "按 ⌥⌘J 在五线谱、原生简谱与双谱同步视图之间切换（画布、A4 打印预览、SVG 与 PDF 同步生效）；按 ⌥⌘E 在完整总谱与单声部分谱（自动合并多小节休止符）之间切换；在播放菜单中选择硬件 MIDI 输入、虚拟/硬件 MIDI 输出（对接 DAW）与实时 MIDI 录制 (⌥⌘R)。",
 ]

@@ -174,6 +174,14 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                 let _ = writeln!(out, "      </attributes>");
             }
 
+            if let Some(reh) = &measure.rehearsal_mark {
+                let _ = writeln!(
+                    out,
+                    "      <direction placement=\"above\"><direction-type><rehearsal>{}</rehearsal></direction-type></direction>",
+                    xml_escape(reh)
+                );
+            }
+
             if m_idx == 0 || attrs_chg.tempo_bpm.is_some() {
                 let bpm = attrs_chg.tempo_bpm.unwrap_or(doc.meta.initial_tempo_bpm);
                 let _ = writeln!(out, r#"      <sound tempo="{bpm}"/>"#);
@@ -441,6 +449,9 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                     if ev.ornaments.contains(OrnamentSet::TRILL)
                                         || ev.ornaments.contains(OrnamentSet::MORDENT)
                                         || ev.ornaments.contains(OrnamentSet::TURN)
+                                        || ev.ornaments.contains(OrnamentSet::TREMOLO_1)
+                                        || ev.ornaments.contains(OrnamentSet::TREMOLO_2)
+                                        || ev.ornaments.contains(OrnamentSet::TREMOLO_3)
                                     {
                                         let _ = writeln!(out, "          <ornaments>");
                                         if ev.ornaments.contains(OrnamentSet::TRILL) {
@@ -452,10 +463,31 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                         if ev.ornaments.contains(OrnamentSet::TURN) {
                                             let _ = writeln!(out, "            <turn/>");
                                         }
+                                        let trem_val = if ev
+                                            .ornaments
+                                            .contains(OrnamentSet::TREMOLO_3)
+                                        {
+                                            Some(3)
+                                        } else if ev.ornaments.contains(OrnamentSet::TREMOLO_2) {
+                                            Some(2)
+                                        } else if ev.ornaments.contains(OrnamentSet::TREMOLO_1) {
+                                            Some(1)
+                                        } else {
+                                            None
+                                        };
+                                        if let Some(tv) = trem_val {
+                                            let _ = writeln!(
+                                                out,
+                                                "            <tremolo type=\"single\">{tv}</tremolo>"
+                                            );
+                                        }
                                         let _ = writeln!(out, "          </ornaments>");
                                     }
                                     if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
                                         let _ = writeln!(out, "          <arpeggiate/>");
+                                    }
+                                    if ev.ornaments.contains(OrnamentSet::GLISSANDO) {
+                                        let _ = writeln!(out, "          <glissando type=\"start\" line-type=\"wavy\"/>");
                                     }
                                 }
                                 let _ = writeln!(out, "        </notations>");
@@ -797,6 +829,16 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 _ => {}
                             }
                         }
+                        if let Some(reh) = child.descendants().find(|n| n.has_tag_name("rehearsal"))
+                        {
+                            if let Some(t) = reh.text() {
+                                let trimmed = t.trim();
+                                if !trimmed.is_empty() {
+                                    doc.parts[added_p_idx].measures[m_idx].rehearsal_mark =
+                                        Some(trimmed.to_owned());
+                                }
+                            }
+                        }
                         if let Some(oct) =
                             child.descendants().find(|n| n.has_tag_name("octave-shift"))
                         {
@@ -1041,9 +1083,22 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 }) {
                                     ornaments |= OrnamentSet::TURN;
                                 }
+                                if let Some(trem) =
+                                    orns.children().find(|n| n.has_tag_name("tremolo"))
+                                {
+                                    match trem.text().map(str::trim) {
+                                        Some("1") => ornaments |= OrnamentSet::TREMOLO_1,
+                                        Some("2") => ornaments |= OrnamentSet::TREMOLO_2,
+                                        Some("3") => ornaments |= OrnamentSet::TREMOLO_3,
+                                        _ => ornaments |= OrnamentSet::TREMOLO_2,
+                                    }
+                                }
                             }
                             if notations.children().any(|n| n.has_tag_name("arpeggiate")) {
                                 ornaments |= OrnamentSet::ARPEGGIO;
+                            }
+                            if notations.children().any(|n| n.has_tag_name("glissando")) {
+                                ornaments |= OrnamentSet::GLISSANDO;
                             }
                         }
 
