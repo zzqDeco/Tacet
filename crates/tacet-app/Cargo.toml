@@ -2,8 +2,13 @@
 name = "tacet-app"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+description = "Native 120 FPS Rust + GPUI live WYSIWYM sheet music studio and CLI"
 
 [lints]
 workspace = true

@@ -2,9 +2,13 @@
 name = "tacet-dialect-sdk"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Ergonomic zero-dependency Rust SDK for authoring sandboxed Tacet WebAssembly dialects"
+keywords = ["music", "notation", "wasm", "plugin", "tacet"]
+categories = ["multimedia::audio", "wasm"]
+readme = "README.md"
+description = "Zero-dependency Rust SDK for authoring sandboxed Tacet WebAssembly music notation dialects"
 
 [lints]
 workspace = true

@@ -13,10 +13,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
+rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/zzqDeco/Tacet"
+keywords = ["music", "notation", "engraving", "smufl", "midi"]
+categories = ["multimedia::audio", "gui"]
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -51,10 +54,10 @@ ttf-parser = "0.25.1"
 unicode-segmentation = "1.12"
 wasmi = "2.0.6"
 
-tacet-ir = { version = "0.6.0", path = "crates/tacet-ir" }
-tacet-format = { version = "0.6.0", path = "crates/tacet-format" }
-tacet-engraving = { version = "0.6.0", path = "crates/tacet-engraving" }
-tacet-authoring-api = { version = "0.6.0", path = "crates/tacet-authoring-api" }
-tacet-dialects = { version = "0.6.0", path = "crates/tacet-dialects" }
-tacet-audio = { version = "0.6.0", path = "crates/tacet-audio" }
-tacet-i18n = { version = "0.6.0", path = "crates/tacet-i18n" }
+tacet-ir = { version = "0.7.0", path = "crates/tacet-ir" }
+tacet-format = { version = "0.7.0", path = "crates/tacet-format" }
+tacet-engraving = { version = "0.7.0", path = "crates/tacet-engraving" }
+tacet-authoring-api = { version = "0.7.0", path = "crates/tacet-authoring-api" }
+tacet-dialects = { version = "0.7.0", path = "crates/tacet-dialects" }
+tacet-audio = { version = "0.7.0", path = "crates/tacet-audio" }
+tacet-i18n = { version = "0.7.0", path = "crates/tacet-i18n" }
