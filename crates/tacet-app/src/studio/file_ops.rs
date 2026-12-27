@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui::{Context, PathPromptOptions, PromptLevel, Window};
-use tacet_engraving::{engrave_score, render_to_svg};
+use tacet_engraving::{engrave_score_with_view, render_to_svg};
 use tacet_format::{export_abc, to_tacet_string};
 use tacet_i18n::bundle;
 use tacet_ir::ScoreDocument;
@@ -375,8 +375,12 @@ impl TacetStudio {
                             let width_sp = ((f32::from(window.viewport_size().width) - 108.0)
                                 .max(460.0))
                                 / this.px_per_sp;
-                            let engraved =
-                                engrave_score(&doc, this.theme.music_font_theme(), width_sp);
+                            let engraved = engrave_score_with_view(
+                                &doc,
+                                this.theme.music_font_theme(),
+                                width_sp,
+                                this.notation_view,
+                            );
                             let svg = render_to_svg(&engraved, this.px_per_sp);
                             match fs::write(&chosen, svg) {
                                 Ok(()) => {

@@ -22,7 +22,10 @@ use tacet_authoring_api::{InlineSessionState, TextDialect};
 use tacet_dialects::{
     default_plugin_dir, seed_default_plugins_in_dir, DialectRegistry, VimStepController,
 };
-use tacet_engraving::{engrave_score, render_to_pdf, EngravedScore, PageLayoutConfig};
+use tacet_engraving::{
+    engrave_score_with_view, render_to_pdf_with_view, EngravedScore, NotationViewMode,
+    PageLayoutConfig,
+};
 use tacet_format::{export_midi, export_musicxml, export_mxl};
 use tacet_i18n::{bundle, Locale};
 use tacet_ir::{ArticulationSet, ScoreDocument};
@@ -73,6 +76,7 @@ pub struct TacetStudio {
     pub(super) persist_prefs: bool,
 
     pub(crate) theme: StudioTheme,
+    pub(crate) notation_view: NotationViewMode,
     pub(crate) px_per_sp: f32,
     pub(crate) system_origins: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
     pub(crate) last_paper_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
@@ -268,6 +272,7 @@ impl TacetStudio {
             composer_input,
             tempo_input,
             locale,
+            notation_view: NotationViewMode::from_pref_key(&prefs.notation_view),
             prefs,
             persist_prefs: launch.persist_prefs,
             theme,
@@ -301,6 +306,7 @@ impl TacetStudio {
         self.prefs.authoring_mode = self.authoring_mode.pref_key().to_owned();
         self.prefs.downstream_compensation = self.downstream_compensation;
         self.prefs.sidebar_open = self.sidebar_open;
+        self.prefs.notation_view = self.notation_view.pref_key().to_owned();
         if self.persist_prefs {
             self.prefs.save();
         }
@@ -356,19 +362,27 @@ impl TacetStudio {
         let width_sp = (avail_px / self.px_per_sp).max(28.0);
         let quantized = (width_sp * 2.0).round() as i32;
         let theme = self.theme;
+        let view_mode = self.notation_view;
 
         let tab = self.active_tab_mut();
-        if let Some((rev, th, q, ref cached)) = tab.engraved_cache {
-            if rev == tab.doc_revision && th == theme && q == quantized {
+        if let Some((rev, th, q, vm, ref cached)) = tab.engraved_cache {
+            if rev == tab.doc_revision && th == theme && q == quantized && vm == view_mode {
                 return cached.clone();
             }
         }
-        let engraved = Arc::new(engrave_score(
+        let engraved = Arc::new(engrave_score_with_view(
             &tab.document,
             theme.music_font_theme(),
             width_sp,
+            view_mode,
         ));
-        tab.engraved_cache = Some((tab.doc_revision, theme, quantized, engraved.clone()));
+        tab.engraved_cache = Some((
+            tab.doc_revision,
+            theme,
+            quantized,
+            view_mode,
+            engraved.clone(),
+        ));
         engraved
     }
 
@@ -1102,14 +1116,16 @@ impl Render for TacetStudio {
                 this.export_svg_dialog(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ExportPdfAction, window, cx| {
+                let vm = this.notation_view;
                 this.export_binary_dialog(
                     "pdf",
                     "PDF",
-                    |doc, theme, _, _| {
-                        Ok(render_to_pdf(
+                    move |doc, theme, _, _| {
+                        Ok(render_to_pdf_with_view(
                             doc,
                             theme.music_font_theme(),
                             PageLayoutConfig::default(),
+                            vm,
                         ))
                     },
                     window,
@@ -1315,6 +1331,16 @@ impl Render for TacetStudio {
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))
+            .on_action(
+                cx.listener(|this, _: &CycleNotationViewAction, window, cx| {
+                    this.notation_view = this.notation_view.next();
+                    this.prefs.notation_view = this.notation_view.pref_key().to_owned();
+                    this.save_prefs();
+                    this.bump_doc_revision(window);
+                    this.refresh_app_menus(cx);
+                    cx.notify();
+                }),
+            )
             .on_action(cx.listener(|this, _: &TogglePageViewAction, _, cx| {
                 this.page_view_mode = !this.page_view_mode;
                 if this.page_view_mode {

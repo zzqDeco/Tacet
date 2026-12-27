@@ -245,6 +245,24 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         shortcut: "",
     },
     PaletteCommand {
+        id: "view_staff",
+        label: "Notation View: Five-Line Staff",
+        keywords: "view staff five line standard notation",
+        shortcut: "⌥⌘J",
+    },
+    PaletteCommand {
+        id: "view_jianpu",
+        label: "Notation View: Jianpu (Numbered Notation)",
+        keywords: "view jianpu numbered notation movable do 简谱",
+        shortcut: "⌥⌘J",
+    },
+    PaletteCommand {
+        id: "view_dual",
+        label: "Notation View: Synchronized Staff + Jianpu Dual",
+        keywords: "view dual staff jianpu split synchronized 双谱",
+        shortcut: "⌥⌘J",
+    },
+    PaletteCommand {
         id: "toggle_page_view",
         label: "Toggle A4 Print Page View",
         keywords: "page view a4 pdf print preview",
@@ -698,6 +716,19 @@ impl TacetStudio {
                 self.lyrics_mode = true;
                 self.ribbon_open = true;
                 self.open_lyrics_for_current_measure(window, cx, true);
+                cx.notify();
+                return;
+            }
+            "view_staff" | "view_jianpu" | "view_dual" => {
+                self.notation_view = match cmd_id {
+                    "view_jianpu" => tacet_engraving::NotationViewMode::Jianpu,
+                    "view_dual" => tacet_engraving::NotationViewMode::Dual,
+                    _ => tacet_engraving::NotationViewMode::Staff,
+                };
+                self.prefs.notation_view = self.notation_view.pref_key().to_owned();
+                self.save_prefs();
+                self.bump_doc_revision(window);
+                self.refresh_app_menus(cx);
                 cx.notify();
                 return;
             }

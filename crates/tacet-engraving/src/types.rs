@@ -2,6 +2,41 @@ use std::ops::Range;
 
 use tacet_ir::{Clef, EventId, MeasureId};
 
+/// Display & export notation rendering mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum NotationViewMode {
+    #[default]
+    Staff,
+    Jianpu,
+    Dual,
+}
+
+impl NotationViewMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Staff => Self::Jianpu,
+            Self::Jianpu => Self::Dual,
+            Self::Dual => Self::Staff,
+        }
+    }
+
+    pub fn pref_key(self) -> &'static str {
+        match self {
+            Self::Staff => "staff",
+            Self::Jianpu => "jianpu",
+            Self::Dual => "dual",
+        }
+    }
+
+    pub fn from_pref_key(s: &str) -> Self {
+        match s {
+            "jianpu" => Self::Jianpu,
+            "dual" => Self::Dual,
+            _ => Self::Staff,
+        }
+    }
+}
+
 /// Available embedded SMuFL music font styles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MusicFontTheme {
