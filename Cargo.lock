@@ -5136,6 +5136,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tacet-dialect-sdk"
+version = "0.5.0"
+
+[[package]]
 name = "tacet-dialects"
 version = "0.5.0"
 dependencies = [

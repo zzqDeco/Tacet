@@ -23,22 +23,36 @@ pub const BUILTIN_AUTHORING_MODULES: usize = 3;
 /// Registry of pluggable text dialects (native + sandboxed `wasmi` WASM plugins).
 pub struct DialectRegistry {
     text_dialects: Vec<Arc<dyn TextDialect>>,
+    load_errors: Vec<(std::path::PathBuf, String)>,
 }
 
 impl DialectRegistry {
     pub fn with_builtins() -> Self {
         Self {
             text_dialects: vec![Arc::new(LilyRelativeDialect), Arc::new(JianpuDialect)],
+            load_errors: Vec::new(),
         }
     }
 
-    /// Creates a registry containing native dialects plus the bundled `fixed-do-wasm` plugin.
+    /// Creates a registry containing native dialects plus all 3 bundled WASM plugins
+    /// (`fixed-do-wasm`, `guitar-tab-wasm`, `drum-grid-wasm`).
     pub fn with_builtins_and_bundled_wasm() -> Self {
         let mut reg = Self::with_builtins();
-        if let Ok(plugin) = WasmDialectPlugin::bundled_fixed_do() {
+        for plugin in [
+            WasmDialectPlugin::bundled_fixed_do(),
+            WasmDialectPlugin::bundled_guitar_tab(),
+            WasmDialectPlugin::bundled_drum_grid(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             reg.register_or_replace(Arc::new(plugin));
         }
         reg
+    }
+
+    pub fn load_errors(&self) -> &[(std::path::PathBuf, String)] {
+        &self.load_errors
     }
 
     pub fn register_or_replace(&mut self, dialect: Arc<dyn TextDialect>) {
@@ -58,6 +72,7 @@ impl DialectRegistry {
     /// and returning the number of successfully loaded external plugins.
     pub fn reload_wasm_plugins_from_dir(&mut self, dir: &Path) -> usize {
         self.text_dialects = vec![Arc::new(LilyRelativeDialect), Arc::new(JianpuDialect)];
+        self.load_errors.clear();
         let mut count = 0usize;
         if let Ok(entries) = std::fs::read_dir(dir) {
             let mut paths: Vec<_> = entries
@@ -71,15 +86,35 @@ impl DialectRegistry {
                 .collect();
             paths.sort();
             for path in paths {
-                if let Ok(plugin) = WasmDialectPlugin::from_path(&path) {
-                    self.register_or_replace(Arc::new(plugin));
-                    count += 1;
+                match WasmDialectPlugin::from_path(&path) {
+                    Ok(plugin) => {
+                        self.register_or_replace(Arc::new(plugin));
+                        count += 1;
+                    }
+                    Err(err) => {
+                        self.load_errors.push((path, err));
+                    }
                 }
             }
         }
-        if self.get_text_dialect("fixed-do-wasm").is_none() {
-            if let Ok(plugin) = WasmDialectPlugin::bundled_fixed_do() {
-                self.register_or_replace(Arc::new(plugin));
+        for (id, factory) in [
+            (
+                "fixed-do-wasm",
+                WasmDialectPlugin::bundled_fixed_do as fn() -> Result<WasmDialectPlugin, String>,
+            ),
+            (
+                "guitar-tab-wasm",
+                WasmDialectPlugin::bundled_guitar_tab as fn() -> Result<WasmDialectPlugin, String>,
+            ),
+            (
+                "drum-grid-wasm",
+                WasmDialectPlugin::bundled_drum_grid as fn() -> Result<WasmDialectPlugin, String>,
+            ),
+        ] {
+            if self.get_text_dialect(id).is_none() {
+                if let Ok(plugin) = factory() {
+                    self.register_or_replace(Arc::new(plugin));
+                }
             }
         }
         count
@@ -504,5 +539,76 @@ mod tests {
         assert!(jp.repeat.unwrap().start && jp.repeat.unwrap().end);
         assert_eq!(jp.events.len(), 5);
         assert_eq!(jp.total_duration, tacet_ir::whole());
+    }
+
+    #[test]
+    fn wasm_guitar_tab_and_drum_grid_plugins_roundtrip_and_load_errors_report() {
+        let ctx = c_major_ctx();
+        let tab = WasmDialectPlugin::bundled_guitar_tab().expect("compile guitar-tab.wat");
+        let t_res = tab.parse_measure(&ctx, "1:0 2:1 3:2 4:0");
+        assert!(t_res.diagnostics.is_empty(), "{:?}", t_res.diagnostics);
+        assert_eq!(
+            t_res.events[0].kind.primary_pitch().map(|p| p.to_midi()),
+            Some(64)
+        ); // high e open
+        assert_eq!(
+            t_res.events[1].kind.primary_pitch().map(|p| p.to_midi()),
+            Some(60)
+        ); // B string fret 1 = C4
+        assert_eq!(
+            t_res.events[2].kind.primary_pitch().map(|p| p.to_midi()),
+            Some(57)
+        ); // G string fret 2 = A3
+        assert_eq!(
+            t_res.events[3].kind.primary_pitch().map(|p| p.to_midi()),
+            Some(50)
+        ); // D string open
+        let mut doc = ScoreDocument::sample_ode_to_joy();
+        let tab_proj = tab.project_measure(&ctx, &doc.parts[0].measures[0], &doc, 0);
+        assert_eq!(tab_proj.text, "1:0 1:0 1:1 1:3");
+
+        let drums = WasmDialectPlugin::bundled_drum_grid().expect("compile drum-grid.wat");
+        let d_res = drums.parse_measure(&ctx, "bd sn hh oh");
+        assert!(d_res.diagnostics.is_empty(), "{:?}", d_res.diagnostics);
+        assert_eq!(
+            d_res.events[0].kind.primary_pitch().map(|p| p.to_midi()),
+            Some(36)
+        );
+        assert_eq!(
+            d_res.events[1].kind.primary_pitch().map(|p| p.to_midi()),
+            Some(38)
+        );
+        assert_eq!(
+            d_res.events[2].kind.primary_pitch().map(|p| p.to_midi()),
+            Some(42)
+        );
+        assert_eq!(
+            d_res.events[3].kind.primary_pitch().map(|p| p.to_midi()),
+            Some(46)
+        );
+        let tx = tacet_authoring_api::build_measure_patch_transaction(
+            drums.capabilities(),
+            &doc.parts[0].measures[0],
+            0,
+            &d_res,
+        );
+        DocumentHistory::default().apply(&mut doc, tx).unwrap();
+        let d_proj = drums.project_measure(&ctx, &doc.parts[0].measures[0], &doc, 0);
+        assert_eq!(d_proj.text, "bd sn hh oh");
+
+        // Verify load_errors surfaces broken external .wat plugins.
+        let tmp = std::env::temp_dir().join(format!(
+            "tacet-bad-wasm-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("broken.wat"), "(module (invalid syntax").unwrap();
+        let mut reg = DialectRegistry::with_builtins();
+        let _ = reg.reload_wasm_plugins_from_dir(&tmp);
+        assert_eq!(reg.load_errors().len(), 1);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

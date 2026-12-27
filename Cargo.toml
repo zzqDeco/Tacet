@@ -5,6 +5,7 @@ members = [
     "crates/tacet-format",
     "crates/tacet-engraving",
     "crates/tacet-authoring-api",
+    "crates/tacet-dialect-sdk",
     "crates/tacet-dialects",
     "crates/tacet-audio",
     "crates/tacet-i18n",

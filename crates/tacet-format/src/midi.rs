@@ -216,6 +216,8 @@ struct ParsedMidiNote {
 #[derive(Debug, Default)]
 struct ParsedMidiTrack {
     name: String,
+    midi_channel: Option<u8>,
+    gm_program: Option<u8>,
     notes: Vec<ParsedMidiNote>,
 }
 
@@ -339,7 +341,11 @@ pub fn import_midi(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
                     let d2 = if data_len == 2 { bytes[cur + 1] } else { 0 };
                     cur += data_len;
 
-                    if cmd == 0x90 && d2 > 0 {
+                    if cmd == 0xC0 {
+                        trk.midi_channel.get_or_insert(status & 0x0F);
+                        trk.gm_program.get_or_insert(d1.min(127));
+                    } else if cmd == 0x90 && d2 > 0 {
+                        trk.midi_channel.get_or_insert(status & 0x0F);
                         open_notes.insert(d1, abs_tick);
                     } else if cmd == 0x80 || (cmd == 0x90 && d2 == 0) {
                         if let Some(start) = open_notes.remove(&d1) {
@@ -424,6 +430,8 @@ pub fn import_midi(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
             trk.name
         };
         let p_idx = doc.add_part(format!("p{}", i + 1), p_name, clef);
+        doc.parts[p_idx].midi_channel = trk.midi_channel;
+        doc.parts[p_idx].gm_program = trk.gm_program;
         for _ in 0..total_measures {
             doc.alloc_measure(p_idx);
         }

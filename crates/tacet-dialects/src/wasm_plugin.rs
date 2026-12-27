@@ -334,6 +334,375 @@ display_name = "Fixed-Do Numeric (WASM)"
 short_badge = "FIXED-DO"
 "#;
 
+/// Built-in real WebAssembly (`.wat`) dialect plugin: **Guitar Tablature (`1:0`..`6:24`, standard EADGBE)**.
+pub const BUNDLED_GUITAR_TAB_WAT: &str = r#"(module
+  (import "tacet_host" "source_len" (func $source_len (result i32)))
+  (import "tacet_host" "read_source_byte" (func $read_byte (param i32) (result i32)))
+  (import "tacet_host" "emit_event" (func $emit_event (param i32 i32 i32 i32 i32 i32 i32 i32 i32)))
+  (import "tacet_host" "emit_error" (func $emit_error (param i32 i32 i32)))
+  (import "tacet_host" "input_event_count" (func $in_count (result i32)))
+  (import "tacet_host" "input_event_is_rest" (func $in_rest (param i32) (result i32)))
+  (import "tacet_host" "input_event_step" (func $in_step (param i32) (result i32)))
+  (import "tacet_host" "input_event_alter" (func $in_alter (param i32) (result i32)))
+  (import "tacet_host" "input_event_octave" (func $in_oct (param i32) (result i32)))
+  (import "tacet_host" "input_event_denom" (func $in_denom (param i32) (result i32)))
+  (import "tacet_host" "input_event_dots" (func $in_dots (param i32) (result i32)))
+  (import "tacet_host" "input_event_tie" (func $in_tie (param i32) (result i32)))
+  (import "tacet_host" "begin_token_anchor" (func $begin_anchor (param i32)))
+  (import "tacet_host" "end_token_anchor" (func $end_anchor (param i32)))
+  (import "tacet_host" "emit_output_byte" (func $emit_byte (param i32)))
+
+  ;; Converts MIDI pitch -> (step, alter, octave) and emits event
+  (func $emit_midi (param $midi i32) (param $denom i32) (param $dots i32) (param $tie i32) (param $s i32) (param $e i32)
+    (local $oct i32) (local $pc i32) (local $step i32) (local $alter i32)
+    (local.set $oct (i32.sub (i32.div_s (local.get $midi) (i32.const 12)) (i32.const 1)))
+    (local.set $pc (i32.rem_s (local.get $midi) (i32.const 12)))
+    (local.set $step (i32.const 0)) (local.set $alter (i32.const 0))
+    (if (i32.eq (local.get $pc) (i32.const 1)) (then (local.set $step (i32.const 0)) (local.set $alter (i32.const 1))))
+    (if (i32.eq (local.get $pc) (i32.const 2)) (then (local.set $step (i32.const 1)) (local.set $alter (i32.const 0))))
+    (if (i32.eq (local.get $pc) (i32.const 3)) (then (local.set $step (i32.const 1)) (local.set $alter (i32.const 1))))
+    (if (i32.eq (local.get $pc) (i32.const 4)) (then (local.set $step (i32.const 2)) (local.set $alter (i32.const 0))))
+    (if (i32.eq (local.get $pc) (i32.const 5)) (then (local.set $step (i32.const 3)) (local.set $alter (i32.const 0))))
+    (if (i32.eq (local.get $pc) (i32.const 6)) (then (local.set $step (i32.const 3)) (local.set $alter (i32.const 1))))
+    (if (i32.eq (local.get $pc) (i32.const 7)) (then (local.set $step (i32.const 4)) (local.set $alter (i32.const 0))))
+    (if (i32.eq (local.get $pc) (i32.const 8)) (then (local.set $step (i32.const 4)) (local.set $alter (i32.const 1))))
+    (if (i32.eq (local.get $pc) (i32.const 9)) (then (local.set $step (i32.const 5)) (local.set $alter (i32.const 0))))
+    (if (i32.eq (local.get $pc) (i32.const 10)) (then (local.set $step (i32.const 5)) (local.set $alter (i32.const 1))))
+    (if (i32.eq (local.get $pc) (i32.const 11)) (then (local.set $step (i32.const 6)) (local.set $alter (i32.const 0))))
+    (call $emit_event (local.get $step) (local.get $alter) (local.get $oct) (i32.const 1) (local.get $denom) (local.get $dots) (local.get $tie) (local.get $s) (local.get $e))
+  )
+
+  (func $open_midi (param $s i32) (result i32)
+    (if (i32.eq (local.get $s) (i32.const 1)) (then (return (i32.const 64))))
+    (if (i32.eq (local.get $s) (i32.const 2)) (then (return (i32.const 59))))
+    (if (i32.eq (local.get $s) (i32.const 3)) (then (return (i32.const 55))))
+    (if (i32.eq (local.get $s) (i32.const 4)) (then (return (i32.const 50))))
+    (if (i32.eq (local.get $s) (i32.const 5)) (then (return (i32.const 45))))
+    (i32.const 40)
+  )
+
+  (func (export "tacet_parse_host")
+    (local $len i32) (local $i i32) (local $b i32) (local $start i32) (local $end i32)
+    (local $str i32) (local $fret i32) (local $denom i32) (local $dots i32) (local $tie i32)
+    (local.set $len (call $source_len))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $outer
+        (block $ws_done
+          (loop $ws
+            (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
+            (local.set $b (call $read_byte (local.get $i)))
+            (br_if $ws_done (i32.gt_u (local.get $b) (i32.const 32)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $ws)
+          )
+        )
+        (local.set $start (local.get $i))
+        (local.set $end (local.get $i))
+        (block $tok_done
+          (loop $tok
+            (br_if $tok_done (i32.ge_u (local.get $end) (local.get $len)))
+            (local.set $b (call $read_byte (local.get $end)))
+            (br_if $tok_done (i32.le_u (local.get $b) (i32.const 32)))
+            (local.set $end (i32.add (local.get $end) (i32.const 1)))
+            (br $tok)
+          )
+        )
+        (local.set $b (call $read_byte (local.get $start)))
+        ;; Rest '0'
+        (if (i32.eq (local.get $b) (i32.const 48))
+          (then
+            (call $emit_event (i32.const -1) (i32.const 0) (i32.const 4) (i32.const 1) (i32.const 4) (i32.const 0) (i32.const 0) (local.get $start) (local.get $end))
+            (local.set $i (local.get $end))
+            (br $outer)
+          )
+        )
+        ;; Map string byte: '1'..'6' or e/b/g/d/a/E
+        (local.set $str (i32.const 0))
+        (if (i32.and (i32.ge_u (local.get $b) (i32.const 49)) (i32.le_u (local.get $b) (i32.const 54)))
+          (then (local.set $str (i32.sub (local.get $b) (i32.const 48)))))
+        (if (i32.eq (local.get $b) (i32.const 101)) (then (local.set $str (i32.const 1)))) ;; e
+        (if (i32.eq (local.get $b) (i32.const 98))  (then (local.set $str (i32.const 2)))) ;; b
+        (if (i32.eq (local.get $b) (i32.const 103)) (then (local.set $str (i32.const 3)))) ;; g
+        (if (i32.eq (local.get $b) (i32.const 100)) (then (local.set $str (i32.const 4)))) ;; d
+        (if (i32.eq (local.get $b) (i32.const 97))  (then (local.set $str (i32.const 5)))) ;; a
+        (if (i32.eq (local.get $b) (i32.const 69))  (then (local.set $str (i32.const 6)))) ;; E
+        (if (i32.eq (local.get $str) (i32.const 0))
+          (then
+            (call $emit_error (local.get $start) (local.get $end) (i32.const 3))
+            (local.set $i (local.get $end))
+            (br $outer)
+          )
+        )
+        (local.set $i (i32.add (local.get $start) (i32.const 1)))
+        ;; Skip ':' separator
+        (if (i32.and (i32.lt_u (local.get $i) (local.get $end)) (i32.eq (call $read_byte (local.get $i)) (i32.const 58)))
+          (then (local.set $i (i32.add (local.get $i) (i32.const 1)))))
+        ;; Parse fret digits 0..24
+        (local.set $fret (i32.const 0))
+        (block $f_done
+          (loop $f_loop
+            (br_if $f_done (i32.ge_u (local.get $i) (local.get $end)))
+            (local.set $b (call $read_byte (local.get $i)))
+            (br_if $f_done (i32.or (i32.lt_u (local.get $b) (i32.const 48)) (i32.gt_u (local.get $b) (i32.const 57))))
+            (local.set $fret (i32.add (i32.mul (local.get $fret) (i32.const 10)) (i32.sub (local.get $b) (i32.const 48))))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $f_loop)
+          )
+        )
+        (local.set $denom (i32.const 4)) (local.set $dots (i32.const 0)) (local.set $tie (i32.const 0))
+        (block $m_done
+          (loop $m_loop
+            (br_if $m_done (i32.ge_u (local.get $i) (local.get $end)))
+            (local.set $b (call $read_byte (local.get $i)))
+            (if (i32.eq (local.get $b) (i32.const 95))
+              (then (if (i32.eq (local.get $denom) (i32.const 4)) (then (local.set $denom (i32.const 8))) (else (local.set $denom (i32.const 16))))))
+            (if (i32.eq (local.get $b) (i32.const 61)) (then (local.set $denom (i32.const 16))))
+            (if (i32.eq (local.get $b) (i32.const 46)) (then (local.set $dots (i32.add (local.get $dots) (i32.const 1)))))
+            (if (i32.eq (local.get $b) (i32.const 126)) (then (local.set $tie (i32.const 1))))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $m_loop)
+          )
+        )
+        (call $emit_midi (i32.add (call $open_midi (local.get $str)) (local.get $fret)) (local.get $denom) (local.get $dots) (local.get $tie) (local.get $start) (local.get $end))
+        (local.set $i (local.get $end))
+        (br $outer)
+      )
+    )
+  )
+
+  (func $emit_uint (param $v i32)
+    (if (i32.ge_u (local.get $v) (i32.const 10))
+      (then (call $emit_byte (i32.add (i32.const 48) (i32.div_u (local.get $v) (i32.const 10))))))
+    (call $emit_byte (i32.add (i32.const 48) (i32.rem_u (local.get $v) (i32.const 10))))
+  )
+
+  (func $step_semi (param $st i32) (result i32)
+    (if (i32.eq (local.get $st) (i32.const 0)) (then (return (i32.const 0))))
+    (if (i32.eq (local.get $st) (i32.const 1)) (then (return (i32.const 2))))
+    (if (i32.eq (local.get $st) (i32.const 2)) (then (return (i32.const 4))))
+    (if (i32.eq (local.get $st) (i32.const 3)) (then (return (i32.const 5))))
+    (if (i32.eq (local.get $st) (i32.const 4)) (then (return (i32.const 7))))
+    (if (i32.eq (local.get $st) (i32.const 5)) (then (return (i32.const 9))))
+    (i32.const 11)
+  )
+
+  (func (export "tacet_project_host")
+    (local $n i32) (local $i i32) (local $midi i32) (local $s i32) (local $open i32) (local $denom i32)
+    (local.set $n (call $in_count))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (if (i32.gt_u (local.get $i) (i32.const 0)) (then (call $emit_byte (i32.const 32))))
+        (call $begin_anchor (local.get $i))
+        (if (call $in_rest (local.get $i))
+          (then (call $emit_byte (i32.const 48)))
+          (else
+            (local.set $midi (i32.add
+              (i32.mul (i32.add (call $in_oct (local.get $i)) (i32.const 1)) (i32.const 12))
+              (i32.add (call $step_semi (call $in_step (local.get $i))) (call $in_alter (local.get $i)))))
+            (local.set $s (i32.const 6))
+            (if (i32.ge_s (local.get $midi) (i32.const 45)) (then (local.set $s (i32.const 5))))
+            (if (i32.ge_s (local.get $midi) (i32.const 50)) (then (local.set $s (i32.const 4))))
+            (if (i32.ge_s (local.get $midi) (i32.const 55)) (then (local.set $s (i32.const 3))))
+            (if (i32.ge_s (local.get $midi) (i32.const 59)) (then (local.set $s (i32.const 2))))
+            (if (i32.ge_s (local.get $midi) (i32.const 64)) (then (local.set $s (i32.const 1))))
+            (local.set $open (call $open_midi (local.get $s)))
+            (call $emit_byte (i32.add (i32.const 48) (local.get $s)))
+            (call $emit_byte (i32.const 58))
+            (call $emit_uint (i32.sub (local.get $midi) (local.get $open)))
+            (local.set $denom (call $in_denom (local.get $i)))
+            (if (i32.eq (local.get $denom) (i32.const 8)) (then (call $emit_byte (i32.const 95))))
+            (if (i32.eq (local.get $denom) (i32.const 16)) (then (call $emit_byte (i32.const 61))))
+            (if (i32.gt_u (call $in_dots (local.get $i)) (i32.const 0)) (then (call $emit_byte (i32.const 46))))
+            (if (call $in_tie (local.get $i)) (then (call $emit_byte (i32.const 126))))
+          )
+        )
+        (call $end_anchor (local.get $i))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)
+      )
+    )
+  )
+)"#;
+
+pub const BUNDLED_GUITAR_TAB_MANIFEST: &str = r#"id = "guitar-tab-wasm"
+display_name = "Guitar Tablature EADGBE (WASM)"
+short_badge = "TAB"
+"#;
+
+/// Built-in real WebAssembly (`.wat`) dialect plugin: **Drum Kit Shorthand (`bd`, `sn`, `hh`, `oh`, `lt`, `mt`, `ht`, `cr`, `rd`)**.
+pub const BUNDLED_DRUM_GRID_WAT: &str = r#"(module
+  (import "tacet_host" "source_len" (func $source_len (result i32)))
+  (import "tacet_host" "read_source_byte" (func $read_byte (param i32) (result i32)))
+  (import "tacet_host" "emit_event" (func $emit_event (param i32 i32 i32 i32 i32 i32 i32 i32 i32)))
+  (import "tacet_host" "emit_error" (func $emit_error (param i32 i32 i32)))
+  (import "tacet_host" "input_event_count" (func $in_count (result i32)))
+  (import "tacet_host" "input_event_is_rest" (func $in_rest (param i32) (result i32)))
+  (import "tacet_host" "input_event_step" (func $in_step (param i32) (result i32)))
+  (import "tacet_host" "input_event_alter" (func $in_alter (param i32) (result i32)))
+  (import "tacet_host" "input_event_octave" (func $in_oct (param i32) (result i32)))
+  (import "tacet_host" "input_event_denom" (func $in_denom (param i32) (result i32)))
+  (import "tacet_host" "begin_token_anchor" (func $begin_anchor (param i32)))
+  (import "tacet_host" "end_token_anchor" (func $end_anchor (param i32)))
+  (import "tacet_host" "emit_output_byte" (func $emit_byte (param i32)))
+
+  (func (export "tacet_parse_host")
+    (local $len i32) (local $i i32) (local $b i32) (local $b2 i32)
+    (local $start i32) (local $end i32) (local $denom i32) (local $ok i32)
+    (local.set $len (call $source_len))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $outer
+        (block $ws_done
+          (loop $ws
+            (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
+            (local.set $b (call $read_byte (local.get $i)))
+            (br_if $ws_done (i32.gt_u (local.get $b) (i32.const 32)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $ws)
+          )
+        )
+        (local.set $start (local.get $i))
+        (local.set $end (local.get $i))
+        (block $tok_done
+          (loop $tok
+            (br_if $tok_done (i32.ge_u (local.get $end) (local.get $len)))
+            (local.set $b (call $read_byte (local.get $end)))
+            (br_if $tok_done (i32.le_u (local.get $b) (i32.const 32)))
+            (local.set $end (i32.add (local.get $end) (i32.const 1)))
+            (br $tok)
+          )
+        )
+        (local.set $b (call $read_byte (local.get $start)))
+        ;; Rest '0' or '.'
+        (if (i32.or (i32.eq (local.get $b) (i32.const 48)) (i32.eq (local.get $b) (i32.const 46)))
+          (then
+            (call $emit_event (i32.const -1) (i32.const 0) (i32.const 4) (i32.const 1) (i32.const 4) (i32.const 0) (i32.const 0) (local.get $start) (local.get $end))
+            (local.set $i (local.get $end))
+            (br $outer)
+          )
+        )
+        (local.set $denom (i32.const 4))
+        (if (i32.gt_u (i32.sub (local.get $end) (local.get $start)) (i32.const 2))
+          (then
+            (local.set $b2 (call $read_byte (i32.add (local.get $start) (i32.const 2))))
+            (if (i32.eq (local.get $b2) (i32.const 95)) (then (local.set $denom (i32.const 8))))
+            (if (i32.eq (local.get $b2) (i32.const 61)) (then (local.set $denom (i32.const 16))))
+          )
+        )
+        (local.set $b2 (i32.const 0))
+        (if (i32.gt_u (i32.sub (local.get $end) (local.get $start)) (i32.const 1))
+          (then (local.set $b2 (call $read_byte (i32.add (local.get $start) (i32.const 1))))))
+        (local.set $ok (i32.const 0))
+        ;; bd -> C2 (36)
+        (if (i32.and (i32.eq (local.get $b) (i32.const 98)) (i32.eq (local.get $b2) (i32.const 100)))
+          (then (call $emit_event (i32.const 0) (i32.const 0) (i32.const 2) (i32.const 1) (local.get $denom) (i32.const 0) (i32.const 0) (local.get $start) (local.get $end)) (local.set $ok (i32.const 1))))
+        ;; sn -> D2 (38)
+        (if (i32.and (i32.eq (local.get $b) (i32.const 115)) (i32.eq (local.get $b2) (i32.const 110)))
+          (then (call $emit_event (i32.const 1) (i32.const 0) (i32.const 2) (i32.const 1) (local.get $denom) (i32.const 0) (i32.const 0) (local.get $start) (local.get $end)) (local.set $ok (i32.const 1))))
+        ;; hh -> F#2 (42)
+        (if (i32.and (i32.eq (local.get $b) (i32.const 104)) (i32.eq (local.get $b2) (i32.const 104)))
+          (then (call $emit_event (i32.const 3) (i32.const 1) (i32.const 2) (i32.const 1) (local.get $denom) (i32.const 0) (i32.const 0) (local.get $start) (local.get $end)) (local.set $ok (i32.const 1))))
+        ;; oh -> Bb2 (46)
+        (if (i32.and (i32.eq (local.get $b) (i32.const 111)) (i32.eq (local.get $b2) (i32.const 104)))
+          (then (call $emit_event (i32.const 6) (i32.const -1) (i32.const 2) (i32.const 1) (local.get $denom) (i32.const 0) (i32.const 0) (local.get $start) (local.get $end)) (local.set $ok (i32.const 1))))
+        ;; lt -> F2 (41)
+        (if (i32.and (i32.eq (local.get $b) (i32.const 108)) (i32.eq (local.get $b2) (i32.const 116)))
+          (then (call $emit_event (i32.const 3) (i32.const 0) (i32.const 2) (i32.const 1) (local.get $denom) (i32.const 0) (i32.const 0) (local.get $start) (local.get $end)) (local.set $ok (i32.const 1))))
+        ;; mt -> A2 (45)
+        (if (i32.and (i32.eq (local.get $b) (i32.const 109)) (i32.eq (local.get $b2) (i32.const 116)))
+          (then (call $emit_event (i32.const 5) (i32.const 0) (i32.const 2) (i32.const 1) (local.get $denom) (i32.const 0) (i32.const 0) (local.get $start) (local.get $end)) (local.set $ok (i32.const 1))))
+        ;; ht -> C3 (48)
+        (if (i32.and (i32.eq (local.get $b) (i32.const 104)) (i32.eq (local.get $b2) (i32.const 116)))
+          (then (call $emit_event (i32.const 0) (i32.const 0) (i32.const 3) (i32.const 1) (local.get $denom) (i32.const 0) (i32.const 0) (local.get $start) (local.get $end)) (local.set $ok (i32.const 1))))
+        ;; cr -> C#3 (49)
+        (if (i32.and (i32.eq (local.get $b) (i32.const 99)) (i32.eq (local.get $b2) (i32.const 114)))
+          (then (call $emit_event (i32.const 0) (i32.const 1) (i32.const 3) (i32.const 1) (local.get $denom) (i32.const 0) (i32.const 0) (local.get $start) (local.get $end)) (local.set $ok (i32.const 1))))
+        ;; rd -> D#3 (51)
+        (if (i32.and (i32.eq (local.get $b) (i32.const 114)) (i32.eq (local.get $b2) (i32.const 100)))
+          (then (call $emit_event (i32.const 1) (i32.const 1) (i32.const 3) (i32.const 1) (local.get $denom) (i32.const 0) (i32.const 0) (local.get $start) (local.get $end)) (local.set $ok (i32.const 1))))
+        (if (i32.eqz (local.get $ok))
+          (then (call $emit_error (local.get $start) (local.get $end) (i32.const 4))))
+        (local.set $i (local.get $end))
+        (br $outer)
+      )
+    )
+  )
+
+  (func (export "tacet_project_host")
+    (local $n i32) (local $i i32) (local $st i32) (local $al i32) (local $oc i32) (local $denom i32)
+    (local.set $n (call $in_count))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (if (i32.gt_u (local.get $i) (i32.const 0)) (then (call $emit_byte (i32.const 32))))
+        (call $begin_anchor (local.get $i))
+        (if (call $in_rest (local.get $i))
+          (then (call $emit_byte (i32.const 48)))
+          (else
+            (local.set $st (call $in_step (local.get $i)))
+            (local.set $al (call $in_alter (local.get $i)))
+            (local.set $oc (call $in_oct (local.get $i)))
+            (if (i32.and (i32.eq (local.get $oc) (i32.const 2)) (i32.eq (local.get $st) (i32.const 0)))
+              (then (call $emit_byte (i32.const 98)) (call $emit_byte (i32.const 100)))
+              (else
+                (if (i32.and (i32.eq (local.get $oc) (i32.const 2)) (i32.eq (local.get $st) (i32.const 1)))
+                  (then (call $emit_byte (i32.const 115)) (call $emit_byte (i32.const 110)))
+                  (else
+                    (if (i32.and (i32.eq (local.get $oc) (i32.const 2)) (i32.eq (local.get $st) (i32.const 6)))
+                      (then (call $emit_byte (i32.const 111)) (call $emit_byte (i32.const 104)))
+                      (else
+                        (if (i32.and (i32.eq (local.get $oc) (i32.const 2)) (i32.eq (local.get $st) (i32.const 5)))
+                          (then (call $emit_byte (i32.const 109)) (call $emit_byte (i32.const 116)))
+                          (else
+                            (if (i32.and (i32.eq (local.get $oc) (i32.const 3)) (i32.eq (local.get $st) (i32.const 1)))
+                              (then (call $emit_byte (i32.const 114)) (call $emit_byte (i32.const 100)))
+                              (else
+                                (if (i32.and (i32.eq (local.get $oc) (i32.const 3)) (i32.eq (local.get $al) (i32.const 1)))
+                                  (then (call $emit_byte (i32.const 99)) (call $emit_byte (i32.const 114)))
+                                  (else
+                                    (if (i32.eq (local.get $oc) (i32.const 3))
+                                      (then (call $emit_byte (i32.const 104)) (call $emit_byte (i32.const 116)))
+                                      (else
+                                        (if (i32.and (i32.eq (local.get $st) (i32.const 3)) (i32.eq (local.get $al) (i32.const 1)))
+                                          (then (call $emit_byte (i32.const 104)) (call $emit_byte (i32.const 104)))
+                                          (else (call $emit_byte (i32.const 108)) (call $emit_byte (i32.const 116)))
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+            (local.set $denom (call $in_denom (local.get $i)))
+            (if (i32.eq (local.get $denom) (i32.const 8)) (then (call $emit_byte (i32.const 95))))
+            (if (i32.eq (local.get $denom) (i32.const 16)) (then (call $emit_byte (i32.const 61))))
+          )
+        )
+        (call $end_anchor (local.get $i))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)
+      )
+    )
+  )
+)"#;
+
+pub const BUNDLED_DRUM_GRID_MANIFEST: &str = r#"id = "drum-grid-wasm"
+display_name = "Drum Kit Grid (WASM)"
+short_badge = "DRUMS"
+"#;
+
 fn intern_static(s: String) -> &'static str {
     static POOL: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
     let mut map = POOL
@@ -444,16 +813,30 @@ pub fn default_plugin_dir() -> Option<PathBuf> {
     }
 }
 
-/// Seeds the bundled `fixed-do.wat` reference plugin into `dir` if missing.
+/// Seeds all bundled reference `.wat` dialect plugins into `dir` if missing.
 pub fn seed_default_plugins_in_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
-    let wat_path = dir.join("fixed-do.wat");
-    let toml_path = dir.join("fixed-do.toml");
-    if !wat_path.exists() {
-        fs::write(wat_path, BUNDLED_FIXED_DO_WAT)?;
-    }
-    if !toml_path.exists() {
-        fs::write(toml_path, BUNDLED_FIXED_DO_MANIFEST)?;
+    for (stem, wat, manifest) in [
+        ("fixed-do", BUNDLED_FIXED_DO_WAT, BUNDLED_FIXED_DO_MANIFEST),
+        (
+            "guitar-tab",
+            BUNDLED_GUITAR_TAB_WAT,
+            BUNDLED_GUITAR_TAB_MANIFEST,
+        ),
+        (
+            "drum-grid",
+            BUNDLED_DRUM_GRID_WAT,
+            BUNDLED_DRUM_GRID_MANIFEST,
+        ),
+    ] {
+        let wat_path = dir.join(format!("{stem}.wat"));
+        let toml_path = dir.join(format!("{stem}.toml"));
+        if !wat_path.exists() {
+            fs::write(wat_path, wat)?;
+        }
+        if !toml_path.exists() {
+            fs::write(toml_path, manifest)?;
+        }
     }
     Ok(())
 }
@@ -497,6 +880,20 @@ impl WasmDialectPlugin {
         let manifest: WasmPluginManifest =
             toml::from_str(BUNDLED_FIXED_DO_MANIFEST).map_err(|e| e.to_string())?;
         Self::from_bytes(BUNDLED_FIXED_DO_WAT.as_bytes(), manifest)
+    }
+
+    /// Instantiates the bundled real WebAssembly `guitar-tab-wasm` plugin.
+    pub fn bundled_guitar_tab() -> Result<Self, String> {
+        let manifest: WasmPluginManifest =
+            toml::from_str(BUNDLED_GUITAR_TAB_MANIFEST).map_err(|e| e.to_string())?;
+        Self::from_bytes(BUNDLED_GUITAR_TAB_WAT.as_bytes(), manifest)
+    }
+
+    /// Instantiates the bundled real WebAssembly `drum-grid-wasm` plugin.
+    pub fn bundled_drum_grid() -> Result<Self, String> {
+        let manifest: WasmPluginManifest =
+            toml::from_str(BUNDLED_DRUM_GRID_MANIFEST).map_err(|e| e.to_string())?;
+        Self::from_bytes(BUNDLED_DRUM_GRID_WAT.as_bytes(), manifest)
     }
 
     /// Loads a plugin from disk (reading companion `<stem>.toml` manifest if present).
