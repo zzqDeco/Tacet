@@ -301,14 +301,21 @@ fn encode_event_token(ev: &TimedEvent) -> String {
         EventKind::Chord(notes) => {
             let inner: Vec<String> = notes
                 .iter()
-                .map(|n| n.pitch.to_canonical_string())
+                .enumerate()
+                .map(|(idx, n)| {
+                    let mut p = n.pitch.to_canonical_string();
+                    if ev.is_note_tied(idx) {
+                        p.push('~');
+                    }
+                    p
+                })
                 .collect();
             format!("{{{}}}", inner.join(","))
         }
     };
     let dur_tok = format_duration_token(ev.duration, ev.dots);
     let mut out = format!("{head}/{dur_tok}");
-    if ev.tie_to_next {
+    if matches!(ev.kind, EventKind::Note(_)) && ev.has_any_tie() {
         out.push('~');
     }
     match ev.slur {
@@ -387,24 +394,38 @@ fn decode_event_token(token: &str) -> Result<TimedEvent, FormatError> {
     let (duration, dots) = parse_duration_token(rest)
         .ok_or_else(|| FormatError::Parse(format!("invalid duration in token: {token}")))?;
 
+    let mut chord_has_per_note_tie = false;
     let kind = if head == "r" {
         EventKind::Rest
     } else if head.starts_with('{') && head.ends_with('}') {
         let inner = &head[1..head.len() - 1];
         let mut notes = Vec::new();
-        for p_str in inner.split(',') {
+        for raw_p in inner.split(',') {
+            let (p_str, note_tied) = match raw_p.strip_suffix('~') {
+                Some(stripped) => {
+                    chord_has_per_note_tie = true;
+                    (stripped, true)
+                }
+                None => (raw_p, false),
+            };
             let pitch =
                 Pitch::from_canonical_str(p_str).map_err(|e| FormatError::Parse(e.to_string()))?;
-            notes.push(NoteData::new(pitch));
+            notes.push(NoteData::with_tie(pitch, note_tied));
+        }
+        if tie_to_next && !chord_has_per_note_tie {
+            for n in &mut notes {
+                n.tie_to_next = true;
+            }
         }
         EventKind::Chord(notes)
     } else {
         let pitch =
             Pitch::from_canonical_str(head).map_err(|e| FormatError::Parse(e.to_string()))?;
-        EventKind::Note(NoteData::new(pitch))
+        EventKind::Note(NoteData::with_tie(pitch, tie_to_next))
     };
 
     let normalized_dots = decompose_duration(duration).map(|(_, d)| d).unwrap_or(dots);
+    let effective_tie = tie_to_next || chord_has_per_note_tie;
 
     Ok(TimedEvent {
         duration,
@@ -412,7 +433,7 @@ fn decode_event_token(token: &str) -> Result<TimedEvent, FormatError> {
         kind,
         articulations,
         dynamic,
-        tie_to_next,
+        tie_to_next: effective_tie,
         slur,
     })
 }

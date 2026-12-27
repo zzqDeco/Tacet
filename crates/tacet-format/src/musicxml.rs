@@ -117,7 +117,7 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
     for (p_idx, part) in doc.parts.iter().enumerate() {
         let pid = format!("P{}", p_idx + 1);
         let _ = writeln!(out, r#"  <part id="{pid}">"#);
-        let mut active_tie_stop = vec![false; 8];
+        let mut active_tie_stops: Vec<std::collections::HashSet<u8>> = vec![Default::default(); 8];
 
         for (m_idx, measure) in part.measures.iter().enumerate() {
             let _ = writeln!(out, r#"    <measure number="{}">"#, measure.number);
@@ -179,8 +179,8 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                     );
                     voice_cursor_divs = 0;
                 }
-                while active_tie_stop.len() <= v_idx {
-                    active_tie_stop.push(false);
+                while active_tie_stops.len() <= v_idx {
+                    active_tie_stops.push(Default::default());
                 }
 
                 let mut offset = Ratio::new(0, 1);
@@ -232,11 +232,23 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                             (4, ev.dots, None)
                         };
                     let xml_type = denom_to_xml_type(base_denom);
-                    let tie_stop = active_tie_stop[v_idx];
-                    active_tie_stop[v_idx] = ev.tie_to_next;
+                    let prev_ties = std::mem::take(&mut active_tie_stops[v_idx]);
+                    let mut next_ties = std::collections::HashSet::new();
 
-                    let emit_single_note =
-                        |out: &mut String, pitch_opt: Option<Pitch>, is_chord_cont: bool| {
+                    let mut emit_single_note =
+                        |out: &mut String,
+                         pitch_opt: Option<Pitch>,
+                         note_idx: usize,
+                         is_chord_cont: bool| {
+                            let note_tie_start = ev.is_note_tied(note_idx);
+                            let note_tie_stop = pitch_opt
+                                .map(|p| prev_ties.contains(&p.to_midi()))
+                                .unwrap_or(false);
+                            if note_tie_start {
+                                if let Some(p) = pitch_opt {
+                                    next_ties.insert(p.to_midi());
+                                }
+                            }
                             let _ = writeln!(out, "      <note>");
                             if is_chord_cont {
                                 let _ = writeln!(out, "        <chord/>");
@@ -247,10 +259,10 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                 let _ = writeln!(out, "        <rest/>");
                             }
                             let _ = writeln!(out, "        <duration>{divs}</duration>");
-                            if tie_stop {
+                            if note_tie_stop {
                                 let _ = writeln!(out, r#"        <tie type="stop"/>"#);
                             }
-                            if ev.tie_to_next {
+                            if note_tie_start {
                                 let _ = writeln!(out, r#"        <tie type="start"/>"#);
                             }
                             let _ = writeln!(out, "        <voice>{}</voice>", v_idx + 1);
@@ -260,54 +272,59 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                             }
                             if let Some((actual, normal)) = tuplet_opt {
                                 let _ = writeln!(
-                                    out,
-                                    "        <time-modification><actual-notes>{actual}</actual-notes><normal-notes>{normal}</normal-notes></time-modification>"
-                                );
+                                out,
+                                "        <time-modification><actual-notes>{actual}</actual-notes><normal-notes>{normal}</normal-notes></time-modification>"
+                            );
                             }
-                            if !is_chord_cont
-                                && (tie_stop
-                                    || ev.tie_to_next
-                                    || ev.slur != SlurRole::None
-                                    || !ev.articulations.is_empty())
-                            {
+                            let has_notations = note_tie_stop
+                                || note_tie_start
+                                || (!is_chord_cont
+                                    && (ev.slur != SlurRole::None || !ev.articulations.is_empty()));
+                            if has_notations {
                                 let _ = writeln!(out, "        <notations>");
-                                if tie_stop {
+                                if note_tie_stop {
                                     let _ = writeln!(out, r#"          <tied type="stop"/>"#);
                                 }
-                                if ev.tie_to_next {
+                                if note_tie_start {
                                     let _ = writeln!(out, r#"          <tied type="start"/>"#);
                                 }
-                                match ev.slur {
-                                    SlurRole::None => {}
-                                    SlurRole::Start => {
-                                        let _ = writeln!(out, r#"          <slur type="start"/>"#);
+                                if !is_chord_cont {
+                                    match ev.slur {
+                                        SlurRole::None => {}
+                                        SlurRole::Start => {
+                                            let _ =
+                                                writeln!(out, r#"          <slur type="start"/>"#);
+                                        }
+                                        SlurRole::End => {
+                                            let _ =
+                                                writeln!(out, r#"          <slur type="stop"/>"#);
+                                        }
+                                        SlurRole::StartAndEnd => {
+                                            let _ =
+                                                writeln!(out, r#"          <slur type="stop"/>"#);
+                                            let _ =
+                                                writeln!(out, r#"          <slur type="start"/>"#);
+                                        }
                                     }
-                                    SlurRole::End => {
-                                        let _ = writeln!(out, r#"          <slur type="stop"/>"#);
+                                    if ev.articulations.contains(ArticulationSet::STACCATO)
+                                        || ev.articulations.contains(ArticulationSet::ACCENT)
+                                        || ev.articulations.contains(ArticulationSet::TENUTO)
+                                    {
+                                        let _ = writeln!(out, "          <articulations>");
+                                        if ev.articulations.contains(ArticulationSet::STACCATO) {
+                                            let _ = writeln!(out, "            <staccato/>");
+                                        }
+                                        if ev.articulations.contains(ArticulationSet::ACCENT) {
+                                            let _ = writeln!(out, "            <accent/>");
+                                        }
+                                        if ev.articulations.contains(ArticulationSet::TENUTO) {
+                                            let _ = writeln!(out, "            <tenuto/>");
+                                        }
+                                        let _ = writeln!(out, "          </articulations>");
                                     }
-                                    SlurRole::StartAndEnd => {
-                                        let _ = writeln!(out, r#"          <slur type="stop"/>"#);
-                                        let _ = writeln!(out, r#"          <slur type="start"/>"#);
+                                    if ev.articulations.contains(ArticulationSet::FERMATA) {
+                                        let _ = writeln!(out, "          <fermata/>");
                                     }
-                                }
-                                if ev.articulations.contains(ArticulationSet::STACCATO)
-                                    || ev.articulations.contains(ArticulationSet::ACCENT)
-                                    || ev.articulations.contains(ArticulationSet::TENUTO)
-                                {
-                                    let _ = writeln!(out, "          <articulations>");
-                                    if ev.articulations.contains(ArticulationSet::STACCATO) {
-                                        let _ = writeln!(out, "            <staccato/>");
-                                    }
-                                    if ev.articulations.contains(ArticulationSet::ACCENT) {
-                                        let _ = writeln!(out, "            <accent/>");
-                                    }
-                                    if ev.articulations.contains(ArticulationSet::TENUTO) {
-                                        let _ = writeln!(out, "            <tenuto/>");
-                                    }
-                                    let _ = writeln!(out, "          </articulations>");
-                                }
-                                if ev.articulations.contains(ArticulationSet::FERMATA) {
-                                    let _ = writeln!(out, "          <fermata/>");
                                 }
                                 let _ = writeln!(out, "        </notations>");
                             }
@@ -327,14 +344,15 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                         };
 
                     match &ev.kind {
-                        EventKind::Rest => emit_single_note(&mut out, None, false),
-                        EventKind::Note(n) => emit_single_note(&mut out, Some(n.pitch), false),
+                        EventKind::Rest => emit_single_note(&mut out, None, 0, false),
+                        EventKind::Note(n) => emit_single_note(&mut out, Some(n.pitch), 0, false),
                         EventKind::Chord(notes) => {
                             for (i, n) in notes.iter().enumerate() {
-                                emit_single_note(&mut out, Some(n.pitch), i > 0);
+                                emit_single_note(&mut out, Some(n.pitch), i, i > 0);
                             }
                         }
                     }
+                    active_tie_stops[v_idx] = next_ties;
 
                     voice_cursor_divs += divs;
                     offset += ev.duration;
@@ -651,20 +669,26 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                         };
 
                         if is_chord {
+                            let chord_tie_start = child.children().any(|n| {
+                                n.has_tag_name("tie") && n.attribute("type") == Some("start")
+                            });
                             if let (Some(pitch), Some(&prev_id)) =
                                 (pitch_opt, last_event_by_voice.get(&v_idx))
                             {
                                 if let Some(prev_ev) = doc.events.get_mut(prev_id) {
+                                    let new_note = NoteData::with_tie(pitch, chord_tie_start);
                                     match &mut prev_ev.kind {
                                         EventKind::Note(existing) => {
                                             let first = *existing;
-                                            prev_ev.kind =
-                                                EventKind::Chord(vec![first, NoteData::new(pitch)]);
+                                            prev_ev.kind = EventKind::Chord(vec![first, new_note]);
                                         }
                                         EventKind::Chord(notes) => {
-                                            notes.push(NoteData::new(pitch));
+                                            notes.push(new_note);
                                         }
                                         EventKind::Rest => {}
+                                    }
+                                    if chord_tie_start {
+                                        prev_ev.tie_to_next = true;
                                     }
                                 }
                             }
@@ -734,7 +758,7 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             duration,
                             dots,
                             kind: match pitch_opt {
-                                Some(p) => EventKind::Note(NoteData::new(p)),
+                                Some(p) => EventKind::Note(NoteData::with_tie(p, tie_to_next)),
                                 None => EventKind::Rest,
                             },
                             articulations,

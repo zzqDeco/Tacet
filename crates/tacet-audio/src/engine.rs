@@ -98,8 +98,10 @@ pub(crate) struct AudioKernel {
     pub(crate) timeline: Option<CompiledTimeline>,
     next_event_idx: usize,
     current_beat: f64,
-    last_click_beat: Option<i64>,
+    last_click_key: Option<(usize, i64)>,
     click: ClickOsc,
+    #[cfg(test)]
+    pub(crate) click_events: Vec<(f64, bool)>,
     active_note_offs: Vec<(f64, u8)>,
     pub(crate) clock: Arc<SharedClock>,
     pub(crate) left_scratch: Vec<f32>,
@@ -114,8 +116,10 @@ impl AudioKernel {
             timeline: None,
             next_event_idx: 0,
             current_beat: 0.0,
-            last_click_beat: None,
+            last_click_key: None,
             click: ClickOsc::default(),
+            #[cfg(test)]
+            click_events: Vec::new(),
             active_note_offs: Vec::with_capacity(64),
             clock,
             left_scratch: vec![0.0; 2048],
@@ -127,7 +131,9 @@ impl AudioKernel {
         self.synth.all_notes_off();
         self.active_note_offs.clear();
         self.current_beat = 0.0;
-        self.last_click_beat = None;
+        self.last_click_key = None;
+        #[cfg(test)]
+        self.click_events.clear();
         self.next_event_idx = 0;
         self.clock.set(true, tl.start_beat);
         self.timeline = Some(tl);
@@ -149,7 +155,7 @@ impl AudioKernel {
                 AudioCommand::Stop => {
                     self.timeline = None;
                     self.active_note_offs.clear();
-                    self.last_click_beat = None;
+                    self.last_click_key = None;
                     self.synth.all_notes_off();
                     self.clock
                         .set(false, self.clock.snapshot().current_quarter_beat);
@@ -174,17 +180,33 @@ impl AudioKernel {
         let Some(tl) = &self.timeline else {
             return;
         };
-        let beats_per_sec = tl.bpm / 60.0;
+        let (seg_idx, seg_bpm, seg_start, seg_beat_unit) = tl
+            .segment_for_timeline_beat(self.current_beat)
+            .map(|(idx, seg)| {
+                (
+                    idx,
+                    seg.bpm.max(30.0),
+                    seg.timeline_start_beat,
+                    seg.beat_unit_quarters.max(0.125),
+                )
+            })
+            .unwrap_or((0, tl.bpm.max(30.0), 0.0, 1.0));
+        let beats_per_sec = seg_bpm / 60.0;
         let delta_beats = (frames as f64 / self.sample_rate as f64) * beats_per_sec;
         let next_beat = self.current_beat + delta_beats;
 
-        // Trigger metronome woodblock click on integer quarter-beat boundaries if enabled.
-        if self.clock.metronome.load(Ordering::Relaxed) {
-            let beat_idx = self.current_beat.floor() as i64;
-            if self.last_click_beat != Some(beat_idx) {
-                self.last_click_beat = Some(beat_idx);
-                let bpb = (tl.beats_per_bar.max(1)) as i64;
-                self.click.trigger(self.sample_rate, beat_idx % bpb == 0);
+        // Trigger metronome woodblock click aligned to each segment's actual meter & beat unit.
+        if self.clock.metronome.load(Ordering::Relaxed) && self.current_beat < tl.total_beats - 1e-6
+        {
+            let local_offset = (self.current_beat - seg_start).max(0.0);
+            let local_click_idx = ((local_offset + 1e-6) / seg_beat_unit).floor() as i64;
+            let key = (seg_idx, local_click_idx);
+            if self.last_click_key != Some(key) {
+                self.last_click_key = Some(key);
+                let downbeat = local_click_idx == 0;
+                self.click.trigger(self.sample_rate, downbeat);
+                #[cfg(test)]
+                self.click_events.push((self.current_beat, downbeat));
             }
         }
 
@@ -202,7 +224,11 @@ impl AudioKernel {
         // Trigger scheduled notes starting within this block.
         while let Some(ev) = tl.events.get(self.next_event_idx) {
             if ev.start_beat <= next_beat {
-                let dur_sec = (ev.duration_beats / beats_per_sec) as f32;
+                let ev_bpm = tl
+                    .segment_for_timeline_beat(ev.start_beat)
+                    .map(|(_, s)| s.bpm.max(30.0))
+                    .unwrap_or(seg_bpm);
+                let dur_sec = (ev.duration_beats / (ev_bpm / 60.0)) as f32;
                 self.synth.note_on(ev.midi, ev.velocity, dur_sec);
                 self.active_note_offs
                     .push((ev.start_beat + ev.duration_beats, ev.midi));
@@ -219,7 +245,7 @@ impl AudioKernel {
         if self.current_beat >= tl_end {
             self.timeline = None;
             self.active_note_offs.clear();
-            self.last_click_beat = None;
+            self.last_click_key = None;
             self.synth.all_notes_off();
             self.clock.set(false, tl_start);
         } else {

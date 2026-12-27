@@ -77,6 +77,11 @@ pub enum ScoreOp {
         measure: MeasureId,
         event: EventId,
     },
+    ToggleNoteTie {
+        measure: MeasureId,
+        event: EventId,
+        note_idx: usize,
+    },
     ToggleDot {
         measure: MeasureId,
         event: EventId,
@@ -286,7 +291,7 @@ fn apply_single_op(
                             ev.dots = spec.dots;
                             ev.kind = spec.kind;
                             if let Some(tie) = spec.tie_to_next {
-                                ev.tie_to_next = tie;
+                                ev.set_all_ties(tie);
                             }
                             if let Some(slur) = spec.slur {
                                 ev.slur = slur;
@@ -303,15 +308,18 @@ fn apply_single_op(
                         }
                     }
                 }
-                let created = TimedEvent {
+                let mut created = TimedEvent {
                     duration: spec.duration,
                     dots: spec.dots,
                     kind: spec.kind,
                     articulations: spec.articulations.unwrap_or_default(),
                     dynamic: spec.dynamic.flatten(),
-                    tie_to_next: spec.tie_to_next.unwrap_or(false),
+                    tie_to_next: false,
                     slur: spec.slur.unwrap_or_default(),
                 };
+                if let Some(tie) = spec.tie_to_next {
+                    created.set_all_ties(tie);
+                }
                 let new_id = doc.events.insert(created);
                 new_ids.push(new_id);
             }
@@ -376,7 +384,39 @@ fn apply_single_op(
                 .ok_or(IrError::MeasureNotFound)?;
             dirty.dirty_measure_indices.insert(m_idx);
             let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
-            ev.tie_to_next = !ev.tie_to_next;
+            let next = !ev.has_any_tie();
+            ev.set_all_ties(next);
+        }
+        ScoreOp::ToggleNoteTie {
+            measure,
+            event,
+            note_idx,
+        } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            match &mut ev.kind {
+                EventKind::Rest => {}
+                EventKind::Note(n) => {
+                    let next = !(n.tie_to_next || ev.tie_to_next);
+                    n.tie_to_next = next;
+                    ev.tie_to_next = next;
+                }
+                EventKind::Chord(notes) => {
+                    // Normalize legacy event-level tie into individual note flags before toggling one.
+                    if ev.tie_to_next && !notes.iter().any(|n| n.tie_to_next) {
+                        for n in notes.iter_mut() {
+                            n.tie_to_next = true;
+                        }
+                    }
+                    if let Some(target) = notes.get_mut(note_idx) {
+                        target.tie_to_next = !target.tie_to_next;
+                    }
+                    ev.tie_to_next = notes.iter().any(|n| n.tie_to_next);
+                }
+            }
         }
         ScoreOp::ToggleDot { measure, event } => {
             let (_, m_idx) = doc

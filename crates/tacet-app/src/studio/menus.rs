@@ -188,16 +188,39 @@ impl TacetStudio {
                 MenuItem::action(b.actions.zoom_out.as_str(), ZoomOutAction),
                 MenuItem::action(b.actions.zoom_reset.as_str(), ZoomResetAction),
             ]),
-            Menu::new(b.menus.playback.as_str()).items([
-                MenuItem::action(b.actions.play_stop.as_str(), TogglePlayback),
-                MenuItem::action(b.actions.play_from_start.as_str(), PlayFromStartAction),
-                MenuItem::separator(),
-                MenuItem::action(b.actions.toggle_metronome.as_str(), ToggleMetronomeAction)
-                    .checked(self.audio.metronome_enabled()),
-                MenuItem::action(b.actions.load_soundfont.as_str(), LoadSoundFontAction),
-                MenuItem::action(b.actions.use_builtin_piano.as_str(), UseBuiltinPianoAction)
-                    .checked(self.loaded_soundfont_bytes.is_none()),
-            ]),
+            Menu::new(b.menus.playback.as_str()).items({
+                let mut items = vec![
+                    MenuItem::action(b.actions.play_stop.as_str(), TogglePlayback),
+                    MenuItem::action(b.actions.play_from_start.as_str(), PlayFromStartAction),
+                    MenuItem::separator(),
+                    MenuItem::action(b.actions.toggle_metronome.as_str(), ToggleMetronomeAction)
+                        .checked(self.audio.metronome_enabled()),
+                    MenuItem::action(b.actions.load_soundfont.as_str(), LoadSoundFontAction),
+                    MenuItem::action(b.actions.use_builtin_piano.as_str(), UseBuiltinPianoAction)
+                        .checked(self.loaded_soundfont_bytes.is_none()),
+                    MenuItem::separator(),
+                    MenuItem::action(
+                        "MIDI In: Auto / Hardware First",
+                        SelectMidiInputAction(None),
+                    )
+                    .checked(self.midi.preferred_port.is_none()),
+                ];
+                for port in self.midi.available_ports() {
+                    let checked = self.midi.port_name.as_deref() == Some(port.as_str());
+                    items.push(
+                        MenuItem::action(
+                            format!("MIDI In: {port}"),
+                            SelectMidiInputAction(Some(port.clone().into())),
+                        )
+                        .checked(checked),
+                    );
+                }
+                items.push(MenuItem::action(
+                    "Refresh MIDI Ports",
+                    RefreshMidiPortsAction,
+                ));
+                items
+            }),
             Menu::new(b.menus.help.as_str()).items([MenuItem::action(
                 b.actions.about_tacet_manual.as_str(),
                 ToggleAboutManualAction,
