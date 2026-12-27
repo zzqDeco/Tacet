@@ -26,11 +26,34 @@ use crate::cli::{handle_cli_args, load_score_from_path, CliAction};
 use crate::inline_input::bind_inline_input_keys;
 use crate::studio::{bind_studio_keys, QuitApp, StudioLaunchOptions, TacetStudio};
 
+fn default_panic_log_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        Some(home.join("Library").join("Logs").join("Tacet"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            return Some(local.join("Tacet").join("Logs"));
+        }
+        let appdata = std::env::var_os("APPDATA").map(PathBuf::from)?;
+        Some(appdata.join("Tacet").join("Logs"))
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        if let Some(state) = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from) {
+            return Some(state.join("tacet").join("logs"));
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        Some(home.join(".local").join("state").join("tacet").join("logs"))
+    }
+}
+
 fn install_panic_log_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            let log_dir = home.join("Library").join("Logs").join("Tacet");
+        if let Some(log_dir) = default_panic_log_dir() {
             if fs::create_dir_all(&log_dir).is_ok() {
                 let log_path = log_dir.join("panic.log");
                 if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log_path) {

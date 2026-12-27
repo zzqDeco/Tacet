@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use flate2::write::ZlibEncoder;
@@ -15,17 +16,65 @@ use crate::types::{ColorRole, DrawPrimitive, MusicFontTheme, NotationViewMode, P
 
 static SYSTEM_CJK_FONT: OnceLock<Option<Vec<u8>>> = OnceLock::new();
 
+/// Returns ordered platform-aware candidate paths for CJK vector PDF outline fallback.
+/// Honors the `TACET_CJK_FONT` environment variable override first when set.
+pub fn cjk_font_candidates() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(override_path) = std::env::var_os("TACET_CJK_FONT") {
+        if !override_path.is_empty() {
+            paths.push(PathBuf::from(override_path));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        for p in [
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        ] {
+            paths.push(PathBuf::from(p));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let windir = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let fonts_dir = windir.join("Fonts");
+        for name in [
+            "msyh.ttc",
+            "msyhbd.ttc",
+            "simsun.ttc",
+            "YuGothR.ttc",
+            "malgun.ttf",
+            "msgothic.ttc",
+        ] {
+            paths.push(fonts_dir.join(name));
+        }
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        for p in [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        ] {
+            paths.push(PathBuf::from(p));
+        }
+    }
+
+    paths
+}
+
 fn load_system_cjk_font() -> Option<&'static [u8]> {
     SYSTEM_CJK_FONT
         .get_or_init(|| {
-            let candidates = [
-                "/System/Library/Fonts/Hiragino Sans GB.ttc",
-                "/System/Library/Fonts/PingFang.ttc",
-                "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            ];
-            for path in candidates {
-                if let Ok(bytes) = std::fs::read(path) {
+            for path in cjk_font_candidates() {
+                if let Ok(bytes) = std::fs::read(&path) {
                     if ttf_parser::Face::parse(&bytes, 0).is_ok() {
                         return Some(bytes);
                     }

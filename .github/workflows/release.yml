@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   validate:
-    name: Validate immutable release branch & headless core
+    name: Validate immutable release branch & formatting
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -43,23 +43,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: headless-core
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Clippy core crates
-        run: cargo clippy -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects -p tacet-i18n --all-targets -- -D warnings
-      - name: Test core crates
-        run: cargo test -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects -p tacet-i18n
 
-  publish:
-    name: Verify workspace, build & publish GitHub Release
+  build-macos:
+    name: Build & package macOS (arm64)
     needs: [validate]
     runs-on: macos-latest
     timeout-minutes: 30
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,6 +76,120 @@ jobs:
           chmod +x scripts/package-macos.sh
           ./scripts/package-macos.sh "$RELEASE_VERSION" ./target/release/tacet-app dist
           (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: |
+            dist/Tacet-*.dmg
+            dist/tacet-*.tar.gz
+          if-no-files-found: error
+
+  build-linux:
+    name: Build & package Linux (x86_64)
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux desktop & audio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig1-dev \
+            libvulkan-dev \
+            pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-release
+      - name: Verify full workspace (clippy & tests)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+      - name: Build release binary & package tar.gz
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          cargo build --release -p tacet-app
+          ./target/release/tacet-app --version
+          ./target/release/tacet-app --smoke-test
+          chmod +x scripts/package-linux.sh
+          ./scripts/package-linux.sh "$RELEASE_VERSION" ./target/release/tacet-app dist
+          (cd dist && sha256sum -c SHA256SUMS-linux.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/tacet-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build & package Windows (x86_64)
+    needs: [validate]
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
+      - name: Verify full workspace (clippy & tests)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+      - name: Build release binary & package zip
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          cargo build --release -p tacet-app
+          .\target\release\tacet-app.exe --version
+          .\target\release\tacet-app.exe --smoke-test
+          .\scripts\package-windows.ps1 -Version $env:RELEASE_VERSION -BinaryPath .\target\release\tacet-app.exe -OutDir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/Tacet-*-windows-x86_64.zip
+          if-no-files-found: error
+
+  publish:
+    name: Combine checksums & publish unified GitHub Release
+    needs: [validate, build-macos, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate and verify unified SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum \
+            Tacet-*-macos-arm64.dmg \
+            tacet-*-macos-arm64.tar.gz \
+            tacet-*-linux-x86_64.tar.gz \
+            Tacet-*-windows-x86_64.zip > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
       - name: Create permanent tag and GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -103,7 +208,10 @@ jobs:
           gh release create "$RELEASE_VERSION" \
             "dist/Tacet-${RELEASE_VERSION}-macos-arm64.dmg" \
             "dist/tacet-${RELEASE_VERSION}-macos-arm64.tar.gz" \
+            "dist/tacet-${RELEASE_VERSION}-linux-x86_64.tar.gz" \
+            "dist/Tacet-${RELEASE_VERSION}-windows-x86_64.zip" \
             "dist/SHA256SUMS.txt" \
+            --repo "$GH_REPO" \
             --verify-tag \
             --title "Tacet $RELEASE_VERSION" \
             --generate-notes
