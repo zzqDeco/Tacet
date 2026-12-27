@@ -1,5 +1,10 @@
 //! Tacet desktop studio entrypoint (GPUI 0.3 + CLI utilities).
 
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 mod autosave;
 mod cli;
 mod icon_gen;
@@ -98,7 +103,28 @@ fn decode_file_url_path(url: &str) -> Option<PathBuf> {
     path.exists().then_some(path)
 }
 
+#[cfg(all(target_os = "windows", not(debug_assertions)))]
+fn attach_parent_console_if_cli() {
+    if std::env::args_os().len() <= 1 {
+        return;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+    // `ATTACH_PARENT_PROCESS` (`(DWORD)-1`) attaches stdout/stderr to an interactive
+    // parent terminal when invoked with CLI flags while keeping GUI launches console-free.
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    // SAFETY: `AttachConsole(ATTACH_PARENT_PROCESS)` is a standard Win32 kernel32 call with
+    // no pointer arguments; a zero return value (no parent console) is safely ignored.
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() -> anyhow::Result<()> {
+    #[cfg(all(target_os = "windows", not(debug_assertions)))]
+    attach_parent_console_if_cli();
     install_panic_log_hook();
 
     let (open_path, cli_locale, ui_self_test) = match handle_cli_args()? {

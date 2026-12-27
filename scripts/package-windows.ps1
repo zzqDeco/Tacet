@@ -15,7 +15,23 @@ try {
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
-    Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $StageDir "tacet.exe")
+    $TargetExe = Join-Path $StageDir "tacet.exe"
+    Copy-Item -LiteralPath $BinaryPath -Destination $TargetExe
+
+    # Optional Authenticode signing when WINDOWS_PFX_PATH and WINDOWS_PFX_PASSWORD are configured
+    if ($env:WINDOWS_PFX_PATH -and $env:WINDOWS_PFX_PASSWORD) {
+        $SignTool = Get-Command signtool.exe -ErrorAction SilentlyContinue
+        if (-not $SignTool) {
+            throw "WINDOWS_PFX_PATH is set but signtool.exe was not found on PATH."
+        }
+        Write-Host "Signing $TargetExe with Authenticode certificate..."
+        & $SignTool.Source sign /f $env:WINDOWS_PFX_PATH /p $env:WINDOWS_PFX_PASSWORD `
+            /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $TargetExe
+        if ($LASTEXITCODE -ne 0) {
+            throw "signtool.exe failed with exit code $LASTEXITCODE"
+        }
+    }
+
     Copy-Item -LiteralPath (Join-Path $RootDir "README.md") -Destination $StageDir
     Copy-Item -LiteralPath (Join-Path $RootDir "LICENSE") -Destination $StageDir
     Copy-Item -LiteralPath (Join-Path $RootDir "assets\fonts\OFL-Bravura.txt") -Destination $StageDir

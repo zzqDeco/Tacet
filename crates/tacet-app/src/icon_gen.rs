@@ -173,22 +173,26 @@ fn render_icon_rgba(size: u32, segs: &[Seg]) -> Vec<u8> {
     buf
 }
 
+fn encode_png_bytes(size: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, size, size);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(rgba)?;
+    }
+    Ok(out)
+}
+
 fn write_png(path: &Path, size: u32, rgba: &[u8]) -> Result<()> {
-    let file = fs::File::create(path)
-        .with_context(|| format!("failed to create icon PNG {}", path.display()))?;
-    let mut encoder = png::Encoder::new(file, size, size);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(rgba)?;
+    let bytes = encode_png_bytes(size, rgba)?;
+    fs::write(path, bytes)
+        .with_context(|| format!("failed to write icon PNG {}", path.display()))?;
     Ok(())
 }
 
-/// Writes all 10 standard macOS `.iconset` PNG sizes into `out_dir`.
-pub fn generate_macos_iconset(out_dir: &Path) -> Result<()> {
-    fs::create_dir_all(out_dir)
-        .with_context(|| format!("failed to create iconset dir {}", out_dir.display()))?;
-
+fn normalized_clef_segments() -> Result<Vec<Seg>> {
     let raw_cmds = outline_smufl_glyph(
         MusicFontTheme::Bravura,
         '\u{E050}',
@@ -217,7 +221,7 @@ pub fn generate_macos_iconset(out_dir: &Path) -> Result<()> {
     let tx = 0.5 - (min_x + w * 0.5) * scale;
     let ty = 0.51 - (min_y + h * 0.5) * scale;
 
-    let norm_segs: Vec<Seg> = flat_raw
+    Ok(flat_raw
         .into_iter()
         .map(|s| Seg {
             x0: s.x0 * scale + tx,
@@ -225,7 +229,15 @@ pub fn generate_macos_iconset(out_dir: &Path) -> Result<()> {
             x1: s.x1 * scale + tx,
             y1: s.y1 * scale + ty,
         })
-        .collect();
+        .collect())
+}
+
+/// Writes all 10 standard macOS `.iconset` PNG sizes into `out_dir`.
+pub fn generate_macos_iconset(out_dir: &Path) -> Result<()> {
+    fs::create_dir_all(out_dir)
+        .with_context(|| format!("failed to create iconset dir {}", out_dir.display()))?;
+
+    let norm_segs = normalized_clef_segments()?;
 
     let specs = [
         ("icon_16x16.png", 16),
@@ -245,4 +257,75 @@ pub fn generate_macos_iconset(out_dir: &Path) -> Result<()> {
         write_png(&out_dir.join(name), size, &rgba)?;
     }
     Ok(())
+}
+
+/// Writes a multi-resolution PNG-compressed Windows `.ico` file (`16..=256 px`).
+pub fn generate_windows_ico(out_path: &Path) -> Result<()> {
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create ICO dir {}", parent.display()))?;
+        }
+    }
+
+    let norm_segs = normalized_clef_segments()?;
+    let sizes: [u32; 6] = [16, 32, 48, 64, 128, 256];
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::with_capacity(sizes.len());
+    for size in sizes {
+        let rgba = render_icon_rgba(size, &norm_segs);
+        frames.push((size, encode_png_bytes(size, &rgba)?));
+    }
+
+    let count = frames.len() as u16;
+    let mut ico = Vec::new();
+    // ICONDIR header: reserved=0, type=1 (ICO), count
+    ico.extend_from_slice(&0u16.to_le_bytes());
+    ico.extend_from_slice(&1u16.to_le_bytes());
+    ico.extend_from_slice(&count.to_le_bytes());
+
+    let mut offset = (6 + 16 * frames.len()) as u32;
+    for (size, png_bytes) in &frames {
+        let dim = if *size >= 256 { 0u8 } else { *size as u8 };
+        ico.push(dim); // bWidth
+        ico.push(dim); // bHeight
+        ico.push(0); // bColorCount
+        ico.push(0); // bReserved
+        ico.extend_from_slice(&1u16.to_le_bytes()); // wPlanes
+        ico.extend_from_slice(&32u16.to_le_bytes()); // wBitCount
+        ico.extend_from_slice(&(png_bytes.len() as u32).to_le_bytes()); // dwBytesInRes
+        ico.extend_from_slice(&offset.to_le_bytes()); // dwImageOffset
+        offset += png_bytes.len() as u32;
+    }
+    for (_, png_bytes) in &frames {
+        ico.extend_from_slice(png_bytes);
+    }
+
+    fs::write(out_path, ico)
+        .with_context(|| format!("failed to write Windows ICO {}", out_path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_ico_encodes_six_valid_png_frames() {
+        let tmp = std::env::temp_dir().join(format!("tacet-ico-test-{}.ico", std::process::id()));
+        generate_windows_ico(&tmp).unwrap();
+        let data = fs::read(&tmp).unwrap();
+        let _ = fs::remove_file(&tmp);
+
+        assert!(data.len() > 6 + 16 * 6);
+        assert_eq!(&data[0..4], &[0, 0, 1, 0]);
+        let count = u16::from_le_bytes([data[4], data[5]]);
+        assert_eq!(count, 6);
+        for i in 0..6usize {
+            let entry = &data[6 + i * 16..6 + (i + 1) * 16];
+            let len = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+            let off = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+            assert!(off + len <= data.len());
+            assert_eq!(&data[off..off + 8], b"\x89PNG\r\n\x1a\n");
+        }
+    }
 }

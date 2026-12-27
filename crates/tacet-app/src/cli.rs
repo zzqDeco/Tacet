@@ -22,7 +22,7 @@ use tacet_ir::{
     Clef, DiatonicStep, DocumentHistory, KeySignature, Pitch, ScoreDocument, TimeSignature,
 };
 
-use crate::icon_gen::generate_macos_iconset;
+use crate::icon_gen::{generate_macos_iconset, generate_windows_ico};
 
 /// CLI dispatch mode parsed prior to opening a GUI window.
 pub enum CliAction {
@@ -46,7 +46,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
-             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-parts-pdf <INPUT> <OUT_DIR>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --benchmark\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-parts-pdf <INPUT> <OUT_DIR>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --generate-ico <OUT.ico>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --benchmark\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -208,6 +208,14 @@ pub fn handle_cli_args() -> Result<CliAction> {
             .context("--generate-iconset requires <OUT_DIR.iconset>")?;
         generate_macos_iconset(Path::new(out_dir))?;
         println!("Generated iconset -> {out_dir}");
+        return Ok(CliAction::ExitOk);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--generate-ico") {
+        let out_path = args
+            .get(pos + 1)
+            .context("--generate-ico requires <OUT.ico>")?;
+        generate_windows_ico(Path::new(out_path))?;
+        println!("Generated Windows ICO -> {out_path}");
         return Ok(CliAction::ExitOk);
     }
     if let Some(pos) = args.iter().position(|a| a == "--dump-visual-suite") {
