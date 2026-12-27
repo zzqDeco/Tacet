@@ -323,6 +323,12 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         shortcut: "⌥⌘K",
     },
     PaletteCommand {
+        id: "toggle_midi_record",
+        label: "Toggle Live Hardware MIDI Recording",
+        keywords: "record midi live quantize rec",
+        shortcut: "⇧⌘R",
+    },
+    PaletteCommand {
         id: "gm_piano",
         label: "Instrument (Active Part): Acoustic Grand Piano (GM 0)",
         keywords: "instrument gm midi program piano",
@@ -889,6 +895,40 @@ impl TacetStudio {
             "toggle_metronome" => {
                 let next = !self.audio.metronome_enabled();
                 self.audio.set_metronome(next);
+                self.refresh_app_menus(cx);
+                cx.notify();
+                return;
+            }
+            "toggle_midi_record" => {
+                if self.recorder.is_recording() {
+                    let cur_beat = (self.audio.playback_snapshot().current_quarter_beat
+                        - self.rec_start_beat)
+                        .max(0.25);
+                    self.audio.stop();
+                    let idx = self.active_tab_idx.min(self.tabs.len().saturating_sub(1));
+                    let p_idx = self.tabs[idx].selection.part_idx;
+                    let v_idx = self.tabs[idx].selection.voice_idx;
+                    let tx_opt = self.recorder.stop_and_build_transaction(
+                        cur_beat,
+                        &self.tabs[idx].document,
+                        p_idx,
+                        v_idx,
+                    );
+                    if let Some(tx) = tx_opt {
+                        let tab = &mut self.tabs[idx];
+                        if let Ok(dirty) = tab.history.apply(&mut tab.document, tx) {
+                            tab.dirty_measures.extend(dirty.dirty_measure_indices);
+                            self.bump_doc_revision(window);
+                            self.sync_active_ribbon_from_ir(window, cx);
+                        }
+                    }
+                } else {
+                    let start_m = self.active_tab().selection.measure_idx;
+                    self.audio.set_metronome(true);
+                    self.audio.play_score(&self.active_tab().document, start_m);
+                    self.rec_start_beat = self.audio.playback_snapshot().current_quarter_beat;
+                    self.recorder.start(start_m, 16);
+                }
                 self.refresh_app_menus(cx);
                 cx.notify();
                 return;

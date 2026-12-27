@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tacet_authoring_api::{InlineSessionState, ScoreSelection};
-use tacet_engraving::{EngravedScore, NotationViewMode};
+use tacet_engraving::{EngravedScore, IncrementalEngraveCache, NotationViewMode};
 use tacet_format::to_tacet_string;
 use tacet_i18n::{bundle, Locale};
 use tacet_ir::{DocumentHistory, ScoreDocument};
@@ -49,6 +49,8 @@ pub struct EditorTab {
     pub inline_session: Option<InlineSessionState>,
     pub inline_cursor_byte: usize,
     pub engraved_cache: Option<EngravedCacheEntry>,
+    pub incremental_cache: IncrementalEngraveCache,
+    pub dirty_measures: std::collections::HashSet<usize>,
     pub focused_part_idx: Option<usize>,
     pub active_preset: Option<SamplePreset>,
 }
@@ -75,6 +77,8 @@ impl EditorTab {
             inline_session: None,
             inline_cursor_byte: 0,
             engraved_cache: None,
+            incremental_cache: IncrementalEngraveCache::default(),
+            dirty_measures: std::collections::HashSet::new(),
             focused_part_idx: None,
             active_preset: Some(SamplePreset::BlankScore),
         }
@@ -102,6 +106,8 @@ impl EditorTab {
             inline_session: None,
             inline_cursor_byte: 0,
             engraved_cache: None,
+            incremental_cache: IncrementalEngraveCache::default(),
+            dirty_measures: std::collections::HashSet::new(),
             focused_part_idx: None,
             active_preset: preset,
         }

@@ -2,6 +2,7 @@
 
 pub mod engine;
 pub mod midi;
+pub mod recorder;
 pub mod scheduler;
 pub mod synth;
 pub mod wav;
@@ -11,6 +12,7 @@ pub const DEFAULT_SAMPLE_RATE: u32 = 44_100;
 
 pub use engine::{AudioEngine, PlaybackSnapshot};
 pub use midi::{MidiInputBridge, MidiOutputBridge};
+pub use recorder::MidiRecorder;
 pub use scheduler::{
     compile_score_timeline, expand_playback_measure_order, CompiledTimeline, ScheduledControlEvent,
     ScheduledMidiEvent, TimelineSegment,
@@ -411,5 +413,53 @@ mod tests {
         out.send_note_off(2, 69);
         out.all_notes_off();
         out.disconnect();
+    }
+
+    #[test]
+    fn part_mute_solo_filtering_and_midi_recorder_quantize_chord_and_tie() {
+        let mut doc = ScoreDocument::sample_minuet_two_part();
+        doc.parts[0].muted = true;
+        let tl_muted = compile_score_timeline(&doc, 0);
+        let p0_ch = doc.parts[0].effective_midi_channel(0);
+        assert!(
+            tl_muted.events.iter().all(|e| e.channel != p0_ch),
+            "muted part 0 must be excluded when no part is soloed"
+        );
+        doc.parts[0].solo = true;
+        let tl_solo = compile_score_timeline(&doc, 0);
+        assert!(
+            tl_solo.events.iter().all(|e| e.channel == p0_ch),
+            "soloed part 0 must silence non-solo part 1"
+        );
+
+        let mut rec = MidiRecorder::default();
+        rec.start(0, 16);
+        // Simultaneous chord at beat 1.0 (rest at beat 0..1), plus a note crossing bar 1->2 (3.5..5.0)
+        rec.record_note_on(1.01, 60);
+        rec.record_note_on(1.02, 64);
+        rec.record_note_off(2.0, 60);
+        rec.record_note_off(2.0, 64);
+        rec.record_note_on(3.5, 67);
+        rec.record_note_off(5.0, 67);
+        let mut rec_doc = ScoreDocument::sample_ode_to_joy();
+        let tx = rec
+            .stop_and_build_transaction(5.0, &rec_doc, 0, 0)
+            .expect("midi recording tx");
+        let mut hist = tacet_ir::DocumentHistory::default();
+        hist.apply(&mut rec_doc, tx).expect("apply recording tx");
+        let m0_evs = &rec_doc.parts[0].measures[0].voices[0].events;
+        assert!(matches!(
+            rec_doc.events[m0_evs[0]].kind,
+            tacet_ir::EventKind::Rest
+        ));
+        assert!(matches!(
+            rec_doc.events[m0_evs[1]].kind,
+            tacet_ir::EventKind::Chord(_)
+        ));
+        let last_m0 = &rec_doc.events[*m0_evs.last().unwrap()];
+        assert!(
+            last_m0.tie_to_next,
+            "note crossing barline must be tied across measure 1 -> 2"
+        );
     }
 }

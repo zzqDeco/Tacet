@@ -1,5 +1,6 @@
 //! Tacet desktop studio entrypoint (GPUI 0.3 + CLI utilities).
 
+mod autosave;
 mod cli;
 mod icon_gen;
 mod inline_input;
