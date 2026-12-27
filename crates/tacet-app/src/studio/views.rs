@@ -1,0 +1,751 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use gpui::{div, prelude::*, px, Context, MouseButton, Window};
+use tacet_authoring_api::DialectContext;
+use tacet_engraving::{paginate_score, PageLayoutConfig};
+use tacet_i18n::bundle;
+
+use crate::score_canvas::ScoreSystemElement;
+use crate::theme::prefers_serif_latin;
+
+use super::actions::*;
+use super::TacetStudio;
+
+impl TacetStudio {
+    // -------------------------------------------------------------------------
+    // Minimalist Chrome Renderers (Tab Strip Only, File Drawer, Buttonless Ribbon, About Manual)
+    // -------------------------------------------------------------------------
+
+    pub(super) fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.theme.palette();
+
+        let mut tab_items = Vec::with_capacity(self.tabs.len());
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            let active = idx == self.active_tab_idx;
+            let dirty = tab.is_dirty();
+            let tab_id = tab.id;
+            let title = tab.tab_title(self.locale);
+
+            tab_items.push(
+                div()
+                    .id(("tab", tab_id))
+                    .relative()
+                    .overflow_hidden()
+                    .h(if active { px(30.0) } else { px(28.0) })
+                    .when(active, |el| el.mb(px(-1.0)))
+                    .max_w(px(220.0))
+                    .px_3()
+                    .rounded_t_md()
+                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .border_t_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(if active {
+                        palette.border
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .bg(if active {
+                        palette.page_bg
+                    } else {
+                        palette.tab_bar_bg
+                    })
+                    .when(!active, |el| el.hover(|st| st.bg(palette.hover_bg)))
+                    .when(active, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(2.0))
+                                .bg(palette.accent),
+                        )
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.switch_to_tab(idx, window, cx);
+                        }),
+                    )
+                    .when(dirty, |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.accent)
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .child("●"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .font_weight(if active {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .text_color(if active {
+                                palette.text_primary
+                            } else {
+                                palette.text_muted
+                            })
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .id(("tab-close", tab_id))
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(palette.text_muted)
+                            .hover(|st| st.bg(palette.active_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.request_close_tab(idx, window, cx);
+                                }),
+                            )
+                            .child("×"),
+                    ),
+            );
+        }
+
+        div()
+            .w_full()
+            .h(px(35.0))
+            .px_2p5()
+            .pt_1p5()
+            .bg(palette.tab_bar_bg)
+            .border_b_1()
+            .border_color(palette.border)
+            .flex()
+            .flex_row()
+            .items_end()
+            .child(
+                div()
+                    .id("tab-strip")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .flex()
+                    .flex_row()
+                    .items_end()
+                    .gap_1()
+                    .children(tab_items)
+                    .child(
+                        div()
+                            .id("btn-new-tab")
+                            .mb_0p5()
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_sm()
+                            .text_color(palette.text_muted)
+                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.new_blank_tab(window, cx);
+                                }),
+                            )
+                            .child("+"),
+                    ),
+            )
+    }
+
+    /// Optional minimal file drawer (`⌘B`, closed by default): ONLY tabs, recents, templates.
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.theme.palette();
+        let b = bundle(self.locale);
+
+        let section_hdr = |label: &'static str| {
+            div()
+                .mt_3()
+                .mb_1()
+                .px_1()
+                .text_xs()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(palette.text_muted)
+                .child(label)
+        };
+
+        let mut open_tab_rows = Vec::with_capacity(self.tabs.len());
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            let is_cur = idx == self.active_tab_idx;
+            let title = tab.tab_title(self.locale);
+            let dirty = tab.is_dirty();
+            open_tab_rows.push(
+                div()
+                    .id(("side-tab", tab.id))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .bg(if is_cur {
+                        palette.accent_soft
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|st| st.bg(palette.hover_bg))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.switch_to_tab(idx, window, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_xs()
+                            .text_color(if is_cur {
+                                palette.accent
+                            } else {
+                                palette.text_primary
+                            })
+                            .font_weight(if is_cur {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .child(title),
+                    )
+                    .when(dirty, |el| {
+                        el.child(div().text_xs().text_color(palette.accent).child("●"))
+                    }),
+            );
+        }
+
+        let mut recent_rows = Vec::new();
+        for (i, path) in self.prefs.recent_files.iter().enumerate() {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("score.tacet")
+                .to_owned();
+            let p_clone = path.clone();
+            recent_rows.push(
+                div()
+                    .id(("recent-file", i))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(palette.text_primary)
+                    .truncate()
+                    .hover(|st| st.bg(palette.hover_bg))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            if let Err(err) = this.open_path_in_tab(p_clone.clone(), window, cx) {
+                                let b = bundle(this.locale);
+                                this.status_toast =
+                                    b.notice_error(b.actions.open_file.as_str(), &err.to_string());
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(name),
+            );
+        }
+
+        let templates = [
+            (
+                b.sidebar.template_autumn.as_str(),
+                SamplePreset::AutumnLeaves,
+            ),
+            (b.sidebar.template_ode.as_str(), SamplePreset::OdeToJoy),
+            (
+                b.sidebar.template_minuet.as_str(),
+                SamplePreset::MinuetTwoPart,
+            ),
+        ];
+        let template_rows: Vec<_> = templates
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, preset))| {
+                div()
+                    .id(("side-tpl", i))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(palette.text_primary)
+                    .hover(|st| st.bg(palette.hover_bg))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_template_tab(preset, window, cx);
+                        }),
+                    )
+                    .child(label)
+            })
+            .collect();
+
+        div()
+            .id("editor-sidebar")
+            .w(px(224.0))
+            .h_full()
+            .px_2p5()
+            .pb_4()
+            .bg(palette.sidebar_bg)
+            .border_r_1()
+            .border_color(palette.border)
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(section_hdr(b.sidebar.open_tabs.as_str()))
+            .child(div().flex().flex_col().gap_0p5().children(open_tab_rows))
+            .child(section_hdr(b.sidebar.recent_files.as_str()))
+            .child(if recent_rows.is_empty() {
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(palette.text_muted)
+                    .child(b.sidebar.no_recent.as_str())
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .children(recent_rows)
+                    .into_any_element()
+            })
+            .child(section_hdr(b.sidebar.templates.as_str()))
+            .child(div().flex().flex_col().gap_0p5().children(template_rows))
+    }
+
+    /// Buttonless, guideless single-line inline measure input beneath the active system.
+    pub(super) fn render_inline_ribbon(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.theme.palette();
+        let b = bundle(self.locale);
+        let tab = self.active_tab();
+        let time = tab
+            .document
+            .effective_time(tab.selection.part_idx, tab.selection.measure_idx);
+
+        let (beat_text, beat_color, diag_info) = if self.lyrics_mode {
+            let (syllables, notes) = tab
+                .document
+                .parts
+                .get(tab.selection.part_idx)
+                .and_then(|p| p.measures.get(tab.selection.measure_idx))
+                .map(|m| {
+                    let pitched = m
+                        .voices
+                        .first()
+                        .map(|v| {
+                            v.events
+                                .iter()
+                                .filter(|id| {
+                                    tab.document
+                                        .events
+                                        .get(**id)
+                                        .and_then(|e| e.kind.primary_pitch())
+                                        .is_some()
+                                })
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    (m.lyrics.len(), pitched)
+                })
+                .unwrap_or((0, 0));
+            let color = if syllables > 0 && syllables == notes {
+                palette.ok_fg
+            } else {
+                palette.text_muted
+            };
+            (format!("{syllables}/{notes}"), color, None)
+        } else if let Some(sess) = &tab.inline_session {
+            let (filled, expected, exact) = sess.beat_meter(time);
+            let txt = if exact {
+                format!("{filled:.0}/{expected:.0}")
+            } else {
+                format!("{filled:.1}/{expected:.0}")
+            };
+            let color = if exact {
+                palette.ok_fg
+            } else {
+                palette.warn_fg
+            };
+            let diag = sess.parsed.diagnostics.first().map(|d| {
+                let is_err = d.severity == tacet_authoring_api::DiagnosticSeverity::Error;
+                (b.format_diagnostic(&d.kind), is_err)
+            });
+            (txt, color, diag)
+        } else {
+            (String::new(), palette.text_muted, None)
+        };
+
+        let left_tag = if self.lyrics_mode {
+            b.lyrics_ribbon_tag(tab.selection.measure_idx + 1)
+        } else {
+            let base = b.ribbon_measure_tag(tab.selection.measure_idx + 1);
+            let mut prefix = String::new();
+            if tab.document.parts.len() > 1 {
+                prefix.push_str(&format!("P{}·", tab.selection.part_idx + 1));
+            }
+            if tab.selection.voice_idx > 0 {
+                format!("{prefix}{base}·V{}", tab.selection.voice_idx + 1)
+            } else if !prefix.is_empty() {
+                format!("{prefix}{base}")
+            } else {
+                base
+            }
+        };
+
+        let mut ribbon = div()
+            .id("inline-measure-ribbon")
+            .w_full()
+            .mt_1()
+            .mb_3()
+            .px_2p5()
+            .py_1p5()
+            .rounded_lg()
+            .shadow_xs()
+            .bg(palette.chrome_bg)
+            .border_1()
+            .border_color(palette.ribbon_border.opacity(0.55))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_1p5()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(palette.text_muted)
+                            .whitespace_nowrap()
+                            .child(left_tag),
+                    )
+                    .child(self.inline_input.clone())
+                    .child(
+                        div()
+                            .px_1p5()
+                            .font_family("Menlo")
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(beat_color)
+                            .whitespace_nowrap()
+                            .child(beat_text),
+                    ),
+            );
+
+        if let Some((diag_text, is_err)) = diag_info {
+            ribbon = ribbon.child(
+                div()
+                    .text_xs()
+                    .text_color(if is_err {
+                        palette.err_fg
+                    } else {
+                        palette.warn_fg
+                    })
+                    .px_1p5()
+                    .child(diag_text),
+            );
+        }
+        ribbon
+    }
+
+    pub(super) fn render_projected_source_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.theme.palette();
+        let b = bundle(self.locale);
+        let tab = self.active_tab();
+        let dialect = self
+            .active_text_dialect()
+            .unwrap_or_else(|| self.registry.get_text_dialect("lily-relative").unwrap());
+
+        let mut rows = Vec::new();
+        for (p_idx, part) in tab.document.parts.iter().enumerate() {
+            rows.push(
+                div()
+                    .mt_3()
+                    .mb_1()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(palette.text_muted)
+                    .child(b.part_header(p_idx + 1, &part.name, part.initial_clef.as_str()))
+                    .into_any_element(),
+            );
+            for (m_idx, measure) in part.measures.iter().enumerate() {
+                let ctx = DialectContext::from_document(
+                    &tab.document,
+                    p_idx,
+                    m_idx,
+                    0,
+                    self.downstream_compensation,
+                );
+                let projected = dialect.project_measure(&ctx, measure, &tab.document, 0);
+                let is_selected =
+                    tab.selection.part_idx == p_idx && tab.selection.measure_idx == m_idx;
+
+                rows.push(
+                    div()
+                        .id(("src-row", p_idx * 1000 + m_idx))
+                        .px_3()
+                        .py_1p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(if is_selected {
+                            palette.accent_soft
+                        } else {
+                            palette.ribbon_bg
+                        })
+                        .hover(|st| st.bg(palette.hover_bg))
+                        .border_1()
+                        .border_color(if is_selected {
+                            palette.accent.opacity(0.6)
+                        } else {
+                            palette.border
+                        })
+                        .flex()
+                        .flex_row()
+                        .gap_3()
+                        .items_center()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                {
+                                    let t = this.active_tab_mut();
+                                    t.selection.part_idx = p_idx;
+                                    t.selection.measure_idx = m_idx;
+                                    t.selection.event_idx = Some(0);
+                                }
+                                this.source_view_mode = false;
+                                this.ribbon_open = true;
+                                this.refresh_app_menus(cx);
+                                this.reopen_inline_session(window, cx, true);
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .w(px(44.0))
+                                .text_xs()
+                                .text_color(palette.text_muted)
+                                .font_family("Menlo")
+                                .child(format!("M{:02} |", measure.number)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .font_family("Menlo")
+                                .text_color(palette.text_primary)
+                                .child(projected.text),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let title = tab.document.meta.title.clone();
+        let title_serif = prefers_serif_latin(&title);
+        div()
+            .w_full()
+            .max_w(px(920.0))
+            .mx_auto()
+            .p_7()
+            .rounded_xl()
+            .shadow_md()
+            .bg(palette.page_bg)
+            .border_1()
+            .border_color(palette.border)
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .mb_2()
+                    .text_xl()
+                    .when(title_serif, |el| el.font_family("Georgia"))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(palette.text_primary)
+                    .child(title),
+            )
+            .children(rows)
+    }
+
+    /// Complete 7-chapter multilingual User Manual modal tucked under macOS Menu Bar `Tacet -> About Tacet…`.
+    pub(super) fn render_paginated_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.theme.palette();
+        let b = bundle(self.locale);
+        let tab = self.active_tab();
+        let cfg = PageLayoutConfig::default();
+        let pages = paginate_score(&tab.document, self.theme.music_font_theme(), cfg);
+        let preview_scale = 1.25f32;
+        let preview_sink = Arc::new(Mutex::new(HashMap::new()));
+
+        let page_cards: Vec<_> = pages
+            .into_iter()
+            .map(|page| {
+                let page_w = px(page.width_pt * preview_scale);
+                let page_h = px(page.height_pt * preview_scale);
+                let title_serif = prefers_serif_latin(&page.title);
+                let sys_nodes: Vec<_> = page
+                    .systems
+                    .into_iter()
+                    .map(|(_, sys)| {
+                        let jump_measure = sys.measure_range.start;
+                        let elem_id = ("a4-sys", page.page_number * 1000 + sys.system_idx);
+                        div()
+                            .id(elem_id)
+                            .cursor_pointer()
+                            .rounded_md()
+                            .hover(|st| st.bg(palette.hover_bg))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    {
+                                        let t = this.active_tab_mut();
+                                        t.selection.measure_idx = jump_measure;
+                                        t.selection.event_idx = Some(0);
+                                        t.range_anchor = None;
+                                    }
+                                    this.page_view_mode = false;
+                                    this.refresh_app_menus(cx);
+                                    if this.authoring_mode != AuthoringMode::VimStep {
+                                        this.ribbon_open = true;
+                                        this.refresh_inline_ribbon(window, cx, true);
+                                    } else {
+                                        window.focus(&this.canvas_focus, cx);
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child(ScoreSystemElement {
+                                system: Arc::new(sys),
+                                font_theme: page.font_theme,
+                                palette,
+                                px_per_sp: page.pt_per_sp * preview_scale,
+                                active_measure_frame: None,
+                                selected_measure_frames: Vec::new(),
+                                active_note_id: None,
+                                playback_cursor_sp: None,
+                                system_bounds_sink: preview_sink.clone(),
+                            })
+                    })
+                    .collect();
+
+                div()
+                    .w(page_w)
+                    .min_h(page_h)
+                    .p(px(page.margin_pt * preview_scale))
+                    .rounded_md()
+                    .shadow_lg()
+                    .bg(palette.page_bg)
+                    .border_1()
+                    .border_color(palette.border)
+                    .overflow_x_hidden()
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_5()
+                            .when(page.page_number == 1, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_2xl()
+                                                .when(title_serif, |t| t.font_family("Georgia"))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(palette.text_primary)
+                                                .child(page.title.clone()),
+                                        )
+                                        .when(!page.composer.is_empty(), |el2| {
+                                            el2.child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(palette.text_muted)
+                                                    .child(page.composer.clone()),
+                                            )
+                                        }),
+                                )
+                            })
+                            .children(sys_nodes),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .pt_3()
+                            .flex()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(palette.text_muted)
+                            .child(b.page_footer(page.page_number, page.total_pages)),
+                    )
+            })
+            .collect();
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_6()
+            .children(page_cards)
+    }
+
+    pub(super) fn toggle_source_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.source_view_mode = !self.source_view_mode;
+        if self.source_view_mode {
+            window.focus(&self.canvas_focus, cx);
+        } else if self.ribbon_open && self.authoring_mode != AuthoringMode::VimStep {
+            self.reopen_inline_session(window, cx, true);
+        }
+        self.refresh_app_menus(cx);
+        cx.notify();
+    }
+}

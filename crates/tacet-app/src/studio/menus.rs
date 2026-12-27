@@ -1,0 +1,207 @@
+use gpui::{App, Menu, MenuItem, OsAction};
+use tacet_i18n::{bundle, Locale};
+
+use crate::inline_input::{Copy, Cut, Paste, SelectAll};
+use crate::theme::StudioTheme;
+
+use super::actions::*;
+use super::TacetStudio;
+
+impl TacetStudio {
+    /// Rebuilds the native macOS Menu Bar with localized labels and live checkmarks.
+    pub(crate) fn refresh_app_menus(&self, cx: &mut App) {
+        let b = bundle(self.locale);
+        let mut language_items: Vec<MenuItem> = Locale::ALL
+            .iter()
+            .map(|&loc| {
+                MenuItem::action(loc.native_name(), SelectLocaleAction(loc))
+                    .checked(self.locale == loc)
+            })
+            .collect();
+        language_items.push(MenuItem::separator());
+        language_items.push(MenuItem::action(
+            b.actions.switch_language.as_str(),
+            ToggleLocaleAction,
+        ));
+
+        cx.set_menus([
+            Menu::new("Tacet").items([
+                MenuItem::action(
+                    b.actions.about_tacet_manual.as_str(),
+                    ToggleAboutManualAction,
+                ),
+                MenuItem::separator(),
+                MenuItem::submenu(Menu::new(b.menus.language.as_str()).items(language_items)),
+                MenuItem::submenu(
+                    Menu::new(b.menus.theme.as_str()).items([
+                        MenuItem::action(
+                            StudioTheme::ClassicEngraving.localized_name(self.locale),
+                            SetThemeClassicAction,
+                        )
+                        .checked(self.theme == StudioTheme::ClassicEngraving),
+                        MenuItem::action(
+                            StudioTheme::RealBookJazz.localized_name(self.locale),
+                            SetThemeRealBookAction,
+                        )
+                        .checked(self.theme == StudioTheme::RealBookJazz),
+                        MenuItem::action(
+                            StudioTheme::MidnightStudio.localized_name(self.locale),
+                            SetThemeMidnightAction,
+                        )
+                        .checked(self.theme == StudioTheme::MidnightStudio),
+                        MenuItem::separator(),
+                        MenuItem::action(b.actions.cycle_theme.as_str(), CycleTheme),
+                    ]),
+                ),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.quit.as_str(), QuitApp),
+            ]),
+            Menu::new(b.menus.file.as_str()).items([
+                MenuItem::action(b.actions.new_tab.as_str(), NewTabAction),
+                MenuItem::submenu(Menu::new(b.menus.new_from_template.as_str()).items([
+                    MenuItem::action(b.sidebar.template_autumn.as_str(), OpenTemplateAutumnAction),
+                    MenuItem::action(b.sidebar.template_ode.as_str(), OpenTemplateOdeAction),
+                    MenuItem::action(b.sidebar.template_minuet.as_str(), OpenTemplateMinuetAction),
+                ])),
+                MenuItem::action(b.actions.open_file.as_str(), OpenFileAction),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.save.as_str(), SaveTacetAction),
+                MenuItem::action(b.actions.save_as.as_str(), SaveAsAction),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.export_svg.as_str(), ExportSvgAction),
+                MenuItem::action(b.actions.export_pdf.as_str(), ExportPdfAction),
+                MenuItem::action(b.actions.export_musicxml.as_str(), ExportMusicXmlAction),
+                MenuItem::action(b.actions.export_mxl.as_str(), ExportMxlAction),
+                MenuItem::action(b.actions.export_midi.as_str(), ExportMidiAction),
+                MenuItem::action(b.actions.export_wav.as_str(), ExportWavAction),
+                MenuItem::action(b.actions.export_abc.as_str(), ExportAbcAction),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.reveal_in_finder.as_str(), RevealInFinderAction),
+                MenuItem::action(b.actions.close_tab.as_str(), CloseTabAction),
+            ]),
+            Menu::new(b.menus.edit.as_str()).items([
+                MenuItem::os_action(b.actions.undo.as_str(), UndoAction, OsAction::Undo),
+                MenuItem::os_action(b.actions.redo.as_str(), RedoAction, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action(b.actions.cut.as_str(), Cut, OsAction::Cut),
+                MenuItem::os_action(b.actions.copy.as_str(), Copy, OsAction::Copy),
+                MenuItem::os_action(b.actions.paste.as_str(), Paste, OsAction::Paste),
+                MenuItem::os_action(
+                    b.actions.select_all.as_str(),
+                    SelectAll,
+                    OsAction::SelectAll,
+                ),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.edit_metadata.as_str(), EditMetadataAction),
+                MenuItem::action(b.actions.append_measure.as_str(), AppendMeasureAction),
+                MenuItem::action(
+                    b.actions.delete_last_measure.as_str(),
+                    DeleteLastMeasureAction,
+                ),
+            ]),
+            Menu::new(b.menus.score.as_str()).items([
+                MenuItem::action(b.actions.transpose_step_up.as_str(), TransposeStepUp),
+                MenuItem::action(b.actions.transpose_step_down.as_str(), TransposeStepDown),
+                MenuItem::action(b.actions.transpose_octave_up.as_str(), TransposeOctaveUp),
+                MenuItem::action(
+                    b.actions.transpose_octave_down.as_str(),
+                    TransposeOctaveDown,
+                ),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.cycle_duration.as_str(), CycleDurationAction),
+                MenuItem::action(b.actions.toggle_dot.as_str(), ToggleDotAction),
+                MenuItem::action(b.actions.toggle_tie.as_str(), ToggleTieAction),
+                MenuItem::action(b.actions.toggle_lyrics.as_str(), ToggleLyricsRibbonAction)
+                    .checked(self.lyrics_mode),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.toggle_staccato.as_str(), ToggleStaccatoAction),
+                MenuItem::action(b.actions.toggle_accent.as_str(), ToggleAccentAction),
+                MenuItem::action(b.actions.toggle_tenuto.as_str(), ToggleTenutoAction),
+                MenuItem::action(b.actions.toggle_fermata.as_str(), ToggleFermataAction),
+                MenuItem::action(b.actions.cycle_dynamic.as_str(), CycleDynamicAction),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.cycle_repeat.as_str(), CycleRepeatAction),
+                MenuItem::action(b.actions.toggle_volta_1.as_str(), ToggleVolta1Action),
+                MenuItem::action(b.actions.toggle_volta_2.as_str(), ToggleVolta2Action),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.cycle_clef.as_str(), CycleClefAction),
+                MenuItem::action(b.actions.add_staff_part.as_str(), AddStaffPartAction),
+                MenuItem::action(b.actions.remove_last_part.as_str(), RemoveLastPartAction),
+                MenuItem::action(b.actions.switch_voice.as_str(), SwitchVoiceAction),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.key_fifths_up.as_str(), KeyFifthsUpAction),
+                MenuItem::action(b.actions.key_fifths_down.as_str(), KeyFifthsDownAction),
+                MenuItem::action(b.actions.cycle_meter.as_str(), CycleMeterAction),
+                MenuItem::action(b.actions.tempo_up.as_str(), TempoUpAction),
+                MenuItem::action(b.actions.tempo_down.as_str(), TempoDownAction),
+            ]),
+            Menu::new(b.menus.authoring.as_str()).items({
+                let mut items: Vec<MenuItem> = self
+                    .registry
+                    .text_dialects()
+                    .iter()
+                    .map(|d| {
+                        let id = d.capabilities().id;
+                        let label = match id {
+                            "lily-relative" => b.modes.lily.as_str(),
+                            "jianpu-movable-do" => b.modes.jianpu.as_str(),
+                            "fixed-do-wasm" => b.modes.fixed_do_wasm.as_str(),
+                            _ => d.capabilities().display_name,
+                        };
+                        let checked = self.authoring_mode.dialect_id() == Some(id);
+                        MenuItem::action(label, SelectDialectAction(id.into())).checked(checked)
+                    })
+                    .collect();
+                items.push(
+                    MenuItem::action(b.modes.vim.as_str(), SetModeVimAction)
+                        .checked(self.authoring_mode == AuthoringMode::VimStep),
+                );
+                items.push(MenuItem::action(
+                    b.actions.cycle_dialect.as_str(),
+                    CycleAuthoringMode,
+                ));
+                items.push(MenuItem::separator());
+                items.push(
+                    MenuItem::action(
+                        b.actions.toggle_octave_guard.as_str(),
+                        ToggleOctaveGuardAction,
+                    )
+                    .checked(self.downstream_compensation),
+                );
+                items.push(MenuItem::action(
+                    b.actions.reload_wasm_plugins.as_str(),
+                    ReloadWasmPluginsAction,
+                ));
+                items
+            }),
+            Menu::new(b.menus.view.as_str()).items([
+                MenuItem::action(b.actions.toggle_source_view.as_str(), ToggleSourceView)
+                    .checked(self.source_view_mode),
+                MenuItem::action(b.actions.toggle_page_view.as_str(), TogglePageViewAction)
+                    .checked(self.page_view_mode),
+                MenuItem::action(b.actions.toggle_focus_mode.as_str(), ToggleFocusModeAction)
+                    .checked(self.focus_mode),
+                MenuItem::action(b.actions.toggle_sidebar.as_str(), ToggleSidebarAction)
+                    .checked(self.sidebar_open),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.zoom_in.as_str(), ZoomInAction),
+                MenuItem::action(b.actions.zoom_out.as_str(), ZoomOutAction),
+                MenuItem::action(b.actions.zoom_reset.as_str(), ZoomResetAction),
+            ]),
+            Menu::new(b.menus.playback.as_str()).items([
+                MenuItem::action(b.actions.play_stop.as_str(), TogglePlayback),
+                MenuItem::action(b.actions.play_from_start.as_str(), PlayFromStartAction),
+                MenuItem::separator(),
+                MenuItem::action(b.actions.toggle_metronome.as_str(), ToggleMetronomeAction)
+                    .checked(self.audio.metronome_enabled()),
+                MenuItem::action(b.actions.load_soundfont.as_str(), LoadSoundFontAction),
+                MenuItem::action(b.actions.use_builtin_piano.as_str(), UseBuiltinPianoAction)
+                    .checked(self.loaded_soundfont_bytes.is_none()),
+            ]),
+            Menu::new(b.menus.help.as_str()).items([MenuItem::action(
+                b.actions.about_tacet_manual.as_str(),
+                ToggleAboutManualAction,
+            )]),
+        ]);
+    }
+}

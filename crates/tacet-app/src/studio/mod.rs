@@ -1,0 +1,1478 @@
+mod actions;
+mod canvas_input;
+mod editing;
+mod file_ops;
+mod manual_view;
+mod menus;
+mod views;
+
+pub use actions::*;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use gpui::{
+    canvas, div, point, prelude::*, px, App, Bounds, Context, Entity, FocusHandle, Focusable,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Window,
+};
+use tacet_audio::{render_score_to_wav, AudioEngine, MidiInputBridge};
+use tacet_authoring_api::{InlineSessionState, TextDialect};
+use tacet_dialects::{
+    default_plugin_dir, seed_default_plugins_in_dir, DialectRegistry, VimStepController,
+};
+use tacet_engraving::{engrave_score, render_to_pdf, EngravedScore, PageLayoutConfig};
+use tacet_format::{export_midi, export_musicxml, export_mxl};
+use tacet_i18n::{bundle, Locale};
+use tacet_ir::{ArticulationSet, ScoreDocument};
+
+use crate::inline_input::{Copy, Cut, InlineInputEvent, InlineTextInput, Paste, SelectAll};
+use crate::prefs::UserPreferences;
+use crate::score_canvas::ScoreSystemElement;
+use crate::tab::EditorTab;
+use crate::theme::{prefers_serif_latin, StudioTheme};
+
+/// Top-level minimalist multi-tab Tacet GPUI Studio Editor View.
+/// Top-level minimalist multi-tab Tacet GPUI Studio Editor View.
+pub struct TacetStudio {
+    pub(crate) canvas_focus: FocusHandle,
+    pub(crate) tabs: Vec<EditorTab>,
+    pub(crate) active_tab_idx: usize,
+    pub(super) next_tab_id: u64,
+    pub(super) next_untitled_num: u32,
+
+    pub(super) registry: DialectRegistry,
+    pub(crate) authoring_mode: AuthoringMode,
+    pub(crate) downstream_compensation: bool,
+    pub(super) vim_controller: VimStepController,
+
+    pub(crate) ribbon_open: bool,
+    pub(crate) lyrics_mode: bool,
+    pub(crate) source_view_mode: bool,
+    pub(crate) page_view_mode: bool,
+    pub(crate) sidebar_open: bool,
+    pub(crate) focus_mode: bool,
+    pub(crate) about_manual_open: bool,
+    pub(crate) manual_chapter_idx: usize,
+    pub(crate) header_edit: Option<HeaderEditField>,
+    pub(crate) clipboard_measures: Vec<ClipboardMeasure>,
+    pub(super) loaded_soundfont_bytes: Option<Vec<u8>>,
+
+    pub(crate) inline_input: Entity<InlineTextInput>,
+    pub(crate) title_input: Entity<InlineTextInput>,
+    pub(crate) composer_input: Entity<InlineTextInput>,
+    pub(crate) tempo_input: Entity<InlineTextInput>,
+
+    pub(crate) locale: Locale,
+    pub(crate) prefs: UserPreferences,
+    pub(super) persist_prefs: bool,
+
+    pub(crate) theme: StudioTheme,
+    pub(crate) px_per_sp: f32,
+    pub(crate) system_origins: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
+    pub(crate) last_paper_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    pub(super) active_drag: Option<ActiveNoteDrag>,
+
+    pub(crate) audio: AudioEngine,
+    pub(super) midi: MidiInputBridge,
+    pub(crate) status_toast: String,
+}
+
+impl TacetStudio {
+    pub fn new_with_options(
+        initial_doc: ScoreDocument,
+        file_path: Option<PathBuf>,
+        launch: StudioLaunchOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut prefs = if launch.persist_prefs {
+            UserPreferences::load()
+        } else {
+            UserPreferences::default()
+        };
+
+        let locale = launch
+            .locale_override
+            .or_else(|| {
+                std::env::var("TACET_LANG")
+                    .ok()
+                    .and_then(|v| Locale::from_tag(&v))
+            })
+            .or(prefs.locale)
+            .unwrap_or_else(Locale::detect_system);
+
+        let theme = StudioTheme::from_pref_key(&prefs.theme);
+        let authoring_mode = AuthoringMode::from_pref_key(&prefs.authoring_mode);
+        let downstream_compensation = prefs.downstream_compensation;
+        let sidebar_open = prefs.sidebar_open;
+
+        if let Some(p) = &file_path {
+            prefs.record_recent_file(p.clone());
+            if launch.persist_prefs {
+                prefs.save();
+            }
+        }
+
+        // Zero tutorial placeholder strings: crisp empty input surfaces.
+        let inline_input = cx.new(|cx| InlineTextInput::new(cx, theme));
+        let title_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
+        let composer_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
+        let tempo_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
+
+        cx.subscribe_in(
+            &inline_input,
+            window,
+            |this, _entity, event: &InlineInputEvent, window, cx| {
+                this.handle_inline_event(event.clone(), window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &title_input,
+            window,
+            |this, _entity, event: &InlineInputEvent, window, cx| {
+                this.handle_header_input_event(HeaderEditField::Title, event.clone(), window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &composer_input,
+            window,
+            |this, _entity, event: &InlineInputEvent, window, cx| {
+                this.handle_header_input_event(
+                    HeaderEditField::Composer,
+                    event.clone(),
+                    window,
+                    cx,
+                );
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &tempo_input,
+            window,
+            |this, _entity, event: &InlineInputEvent, window, cx| {
+                this.handle_header_input_event(HeaderEditField::Tempo, event.clone(), window, cx);
+            },
+        )
+        .detach();
+
+        let mut registry = DialectRegistry::with_builtins_and_bundled_wasm();
+        if launch.persist_prefs {
+            if let Some(dir) = default_plugin_dir() {
+                let _ = seed_default_plugins_in_dir(&dir);
+                registry.reload_wasm_plugins_from_dir(&dir);
+            }
+        }
+        let audio = if launch.headless_audio {
+            AudioEngine::new_headless()
+        } else {
+            AudioEngine::new()
+        };
+        let midi = MidiInputBridge::try_connect_first();
+
+        let initial_preset = if file_path.is_none() {
+            Some(SamplePreset::AutumnLeaves)
+        } else {
+            None
+        };
+        let initial_tab = EditorTab::from_document(1, initial_doc, file_path, initial_preset);
+
+        let initial_ribbon = authoring_mode != AuthoringMode::VimStep;
+        let mut studio = Self {
+            canvas_focus: cx.focus_handle(),
+            tabs: vec![initial_tab],
+            active_tab_idx: 0,
+            next_tab_id: 2,
+            next_untitled_num: 1,
+            registry,
+            authoring_mode,
+            downstream_compensation,
+            vim_controller: VimStepController::default(),
+            ribbon_open: initial_ribbon,
+            lyrics_mode: false,
+            source_view_mode: false,
+            page_view_mode: false,
+            sidebar_open,
+            focus_mode: false,
+            about_manual_open: false,
+            manual_chapter_idx: 0,
+            header_edit: None,
+            clipboard_measures: Vec::new(),
+            loaded_soundfont_bytes: None,
+            inline_input,
+            title_input,
+            composer_input,
+            tempo_input,
+            locale,
+            prefs,
+            persist_prefs: launch.persist_prefs,
+            theme,
+            px_per_sp: 11.5,
+            system_origins: Arc::new(Mutex::new(HashMap::new())),
+            last_paper_bounds: Arc::new(Mutex::new(None)),
+            active_drag: None,
+            audio,
+            midi,
+            status_toast: String::new(),
+        };
+        studio.refresh_app_menus(cx);
+        studio.reopen_inline_session(window, cx, initial_ribbon);
+        studio.sync_window_title(window);
+        studio
+    }
+
+    pub(crate) fn active_tab(&self) -> &EditorTab {
+        &self.tabs[self.active_tab_idx.min(self.tabs.len().saturating_sub(1))]
+    }
+
+    pub(crate) fn active_tab_mut(&mut self) -> &mut EditorTab {
+        let idx = self.active_tab_idx.min(self.tabs.len().saturating_sub(1));
+        self.active_tab_idx = idx;
+        &mut self.tabs[idx]
+    }
+
+    pub(super) fn save_prefs(&mut self) {
+        self.prefs.locale = Some(self.locale);
+        self.prefs.theme = self.theme.pref_key().to_owned();
+        self.prefs.authoring_mode = self.authoring_mode.pref_key().to_owned();
+        self.prefs.downstream_compensation = self.downstream_compensation;
+        self.prefs.sidebar_open = self.sidebar_open;
+        if self.persist_prefs {
+            self.prefs.save();
+        }
+    }
+
+    pub(super) fn sync_window_title(&self, window: &mut Window) {
+        let tab = self.active_tab();
+        let dirty = if tab.is_dirty() { "● " } else { "" };
+        window.set_window_title(&format!("{dirty}{} — Tacet", tab.tab_title(self.locale)));
+    }
+
+    pub(super) fn sync_input_themes(&self, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        self.inline_input.update(cx, |inp, cx| {
+            inp.theme = theme;
+            inp.set_placeholder("", cx);
+        });
+        self.title_input.update(cx, |inp, cx| {
+            inp.theme = theme;
+            cx.notify();
+        });
+        self.composer_input.update(cx, |inp, cx| {
+            inp.theme = theme;
+            cx.notify();
+        });
+        self.tempo_input.update(cx, |inp, cx| {
+            inp.theme = theme;
+            cx.notify();
+        });
+    }
+
+    pub(super) fn active_text_dialect(&self) -> Option<Arc<dyn TextDialect>> {
+        self.authoring_mode
+            .dialect_id()
+            .and_then(|id| self.registry.get_text_dialect(id))
+    }
+
+    pub(super) fn bump_doc_revision(&mut self, window: &mut Window) {
+        self.active_tab_mut().bump_revision();
+        self.sync_window_title(window);
+    }
+
+    pub(crate) fn ensure_engraved(&mut self, viewport_w_px: f32) -> Arc<EngravedScore> {
+        let sidebar_px = if self.sidebar_open && !self.focus_mode {
+            224.0
+        } else {
+            0.0
+        };
+        // `#score-scroll` has `p_6` (24px*2 = 48px); paper card has `max_w(1160)` and `px_8` (32px*2 = 64px) + 2px border.
+        let scroll_inner_px = (viewport_w_px - sidebar_px - 56.0).max(360.0);
+        let paper_card_px = scroll_inner_px.min(1160.0);
+        let avail_px = (paper_card_px - 68.0).max(300.0);
+        let width_sp = (avail_px / self.px_per_sp).max(28.0);
+        let quantized = (width_sp * 2.0).round() as i32;
+        let theme = self.theme;
+
+        let tab = self.active_tab_mut();
+        if let Some((rev, th, q, ref cached)) = tab.engraved_cache {
+            if rev == tab.doc_revision && th == theme && q == quantized {
+                return cached.clone();
+            }
+        }
+        let engraved = Arc::new(engrave_score(
+            &tab.document,
+            theme.music_font_theme(),
+            width_sp,
+        ));
+        tab.engraved_cache = Some((tab.doc_revision, theme, quantized, engraved.clone()));
+        engraved
+    }
+
+    pub(super) fn clamp_active_selection(&mut self) {
+        let tab = self.active_tab_mut();
+        let max_p = tab.document.parts.len().saturating_sub(1);
+        tab.selection.part_idx = tab.selection.part_idx.min(max_p);
+        let max_m = tab.document.measure_count().saturating_sub(1);
+        tab.selection.measure_idx = tab.selection.measure_idx.min(max_m);
+        if let Some(anchor) = tab.range_anchor {
+            tab.range_anchor = Some(anchor.min(max_m));
+        }
+        if let Some(m) = tab
+            .document
+            .parts
+            .get(tab.selection.part_idx)
+            .and_then(|p| p.measures.get(tab.selection.measure_idx))
+        {
+            let max_v = m.voices.len().saturating_sub(1);
+            if tab.selection.voice_idx > max_v && tab.selection.voice_idx > 1 {
+                tab.selection.voice_idx = max_v;
+            }
+            if let Some(ev_i) = tab.selection.event_idx {
+                let len = m
+                    .voices
+                    .get(tab.selection.voice_idx)
+                    .map(|v| v.events.len())
+                    .unwrap_or(0);
+                if len == 0 {
+                    tab.selection.event_idx = None;
+                } else if ev_i >= len {
+                    tab.selection.event_idx = Some(len - 1);
+                }
+            }
+        }
+    }
+
+    pub(super) fn refresh_inline_ribbon(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        focus_input: bool,
+    ) {
+        self.clamp_active_selection();
+        if self.lyrics_mode {
+            self.open_lyrics_for_current_measure(window, cx, focus_input);
+        } else {
+            self.reopen_inline_session(window, cx, focus_input);
+        }
+    }
+
+    pub(super) fn sync_active_ribbon_from_ir(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clamp_active_selection();
+        if self.lyrics_mode {
+            self.open_lyrics_for_current_measure(window, cx, false);
+        } else {
+            self.sync_inline_from_ir(window, cx);
+        }
+    }
+
+    pub(super) fn reopen_inline_session(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        focus_input: bool,
+    ) {
+        let Some(dialect) = self.active_text_dialect() else {
+            self.active_tab_mut().inline_session = None;
+            return;
+        };
+        let comp = self.downstream_compensation;
+        let theme = self.theme;
+
+        let (raw, cursor_pos) = {
+            let tab = self.active_tab_mut();
+            let session = InlineSessionState::open(
+                dialect.as_ref(),
+                &tab.document,
+                tab.selection.part_idx,
+                tab.selection.measure_idx,
+                tab.selection.voice_idx,
+                comp,
+            );
+            let Some(sess) = session else {
+                tab.inline_session = None;
+                return;
+            };
+            let cursor_pos = tab
+                .selection
+                .event_idx
+                .and_then(|ei| sess.parsed.span_for_event_index(ei))
+                .map(|r| r.start)
+                .unwrap_or(sess.raw_buffer.len());
+            let raw = sess.raw_buffer.clone();
+            tab.inline_cursor_byte = cursor_pos;
+            tab.inline_session = Some(sess);
+            (raw, cursor_pos)
+        };
+
+        let mut focus_target = None;
+        self.inline_input.update(cx, |input, cx| {
+            input.theme = theme;
+            input.monospace = true;
+            input.pipe_advances_measure = true;
+            input.set_text_and_cursor(raw, cursor_pos, window, cx);
+            if focus_input {
+                focus_target = Some(input.focus_handle.clone());
+            }
+        });
+        if let Some(fh) = focus_target {
+            window.focus(&fh, cx);
+        }
+    }
+
+    pub(super) fn sync_inline_from_ir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialect) = self.active_text_dialect() else {
+            return;
+        };
+        let comp = self.downstream_compensation;
+        let theme = self.theme;
+
+        let update_data = {
+            let tab = self.active_tab_mut();
+            if let Some(sess) = &mut tab.inline_session {
+                sess.sync_from_external_ir(dialect.as_ref(), &tab.document, comp);
+                let raw = sess.raw_buffer.clone();
+                let cursor = tab
+                    .selection
+                    .event_idx
+                    .and_then(|ei| sess.parsed.span_for_event_index(ei))
+                    .map(|r| r.start)
+                    .unwrap_or(raw.len());
+                tab.inline_cursor_byte = cursor;
+                Some((raw, cursor))
+            } else {
+                None
+            }
+        };
+
+        if let Some((raw, cursor)) = update_data {
+            self.inline_input.update(cx, |input, cx| {
+                input.theme = theme;
+                input.set_text_and_cursor(raw, cursor, window, cx);
+            });
+        }
+    }
+
+    pub(crate) fn set_authoring_mode(
+        &mut self,
+        mode: AuthoringMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lyrics_mode = false;
+        self.authoring_mode = mode;
+        if self.authoring_mode == AuthoringMode::VimStep {
+            self.ribbon_open = false;
+            window.focus(&self.canvas_focus, cx);
+        } else {
+            self.ribbon_open = true;
+            self.reopen_inline_session(window, cx, !self.source_view_mode);
+        }
+        self.save_prefs();
+        self.refresh_app_menus(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_locale(
+        &mut self,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.locale = locale;
+        self.status_toast.clear();
+        self.refresh_app_menus(cx);
+        self.sync_window_title(window);
+        self.save_prefs();
+        cx.notify();
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: StudioTheme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.sync_input_themes(cx);
+        self.save_prefs();
+        self.refresh_app_menus(cx);
+        cx.notify();
+    }
+}
+
+impl Focusable for TacetStudio {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.canvas_focus.clone()
+    }
+}
+
+impl Render for TacetStudio {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.poll_hardware_midi(window, cx);
+        let playback = self.audio.playback_snapshot();
+        if playback.is_playing {
+            window.request_animation_frame();
+        }
+
+        let palette = self.theme.palette();
+        let vp_w: f32 = window.viewport_size().width.into();
+        let engraved = self.ensure_engraved(vp_w);
+        let active_event_id = self.active_selected_event_id();
+        let playback_cursor = if playback.is_playing {
+            engraved.cursor_for_global_quarter_beat(playback.current_quarter_beat)
+        } else {
+            None
+        };
+
+        let tab = self.active_tab();
+        let selected_part = tab.selection.part_idx;
+        let selected_measure = tab.selection.measure_idx;
+        let doc_title = tab.document.meta.title.clone();
+        let doc_composer = tab.document.meta.composer.clone();
+        let doc_key = tab.document.meta.initial_key;
+        let doc_time = tab.document.meta.initial_time;
+        let doc_bpm = tab.document.meta.initial_tempo_bpm;
+        let doc_measure_count = tab.document.measure_count();
+        let tab_dirty = tab.is_dirty();
+        let saved_file_name = tab
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(str::to_owned);
+        let zoom_pct = ((self.px_per_sp / 11.5) * 100.0).round() as i32;
+
+        let center_content = if self.source_view_mode {
+            self.render_projected_source_view(cx).into_any_element()
+        } else if self.page_view_mode {
+            self.render_paginated_view(cx).into_any_element()
+        } else {
+            let selected_range = tab.selected_measure_range();
+            let mut system_blocks = Vec::with_capacity(engraved.systems.len());
+            for sys in &engraved.systems {
+                let sys_idx = sys.system_idx;
+                let sys_arc = Arc::new(sys.clone());
+                let contains_selected = sys.measure_range.contains(&selected_measure);
+                let active_measure_frame = if contains_selected {
+                    sys.measure_frame(selected_part, selected_measure)
+                        .map(|f| f.bounds_sp)
+                } else {
+                    None
+                };
+                let selected_measure_frames: Vec<_> =
+                    if *selected_range.start() != *selected_range.end() {
+                        sys.measure_range
+                            .clone()
+                            .filter(|m_i| selected_range.contains(m_i))
+                            .filter_map(|m_i| {
+                                sys.measure_frame(selected_part, m_i).map(|f| f.bounds_sp)
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                let sys_cursor = playback_cursor
+                    .filter(|(idx, _)| *idx == sys_idx)
+                    .map(|(_, rect)| rect);
+
+                let sys_elem = ScoreSystemElement {
+                    system: sys_arc,
+                    font_theme: self.theme.music_font_theme(),
+                    palette,
+                    px_per_sp: self.px_per_sp,
+                    active_measure_frame,
+                    selected_measure_frames,
+                    active_note_id: if contains_selected {
+                        active_event_id
+                    } else {
+                        None
+                    },
+                    playback_cursor_sp: sys_cursor,
+                    system_bounds_sink: self.system_origins.clone(),
+                };
+
+                let sys_w = px(sys.width_sp * self.px_per_sp);
+                let sys_h = px(sys.height_sp * self.px_per_sp);
+
+                let interactive_sys = div()
+                    .id(("score-sys", sys_idx))
+                    .relative()
+                    .w(sys_w)
+                    .h(sys_h)
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            let origin = this
+                                .system_origins
+                                .lock()
+                                .ok()
+                                .and_then(|m| m.get(&sys_idx).map(|b| b.origin))
+                                .unwrap_or_else(|| point(px(0.0), px(0.0)));
+                            let local = point(ev.position.x - origin.x, ev.position.y - origin.y);
+                            this.handle_system_click(
+                                sys_idx,
+                                local,
+                                ev.click_count,
+                                ev.modifiers.alt,
+                                ev.modifiers.shift,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            let origin = this
+                                .system_origins
+                                .lock()
+                                .ok()
+                                .and_then(|m| m.get(&sys_idx).map(|b| b.origin))
+                                .unwrap_or_else(|| point(px(0.0), px(0.0)));
+                            let local = point(ev.position.x - origin.x, ev.position.y - origin.y);
+                            this.handle_system_right_click(sys_idx, local, window, cx);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                        if this.active_drag.is_some() {
+                            let origin = this
+                                .system_origins
+                                .lock()
+                                .ok()
+                                .and_then(|m| m.get(&sys_idx).map(|b| b.origin))
+                                .unwrap_or_else(|| point(px(0.0), px(0.0)));
+                            let local = point(ev.position.x - origin.x, ev.position.y - origin.y);
+                            this.handle_system_mouse_move(local, window, cx);
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, _, _| {
+                            this.active_drag = None;
+                        }),
+                    )
+                    .child(sys_elem);
+
+                let mut block = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(interactive_sys);
+
+                if contains_selected
+                    && self.ribbon_open
+                    && self.authoring_mode != AuthoringMode::VimStep
+                {
+                    block = block.child(self.render_inline_ribbon(cx));
+                }
+
+                system_blocks.push(block);
+            }
+
+            // Direct-Click In-Place Score Paper Header (Title, Composer, Key, Meter, Tempo)
+            let b = bundle(self.locale);
+            let title_serif = prefers_serif_latin(&doc_title);
+            let composer_display = if doc_composer.is_empty() {
+                b.sidebar.untitled_composer.clone()
+            } else {
+                doc_composer
+            };
+            let composer_serif = prefers_serif_latin(&composer_display);
+            let key_label = b.key_display(doc_key.display_name());
+            let key_serif = prefers_serif_latin(&key_label);
+
+            let title_node = if self.header_edit == Some(HeaderEditField::Title) {
+                div()
+                    .w(px(420.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    )
+                    .child(self.title_input.clone())
+                    .into_any_element()
+            } else {
+                div()
+                    .id("hdr-title")
+                    .px_3()
+                    .py_0p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|st| st.bg(palette.hover_bg))
+                    .text_2xl()
+                    .when(title_serif, |el| el.font_family("Georgia"))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(palette.text_primary)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.start_header_edit(HeaderEditField::Title, window, cx);
+                        }),
+                    )
+                    .child(doc_title)
+                    .into_any_element()
+            };
+
+            let composer_node = if self.header_edit == Some(HeaderEditField::Composer) {
+                div()
+                    .w(px(200.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    )
+                    .child(self.composer_input.clone())
+                    .into_any_element()
+            } else {
+                div()
+                    .id("hdr-composer")
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|st| st.bg(palette.hover_bg))
+                    .when(composer_serif, |el| el.font_family("Georgia").italic())
+                    .text_color(palette.text_muted)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.start_header_edit(HeaderEditField::Composer, window, cx);
+                        }),
+                    )
+                    .child(composer_display)
+                    .into_any_element()
+            };
+
+            let key_node = div()
+                .id("hdr-key")
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                .when(key_serif, |el| el.font_family("Georgia").italic())
+                .text_color(palette.text_muted)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        let delta = if ev.modifiers.shift { -1 } else { 1 };
+                        this.step_key_fifths(delta, window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.step_key_fifths(-1, window, cx);
+                    }),
+                )
+                .child(key_label);
+
+            let meter_node = div()
+                .id("hdr-meter")
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                .font_family("Georgia")
+                .italic()
+                .text_color(palette.text_muted)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.cycle_time_signature(!ev.modifiers.shift, window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.cycle_time_signature(false, window, cx);
+                    }),
+                )
+                .child(doc_time.to_string());
+
+            let tempo_node = if self.header_edit == Some(HeaderEditField::Tempo) {
+                div()
+                    .w(px(76.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    )
+                    .child(self.tempo_input.clone())
+                    .into_any_element()
+            } else {
+                div()
+                    .id("hdr-tempo")
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                    .font_family("Georgia")
+                    .italic()
+                    .text_color(palette.text_muted)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.start_header_edit(HeaderEditField::Tempo, window, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            let delta = if ev.modifiers.shift { 4 } else { -4 };
+                            this.step_tempo(delta, window, cx);
+                        }),
+                    )
+                    .child(format!("♩= {doc_bpm}"))
+                    .into_any_element()
+            };
+
+            let paper_header = div()
+                .w_full()
+                .mb_6()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .child(title_node)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .text_sm()
+                        .text_color(palette.text_muted)
+                        .child(composer_node)
+                        .child("·")
+                        .child(key_node)
+                        .child("·")
+                        .child(meter_node)
+                        .child("·")
+                        .child(tempo_node),
+                );
+
+            let paper_bounds_sink = self.last_paper_bounds.clone();
+            div()
+                .relative()
+                .w_full()
+                .max_w(px(1160.0))
+                .mx_auto()
+                .px_8()
+                .py_8()
+                .rounded_xl()
+                .shadow_md()
+                .bg(palette.page_bg)
+                .border_1()
+                .border_color(palette.border)
+                .overflow_x_hidden()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            if let Ok(mut slot) = paper_bounds_sink.lock() {
+                                *slot = Some(bounds);
+                            }
+                        },
+                        |_, _, _, _| (),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(paper_header)
+                .children(system_blocks)
+                .into_any_element()
+        };
+
+        let b = bundle(self.locale);
+        let active_voice_idx = self.active_tab().selection.voice_idx;
+        let mode_badge = if self.authoring_mode == AuthoringMode::VimStep {
+            b.vim_status_badge(self.vim_controller.active_denom())
+        } else {
+            self.authoring_mode
+                .localized_label(self.locale, &self.registry)
+        };
+
+        // Whisper-quiet status footer (zero guide/tutorial copy).
+        let status_bar = div()
+            .w_full()
+            .h(px(24.0))
+            .px_4()
+            .bg(palette.chrome_bg)
+            .border_t_1()
+            .border_color(palette.border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .text_xs()
+            .text_color(palette.text_muted)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(b.measure_indicator(selected_measure + 1, doc_measure_count))
+                    .child(mode_badge)
+                    .when(self.page_view_mode, |el| el.child("A4"))
+                    .when(active_voice_idx > 0, |el| {
+                        el.child(b.voice_indicator(active_voice_idx + 1))
+                    })
+                    .when(zoom_pct != 100, |el| el.child(format!("{zoom_pct}%"))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .when(playback.is_playing, |el| {
+                        el.child(
+                            div()
+                                .text_color(palette.playback_cursor)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(format!("▶ {doc_bpm} BPM")),
+                        )
+                    })
+                    .when(!self.status_toast.is_empty(), |el| {
+                        el.child(self.status_toast.clone())
+                    })
+                    .when(tab_dirty || saved_file_name.is_some(), |el| {
+                        let name = saved_file_name.unwrap_or_default();
+                        el.child(
+                            div()
+                                .text_color(if tab_dirty {
+                                    palette.warn_fg
+                                } else {
+                                    palette.text_muted
+                                })
+                                .child(if tab_dirty {
+                                    if name.is_empty() {
+                                        "●".to_owned()
+                                    } else {
+                                        format!("● {name}")
+                                    }
+                                } else {
+                                    name
+                                }),
+                        )
+                    }),
+            );
+
+        div()
+            .relative()
+            .size_full()
+            .bg(palette.window_bg)
+            .flex()
+            .flex_col()
+            .key_context("TacetCanvas")
+            .track_focus(&self.canvas_focus)
+            .on_key_down(cx.listener(Self::handle_canvas_key_down))
+            // System, About User Manual & Locale actions
+            .on_action(cx.listener(|this, _: &ToggleAboutManualAction, _, cx| {
+                this.about_manual_open = !this.about_manual_open;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleLocaleAction, window, cx| {
+                let next = this.locale.next();
+                this.set_locale(next, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, action: &SelectLocaleAction, window, cx| {
+                    this.set_locale(action.0, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SetThemeClassicAction, _, cx| {
+                this.set_theme(StudioTheme::ClassicEngraving, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SetThemeRealBookAction, _, cx| {
+                this.set_theme(StudioTheme::RealBookJazz, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SetThemeMidnightAction, _, cx| {
+                this.set_theme(StudioTheme::MidnightStudio, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &OpenTemplateAutumnAction, window, cx| {
+                    this.open_template_tab(SamplePreset::AutumnLeaves, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &OpenTemplateOdeAction, window, cx| {
+                this.open_template_tab(SamplePreset::OdeToJoy, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &OpenTemplateMinuetAction, window, cx| {
+                    this.open_template_tab(SamplePreset::MinuetTwoPart, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &DismissModalOrRibbon, window, cx| {
+                this.dismiss_top_overlay(window, cx);
+            }))
+            // File & Tab actions
+            .on_action(cx.listener(|this, _: &NewTabAction, window, cx| {
+                this.new_blank_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenFileAction, window, cx| {
+                this.open_file_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveTacetAction, window, cx| {
+                this.save_active_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveAsAction, window, cx| {
+                this.save_active_tab_as(window, cx, false);
+            }))
+            .on_action(cx.listener(|this, _: &ExportSvgAction, window, cx| {
+                this.export_svg_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExportPdfAction, window, cx| {
+                this.export_binary_dialog(
+                    "pdf",
+                    "PDF",
+                    |doc, theme, _, _| {
+                        Ok(render_to_pdf(
+                            doc,
+                            theme.music_font_theme(),
+                            PageLayoutConfig::default(),
+                        ))
+                    },
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &ExportMusicXmlAction, window, cx| {
+                this.export_binary_dialog(
+                    "musicxml",
+                    "MusicXML",
+                    |doc, _, _, _| Ok(export_musicxml(doc).into_bytes()),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &ExportMxlAction, window, cx| {
+                this.export_binary_dialog(
+                    "mxl",
+                    "MXL",
+                    |doc, _, _, _| Ok(export_mxl(doc)?),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &ExportMidiAction, window, cx| {
+                this.export_binary_dialog(
+                    "mid",
+                    "MIDI",
+                    |doc, _, _, _| Ok(export_midi(doc)),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &ExportWavAction, window, cx| {
+                this.export_binary_dialog(
+                    "wav",
+                    "WAV",
+                    |doc, _, sf2, metro| render_score_to_wav(doc, sf2, 44_100, metro),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &ExportAbcAction, window, cx| {
+                this.export_abc_dialog(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, action: &SelectDialectAction, window, cx| {
+                    let id = action.0.as_ref();
+                    let mode = match id {
+                        "lily-relative" => AuthoringMode::LilyRelative,
+                        "jianpu-movable-do" => AuthoringMode::JianpuMovableDo,
+                        other => AuthoringMode::ExternalWasm(other.to_owned()),
+                    };
+                    this.lyrics_mode = false;
+                    this.set_authoring_mode(mode, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ReloadWasmPluginsAction, _, cx| {
+                if let Some(dir) = default_plugin_dir() {
+                    let _ = seed_default_plugins_in_dir(&dir);
+                    let count = this.registry.reload_wasm_plugins_from_dir(&dir);
+                    this.status_toast = bundle(this.locale).notice_wasm_reloaded(count);
+                    this.refresh_app_menus(cx);
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleStaccatoAction, window, cx| {
+                this.toggle_articulation_on_selected(ArticulationSet::STACCATO, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAccentAction, window, cx| {
+                this.toggle_articulation_on_selected(ArticulationSet::ACCENT, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTenutoAction, window, cx| {
+                this.toggle_articulation_on_selected(ArticulationSet::TENUTO, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFermataAction, window, cx| {
+                this.toggle_articulation_on_selected(ArticulationSet::FERMATA, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleDynamicAction, window, cx| {
+                this.cycle_dynamic_on_selected(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleRepeatAction, window, cx| {
+                this.cycle_repeat_on_selected(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleVolta1Action, window, cx| {
+                this.toggle_volta_on_selected(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleVolta2Action, window, cx| {
+                this.toggle_volta_on_selected(2, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleLyricsRibbonAction, window, cx| {
+                    this.lyrics_mode = !this.lyrics_mode;
+                    this.ribbon_open = true;
+                    this.refresh_app_menus(cx);
+                    if this.lyrics_mode {
+                        this.open_lyrics_for_current_measure(window, cx, true);
+                    } else {
+                        this.reopen_inline_session(window, cx, true);
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CycleClefAction, window, cx| {
+                let p_idx = this.active_tab().selection.part_idx;
+                this.cycle_part_clef(p_idx, true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AddStaffPartAction, window, cx| {
+                this.add_staff_part(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RemoveLastPartAction, window, cx| {
+                this.remove_last_part(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchVoiceAction, window, cx| {
+                {
+                    let tab = this.active_tab_mut();
+                    tab.selection.voice_idx = if tab.selection.voice_idx == 0 { 1 } else { 0 };
+                    tab.selection.event_idx = Some(0);
+                }
+                this.lyrics_mode = false;
+                if this.ribbon_open && this.authoring_mode != AuthoringMode::VimStep {
+                    this.reopen_inline_session(window, cx, true);
+                }
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &ExtendRangePrevMeasureAction, _, cx| {
+                    let tab = this.active_tab_mut();
+                    if tab.range_anchor.is_none() {
+                        tab.range_anchor = Some(tab.selection.measure_idx);
+                    }
+                    tab.selection.measure_idx = tab.selection.measure_idx.saturating_sub(1);
+                    cx.notify();
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendRangeNextMeasureAction, _, cx| {
+                    let tab = this.active_tab_mut();
+                    if tab.range_anchor.is_none() {
+                        tab.range_anchor = Some(tab.selection.measure_idx);
+                    }
+                    let max_m = tab.document.measure_count().saturating_sub(1);
+                    tab.selection.measure_idx = (tab.selection.measure_idx + 1).min(max_m);
+                    cx.notify();
+                }),
+            )
+            .on_action(cx.listener(|this, _: &Copy, window, cx| {
+                if this.canvas_focus.is_focused(window) {
+                    this.copy_selected_measures(false, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Cut, window, cx| {
+                if this.canvas_focus.is_focused(window) {
+                    this.copy_selected_measures(true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Paste, window, cx| {
+                if this.canvas_focus.is_focused(window) {
+                    this.paste_measures(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
+                if this.canvas_focus.is_focused(window) {
+                    let tab = this.active_tab_mut();
+                    let last = tab.document.measure_count().saturating_sub(1);
+                    tab.range_anchor = Some(0);
+                    tab.selection.measure_idx = last;
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMetronomeAction, _, cx| {
+                let next = !this.audio.metronome_enabled();
+                this.audio.set_metronome(next);
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &LoadSoundFontAction, window, cx| {
+                this.load_soundfont_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &UseBuiltinPianoAction, _, cx| {
+                this.audio.reset_builtin_piano();
+                this.loaded_soundfont_bytes = None;
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &TogglePageViewAction, _, cx| {
+                this.page_view_mode = !this.page_view_mode;
+                if this.page_view_mode {
+                    this.source_view_mode = false;
+                }
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CloseTabAction, window, cx| {
+                let idx = this.active_tab_idx;
+                this.request_close_tab(idx, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTabAction, window, cx| {
+                this.next_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PrevTabAction, window, cx| {
+                this.prev_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab1, window, cx| {
+                this.select_tab_number(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab2, window, cx| {
+                this.select_tab_number(2, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab3, window, cx| {
+                this.select_tab_number(3, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab4, window, cx| {
+                this.select_tab_number(4, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab5, window, cx| {
+                this.select_tab_number(5, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab6, window, cx| {
+                this.select_tab_number(6, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab7, window, cx| {
+                this.select_tab_number(7, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab8, window, cx| {
+                this.select_tab_number(8, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab9, window, cx| {
+                this.select_tab_number(9, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealInFinderAction, _, cx| {
+                if let Some(path) = this.active_tab().file_path.clone() {
+                    cx.reveal_path(&path);
+                }
+            }))
+            // Edit & Score Structure actions
+            .on_action(cx.listener(|this, _: &UndoAction, window, cx| {
+                this.undo(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RedoAction, window, cx| {
+                this.redo(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EditMetadataAction, window, cx| {
+                if this.header_edit.is_some() {
+                    this.commit_header_edit(window, cx);
+                } else {
+                    this.start_header_edit(HeaderEditField::Title, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AppendMeasureAction, window, cx| {
+                this.append_measure(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &DeleteLastMeasureAction, window, cx| {
+                    this.delete_last_measure(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ToggleOctaveGuardAction, _, cx| {
+                this.downstream_compensation = !this.downstream_compensation;
+                this.save_prefs();
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDotAction, window, cx| {
+                if let Some(ev_id) = this.active_selected_event_id() {
+                    let sel = this.active_tab().selection;
+                    this.toggle_dot_on(sel.part_idx, sel.measure_idx, ev_id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTieAction, window, cx| {
+                if let Some(ev_id) = this.active_selected_event_id() {
+                    let sel = this.active_tab().selection;
+                    this.toggle_tie_on(sel.part_idx, sel.measure_idx, ev_id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CycleDurationAction, window, cx| {
+                if let Some(ev_id) = this.active_selected_event_id() {
+                    let sel = this.active_tab().selection;
+                    this.cycle_duration_on(sel.part_idx, sel.measure_idx, ev_id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &KeyFifthsUpAction, window, cx| {
+                this.step_key_fifths(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &KeyFifthsDownAction, window, cx| {
+                this.step_key_fifths(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleMeterAction, window, cx| {
+                this.cycle_time_signature(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TempoUpAction, window, cx| {
+                this.step_tempo(4, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TempoDownAction, window, cx| {
+                this.step_tempo(-4, window, cx);
+            }))
+            // Authoring & Navigation actions
+            .on_action(cx.listener(|this, _: &CycleAuthoringMode, window, cx| {
+                this.set_authoring_mode(this.authoring_mode.next(), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SetModeLilyAction, window, cx| {
+                this.set_authoring_mode(AuthoringMode::LilyRelative, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SetModeJianpuAction, window, cx| {
+                this.set_authoring_mode(AuthoringMode::JianpuMovableDo, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SetModeVimAction, window, cx| {
+                this.set_authoring_mode(AuthoringMode::VimStep, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenInlineRibbon, window, cx| {
+                if this.authoring_mode == AuthoringMode::VimStep {
+                    this.authoring_mode = AuthoringMode::LilyRelative;
+                    this.refresh_app_menus(cx);
+                }
+                this.ribbon_open = true;
+                this.reopen_inline_session(window, cx, true);
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &SelectPrevMeasureAction, window, cx| {
+                    this.step_to_prev_measure(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectNextMeasureAction, window, cx| {
+                    this.advance_to_next_measure(false, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SelectPrevNoteAction, window, cx| {
+                this.step_selected_note(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectNextNoteAction, window, cx| {
+                this.step_selected_note(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TransposeStepUp, window, cx| {
+                this.transpose_selection(1, 0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TransposeStepDown, window, cx| {
+                this.transpose_selection(-1, 0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TransposeOctaveUp, window, cx| {
+                this.transpose_selection(0, 1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TransposeOctaveDown, window, cx| {
+                this.transpose_selection(0, -1, window, cx);
+            }))
+            // View & Playback actions
+            .on_action(cx.listener(|this, _: &TogglePlayback, window, cx| {
+                this.toggle_playback(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PlayFromStartAction, window, cx| {
+                this.play_from_start(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebarAction, _, cx| {
+                this.focus_mode = false;
+                this.sidebar_open = !this.sidebar_open;
+                this.save_prefs();
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFocusModeAction, _, cx| {
+                this.focus_mode = !this.focus_mode;
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSourceView, window, cx| {
+                this.toggle_source_view(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleTheme, _, cx| {
+                let next = this.theme.next();
+                this.set_theme(next, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomInAction, _, cx| {
+                this.px_per_sp = (this.px_per_sp + 1.5).min(22.0);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOutAction, _, cx| {
+                this.px_per_sp = (this.px_per_sp - 1.5).max(7.0);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ZoomResetAction, _, cx| {
+                this.px_per_sp = 11.5;
+                cx.notify();
+            }))
+            // Pure Tab Strip (hidden in Focus Mode; ZERO editing toolbar row!)
+            .when(!self.focus_mode, |el| el.child(self.render_tab_bar(cx)))
+            // Main Workspace: Optional File Drawer + Pure Scrollable Score Paper
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .when(self.sidebar_open && !self.focus_mode, |el| {
+                        el.child(self.render_sidebar(cx))
+                    })
+                    .child(
+                        div()
+                            .id("score-scroll")
+                            .flex_1()
+                            .h_full()
+                            .overflow_scroll()
+                            .p_6()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    if this.header_edit.is_some() {
+                                        this.commit_header_edit(window, cx);
+                                    }
+                                    if this.ribbon_open {
+                                        this.ribbon_open = false;
+                                        window.focus(&this.canvas_focus, cx);
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .child(center_content),
+                    ),
+            )
+            // Quiet Status Footer (hidden in Focus Mode)
+            .when(!self.focus_mode, |el| el.child(status_bar))
+            // About Tacet & 7-Chapter User Manual Modal (Menu Bar `Tacet -> 关于 Tacet…`)
+            .when(self.about_manual_open, |el| {
+                el.child(self.render_about_manual_modal(cx))
+            })
+    }
+}
