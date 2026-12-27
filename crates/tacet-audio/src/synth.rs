@@ -181,16 +181,41 @@ impl ActiveSynth {
     }
 
     pub fn note_on(&mut self, midi: u8, velocity: u8, duration_sec: f32) {
+        self.note_on_ch(0, midi, velocity, duration_sec);
+    }
+
+    pub fn note_on_ch(&mut self, channel: u8, midi: u8, velocity: u8, duration_sec: f32) {
         match self {
             Self::Builtin(p) => p.note_on(midi, velocity, duration_sec),
-            Self::SoundFont(s) => s.note_on(0, midi as i32, velocity as i32),
+            Self::SoundFont(s) => s.note_on(channel.min(15) as i32, midi as i32, velocity as i32),
         }
     }
 
     pub fn note_off(&mut self, midi: u8) {
+        self.note_off_ch(0, midi);
+    }
+
+    pub fn note_off_ch(&mut self, channel: u8, midi: u8) {
         match self {
             Self::Builtin(p) => p.note_off(midi),
-            Self::SoundFont(s) => s.note_off(0, midi as i32),
+            Self::SoundFont(s) => s.note_off(channel.min(15) as i32, midi as i32),
+        }
+    }
+
+    pub fn program_change(&mut self, channel: u8, program: u8) {
+        if let Self::SoundFont(s) = self {
+            s.process_midi_message(channel.min(15) as i32, 0xC0, program.min(127) as i32, 0);
+        }
+    }
+
+    pub fn control_change(&mut self, channel: u8, controller: u8, value: u8) {
+        if let Self::SoundFont(s) = self {
+            s.process_midi_message(
+                channel.min(15) as i32,
+                0xB0,
+                controller.min(127) as i32,
+                value.min(127) as i32,
+            );
         }
     }
 

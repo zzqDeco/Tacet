@@ -226,6 +226,35 @@ impl TacetStudio {
                         .checked(checked),
                     );
                 }
+                items.push(MenuItem::separator());
+                let cur_out = self.audio.selected_midi_output();
+                items.push(
+                    MenuItem::action("MIDI Out: Disabled", SelectMidiOutputAction(None))
+                        .checked(cur_out.is_none()),
+                );
+                #[cfg(not(target_os = "windows"))]
+                items.push(
+                    MenuItem::action(
+                        "MIDI Out: Tacet Virtual MIDI (DAW)",
+                        SelectMidiOutputAction(Some(
+                            tacet_audio::MidiOutputBridge::VIRTUAL_PORT_KEY.into(),
+                        )),
+                    )
+                    .checked(
+                        cur_out.as_deref() == Some(tacet_audio::MidiOutputBridge::VIRTUAL_PORT_KEY),
+                    ),
+                );
+                for port in &self.midi_out_ports {
+                    let checked = cur_out.as_deref() == Some(port.as_str());
+                    items.push(
+                        MenuItem::action(
+                            format!("MIDI Out: {port}"),
+                            SelectMidiOutputAction(Some(port.clone().into())),
+                        )
+                        .checked(checked),
+                    );
+                }
+                items.push(MenuItem::separator());
                 items.push(MenuItem::action(
                     "Refresh MIDI Ports",
                     RefreshMidiPortsAction,

@@ -297,4 +297,62 @@ K:G
         assert!(xev0.ornaments.contains(OrnamentSet::TRILL));
         assert_eq!(xev0.grace_notes.len(), 1);
     }
+
+    #[test]
+    fn part_midi_channel_gm_program_and_cc64_pedal_roundtrip() {
+        use tacet_ir::{Clef, DiatonicStep, Pitch, SpannerKind, TimedEvent};
+
+        let mut doc = ScoreDocument::sample_minuet_two_part();
+        doc.parts[0].midi_channel = Some(2);
+        doc.parts[0].gm_program = Some(40); // Violin
+        doc.parts[1].midi_channel = Some(5);
+        doc.parts[1].gm_program = Some(42); // Cello
+        let m0 = doc.parts[0].measures[0].id;
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            0,
+            m0,
+            num_rational::Ratio::new(0, 1),
+            m0,
+            num_rational::Ratio::new(3, 4),
+            false,
+        );
+        // Ensure a valid note on part 0
+        if doc.parts[0].measures[0].voices[0].events.is_empty() {
+            doc.push_event(
+                0,
+                0,
+                0,
+                TimedEvent::note(Pitch::new(DiatonicStep::G, 0, 4), 4, 0),
+            );
+        }
+        let _ = Clef::Treble;
+
+        let tacet_txt = to_tacet_string(&doc).expect("to .tacet");
+        let rt = from_tacet_str(&tacet_txt).expect("from .tacet");
+        assert_eq!(rt.parts[0].midi_channel, Some(2));
+        assert_eq!(rt.parts[0].gm_program, Some(40));
+        assert_eq!(rt.parts[1].midi_channel, Some(5));
+        assert_eq!(rt.parts[1].gm_program, Some(42));
+
+        let mid = export_midi(&rt);
+        // Track 1 Program Change: 0xC2, 40; Track 2 Program Change: 0xC5, 42
+        assert!(
+            mid.windows(2).any(|w| w == [0xC2, 40]),
+            "exported MIDI must contain Program Change ch2 -> 40"
+        );
+        assert!(
+            mid.windows(2).any(|w| w == [0xC5, 42]),
+            "exported MIDI must contain Program Change ch5 -> 42"
+        );
+        // CC64 sustain pedal on/off on channel 2
+        assert!(
+            mid.windows(3).any(|w| w == [0xB2, 64, 127]),
+            "exported MIDI must contain CC64 ON on ch2"
+        );
+        assert!(
+            mid.windows(3).any(|w| w == [0xB2, 64, 0]),
+            "exported MIDI must contain CC64 OFF on ch2"
+        );
+    }
 }

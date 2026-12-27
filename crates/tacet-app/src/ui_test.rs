@@ -1387,6 +1387,15 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "third CycleNotationViewAction must wrap back to Staff",
                 );
 
+                // Stage 15: Per-part GM program assignment via Command Palette (#28)
+                studio.update(cx, |s, cx| {
+                    s.execute_palette_command("gm_violin", window, cx);
+                });
+                assert_cond(
+                    studio.read(cx).active_tab().document.parts[0].gm_program == Some(40),
+                    "Command Palette 'gm_violin' must set active part GM program to 40",
+                );
+
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(

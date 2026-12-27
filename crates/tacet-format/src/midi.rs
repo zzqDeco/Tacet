@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use num_rational::Ratio;
 use tacet_ir::{
     duration_to_quarters, split_duration_into_standard_atoms, Clef, EventKind, KeySignature,
-    NoteData, Pitch, ScoreDocument, ScoreMetadata, TimeSignature, TimedEvent,
+    NoteData, Pitch, ScoreDocument, ScoreMetadata, SpannerKind, TimeSignature, TimedEvent,
 };
 
 use crate::FormatError;
@@ -91,20 +91,19 @@ pub fn export_midi(doc: &ScoreDocument) -> Vec<u8> {
 
     // Track 1..N: one track per part.
     for (p_idx, part) in doc.parts.iter().enumerate() {
-        let mut ch = (p_idx % 15) as u8;
-        if ch >= 9 {
-            ch += 1; // skip percussion channel 9
-        }
+        let ch = part.effective_midi_channel(p_idx);
+        let gm_program = part.effective_gm_program();
         let mut scheduled: Vec<(u32, u8, Vec<u8>)> = Vec::new();
-        // Program change Acoustic Grand Piano (0)
-        scheduled.push((0, 0, vec![0xC0 | ch, 0]));
+        scheduled.push((0, 0, vec![0xC0 | ch, gm_program]));
 
         let mut active_vel: u8 = 88;
         let mut measure_start_tick: u32 = 0;
+        let mut measure_start_ticks: Vec<u32> = Vec::with_capacity(part.measures.len());
         let mut tied_note_offs: std::collections::HashMap<(usize, u8), usize> =
             std::collections::HashMap::new();
 
         for (m_idx, measure) in part.measures.iter().enumerate() {
+            measure_start_ticks.push(measure_start_tick);
             let ts = doc.effective_time(p_idx, m_idx);
             let m_ticks =
                 (duration_to_quarters(ts.measure_duration()) * MIDI_TPQN as f64).round() as u32;
@@ -162,6 +161,25 @@ pub fn export_midi(doc: &ScoreDocument) -> Vec<u8> {
                 }
             }
             measure_start_tick += m_ticks;
+        }
+
+        // Emit CC64 sustain pedal on/off events for Pedal spanners on this part.
+        for sp in &doc.spanners {
+            if sp.part_idx != p_idx || sp.kind != SpannerKind::Pedal {
+                continue;
+            }
+            let (Some((_, sm)), Some((_, em))) = (
+                doc.locate_measure(sp.start_measure),
+                doc.locate_measure(sp.end_measure),
+            ) else {
+                continue;
+            };
+            let s_tick = measure_start_ticks.get(sm).copied().unwrap_or(0)
+                + (duration_to_quarters(sp.start_beat) * MIDI_TPQN as f64).round() as u32;
+            let e_tick = measure_start_ticks.get(em).copied().unwrap_or(0)
+                + (duration_to_quarters(sp.end_beat) * MIDI_TPQN as f64).round() as u32;
+            scheduled.push((s_tick, 1, vec![0xB0 | ch, 64, 127]));
+            scheduled.push((e_tick.max(s_tick + 1), 1, vec![0xB0 | ch, 64, 0]));
         }
 
         scheduled.sort_by_key(|(tick, order, _)| (*tick, *order));

@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -8,9 +8,40 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 use tacet_ir::ScoreDocument;
 
+use crate::midi::MidiOutputBridge;
 use crate::scheduler::{compile_score_timeline, CompiledTimeline};
 use crate::synth::ActiveSynth;
 use crate::DEFAULT_SAMPLE_RATE;
+
+/// Lock-free MIDI output message dispatched from the real-time audio kernel to a dedicated MIDI thread.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum MidiOutMsg {
+    NoteOn {
+        ch: u8,
+        midi: u8,
+        vel: u8,
+        auto_off_ms: u16,
+    },
+    NoteOff {
+        ch: u8,
+        midi: u8,
+    },
+    ProgramChange {
+        ch: u8,
+        program: u8,
+    },
+    ControlChange {
+        ch: u8,
+        cc: u8,
+        val: u8,
+    },
+    AllNotesOff,
+}
+
+enum MidiOutControl {
+    Connect(Option<String>),
+    Shutdown,
+}
 
 /// Atomic playback cursor snapshot polled at 120 FPS by the GPUI animation loop.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -21,6 +52,8 @@ pub struct PlaybackSnapshot {
 
 enum AudioCommand {
     PreviewNote {
+        channel: u8,
+        program: u8,
         midi: u8,
         velocity: u8,
         duration_sec: f32,
@@ -97,12 +130,15 @@ pub(crate) struct AudioKernel {
     pub(crate) synth: ActiveSynth,
     pub(crate) timeline: Option<CompiledTimeline>,
     next_event_idx: usize,
+    next_cc_idx: usize,
     current_beat: f64,
     last_click_key: Option<(usize, i64)>,
     click: ClickOsc,
     #[cfg(test)]
     pub(crate) click_events: Vec<(f64, bool)>,
-    active_note_offs: Vec<(f64, u8)>,
+    active_note_offs: Vec<(f64, u8, u8)>,
+    last_program_per_ch: [u8; 16],
+    midi_out_tx: Option<SyncSender<MidiOutMsg>>,
     pub(crate) clock: Arc<SharedClock>,
     pub(crate) left_scratch: Vec<f32>,
     pub(crate) right_scratch: Vec<f32>,
@@ -110,31 +146,52 @@ pub(crate) struct AudioKernel {
 
 impl AudioKernel {
     pub(crate) fn new(sample_rate: u32, clock: Arc<SharedClock>) -> Self {
+        Self::new_with_midi_out(sample_rate, clock, None)
+    }
+
+    pub(crate) fn new_with_midi_out(
+        sample_rate: u32,
+        clock: Arc<SharedClock>,
+        midi_out_tx: Option<SyncSender<MidiOutMsg>>,
+    ) -> Self {
         Self {
             sample_rate: sample_rate.max(8_000),
             synth: ActiveSynth::new_builtin(sample_rate),
             timeline: None,
             next_event_idx: 0,
+            next_cc_idx: 0,
             current_beat: 0.0,
             last_click_key: None,
             click: ClickOsc::default(),
             #[cfg(test)]
             click_events: Vec::new(),
             active_note_offs: Vec::with_capacity(64),
+            last_program_per_ch: [255; 16],
+            midi_out_tx,
             clock,
             left_scratch: vec![0.0; 2048],
             right_scratch: vec![0.0; 2048],
         }
     }
 
+    #[inline]
+    fn emit_midi_out(&self, msg: MidiOutMsg) {
+        if let Some(tx) = &self.midi_out_tx {
+            let _ = tx.try_send(msg);
+        }
+    }
+
     pub(crate) fn start_timeline(&mut self, tl: CompiledTimeline) {
         self.synth.all_notes_off();
+        self.emit_midi_out(MidiOutMsg::AllNotesOff);
         self.active_note_offs.clear();
+        self.last_program_per_ch = [255; 16];
         self.current_beat = 0.0;
         self.last_click_key = None;
         #[cfg(test)]
         self.click_events.clear();
         self.next_event_idx = 0;
+        self.next_cc_idx = 0;
         self.clock.set(true, tl.start_beat);
         self.timeline = Some(tl);
     }
@@ -143,11 +200,25 @@ impl AudioKernel {
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
                 AudioCommand::PreviewNote {
+                    channel,
+                    program,
                     midi,
                     velocity,
                     duration_sec,
                 } => {
-                    self.synth.note_on(midi, velocity, duration_sec);
+                    let ch = channel.min(15);
+                    if self.last_program_per_ch[ch as usize] != program {
+                        self.last_program_per_ch[ch as usize] = program;
+                        self.synth.program_change(ch, program);
+                        self.emit_midi_out(MidiOutMsg::ProgramChange { ch, program });
+                    }
+                    self.synth.note_on_ch(ch, midi, velocity, duration_sec);
+                    self.emit_midi_out(MidiOutMsg::NoteOn {
+                        ch,
+                        midi,
+                        vel: velocity,
+                        auto_off_ms: (duration_sec * 1000.0).clamp(50.0, 2000.0) as u16,
+                    });
                 }
                 AudioCommand::StartTimeline(tl) => {
                     self.start_timeline(tl);
@@ -157,6 +228,7 @@ impl AudioKernel {
                     self.active_note_offs.clear();
                     self.last_click_key = None;
                     self.synth.all_notes_off();
+                    self.emit_midi_out(MidiOutMsg::AllNotesOff);
                     self.clock
                         .set(false, self.clock.snapshot().current_quarter_beat);
                 }
@@ -165,10 +237,12 @@ impl AudioKernel {
                         ActiveSynth::from_soundfont_bytes(&bytes, self.sample_rate)
                     {
                         self.synth = sf_synth;
+                        self.last_program_per_ch = [255; 16];
                     }
                 }
                 AudioCommand::UseBuiltinPiano => {
                     self.synth = ActiveSynth::new_builtin(self.sample_rate);
+                    self.last_program_per_ch = [255; 16];
                 }
                 AudioCommand::Shutdown => return false,
             }
@@ -214,10 +288,27 @@ impl AudioKernel {
         let mut idx = 0;
         while idx < self.active_note_offs.len() {
             if self.active_note_offs[idx].0 <= next_beat {
-                let (_, midi) = self.active_note_offs.swap_remove(idx);
-                self.synth.note_off(midi);
+                let (_, ch, midi) = self.active_note_offs.swap_remove(idx);
+                self.synth.note_off_ch(ch, midi);
+                self.emit_midi_out(MidiOutMsg::NoteOff { ch, midi });
             } else {
                 idx += 1;
+            }
+        }
+
+        // Emit scheduled MIDI Control Changes (e.g. CC64 sustain pedal).
+        while let Some(cc_ev) = tl.control_events.get(self.next_cc_idx) {
+            if cc_ev.beat <= next_beat {
+                self.synth
+                    .control_change(cc_ev.channel, cc_ev.controller, cc_ev.value);
+                self.emit_midi_out(MidiOutMsg::ControlChange {
+                    ch: cc_ev.channel,
+                    cc: cc_ev.controller,
+                    val: cc_ev.value,
+                });
+                self.next_cc_idx += 1;
+            } else {
+                break;
             }
         }
 
@@ -229,9 +320,24 @@ impl AudioKernel {
                     .map(|(_, s)| s.bpm.max(30.0))
                     .unwrap_or(seg_bpm);
                 let dur_sec = (ev.duration_beats / (ev_bpm / 60.0)) as f32;
-                self.synth.note_on(ev.midi, ev.velocity, dur_sec);
+                let ch = ev.channel.min(15);
+                if self.last_program_per_ch[ch as usize] != ev.program {
+                    self.last_program_per_ch[ch as usize] = ev.program;
+                    self.synth.program_change(ch, ev.program);
+                    self.emit_midi_out(MidiOutMsg::ProgramChange {
+                        ch,
+                        program: ev.program,
+                    });
+                }
+                self.synth.note_on_ch(ch, ev.midi, ev.velocity, dur_sec);
+                self.emit_midi_out(MidiOutMsg::NoteOn {
+                    ch,
+                    midi: ev.midi,
+                    vel: ev.velocity,
+                    auto_off_ms: 0,
+                });
                 self.active_note_offs
-                    .push((ev.start_beat + ev.duration_beats, ev.midi));
+                    .push((ev.start_beat + ev.duration_beats, ch, ev.midi));
                 self.next_event_idx += 1;
             } else {
                 break;
@@ -247,6 +353,7 @@ impl AudioKernel {
             self.active_note_offs.clear();
             self.last_click_key = None;
             self.synth.all_notes_off();
+            self.emit_midi_out(MidiOutMsg::AllNotesOff);
             self.clock.set(false, tl_start);
         } else {
             self.clock.set(true, score_beat);
@@ -267,13 +374,93 @@ impl AudioKernel {
     }
 }
 
-/// Real-time audio playback & note-scrubbing engine.
+/// Real-time audio playback & note-scrubbing engine with optional lock-free MIDI Output.
 /// Automatically degrades to a headless silent-clock fallback on CI runners without audio devices.
 pub struct AudioEngine {
     tx: Sender<AudioCommand>,
+    midi_out_ctrl: Sender<MidiOutControl>,
+    midi_out_port: std::sync::Mutex<Option<String>>,
     clock: Arc<SharedClock>,
     _stream: Option<Stream>,
     pub backend_label: String,
+}
+
+fn spawn_midi_out_thread() -> (SyncSender<MidiOutMsg>, Sender<MidiOutControl>) {
+    let (ev_tx, ev_rx) = mpsc::sync_channel::<MidiOutMsg>(1024);
+    let (ctrl_tx, ctrl_rx) = mpsc::channel::<MidiOutControl>();
+    thread::spawn(move || {
+        let mut bridge = MidiOutputBridge::new_disconnected();
+        let mut pending_note_offs: Vec<(Instant, u8, u8)> = Vec::new();
+        loop {
+            while let Ok(ctrl) = ctrl_rx.try_recv() {
+                match ctrl {
+                    MidiOutControl::Connect(target) => {
+                        pending_note_offs.clear();
+                        match target.as_deref() {
+                            None => bridge.disconnect(),
+                            Some(MidiOutputBridge::VIRTUAL_PORT_KEY) => {
+                                let _ = bridge
+                                    .create_virtual_source(MidiOutputBridge::VIRTUAL_PORT_NAME);
+                            }
+                            Some(name) => {
+                                let _ = bridge.connect_by_name(name);
+                            }
+                        }
+                    }
+                    MidiOutControl::Shutdown => {
+                        bridge.disconnect();
+                        return;
+                    }
+                }
+            }
+            while let Ok(msg) = ev_rx.try_recv() {
+                dispatch_midi_out(&mut bridge, msg, &mut pending_note_offs);
+            }
+            let now = Instant::now();
+            let mut i = 0;
+            while i < pending_note_offs.len() {
+                if pending_note_offs[i].0 <= now {
+                    let (_, ch, midi) = pending_note_offs.swap_remove(i);
+                    bridge.send_note_off(ch, midi);
+                } else {
+                    i += 1;
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+    (ev_tx, ctrl_tx)
+}
+
+fn dispatch_midi_out(
+    bridge: &mut MidiOutputBridge,
+    msg: MidiOutMsg,
+    pending_note_offs: &mut Vec<(Instant, u8, u8)>,
+) {
+    match msg {
+        MidiOutMsg::NoteOn {
+            ch,
+            midi,
+            vel,
+            auto_off_ms,
+        } => {
+            bridge.send_note_on(ch, midi, vel);
+            if auto_off_ms > 0 {
+                pending_note_offs.push((
+                    Instant::now() + Duration::from_millis(auto_off_ms as u64),
+                    ch,
+                    midi,
+                ));
+            }
+        }
+        MidiOutMsg::NoteOff { ch, midi } => bridge.send_note_off(ch, midi),
+        MidiOutMsg::ProgramChange { ch, program } => bridge.send_program_change(ch, program),
+        MidiOutMsg::ControlChange { ch, cc, val } => bridge.send_cc(ch, cc, val),
+        MidiOutMsg::AllNotesOff => {
+            pending_note_offs.clear();
+            bridge.all_notes_off();
+        }
+    }
 }
 
 impl AudioEngine {
@@ -289,11 +476,16 @@ impl AudioEngine {
 
     fn new_with_hardware_preference(try_hardware: bool) -> Self {
         let clock = Arc::new(SharedClock::default());
+        let (midi_out_tx, midi_out_ctrl) = spawn_midi_out_thread();
 
         if try_hardware {
-            if let Some((stream, tx, label)) = try_open_cpal_stream(clock.clone()) {
+            if let Some((stream, tx, label)) =
+                try_open_cpal_stream(clock.clone(), Some(midi_out_tx.clone()))
+            {
                 return Self {
                     tx,
+                    midi_out_ctrl,
+                    midi_out_port: std::sync::Mutex::new(None),
                     clock,
                     _stream: Some(stream),
                     backend_label: label,
@@ -305,7 +497,11 @@ impl AudioEngine {
         let (tx, rx) = mpsc::channel();
         let fallback_clock = clock.clone();
         thread::spawn(move || {
-            let mut kernel = AudioKernel::new(DEFAULT_SAMPLE_RATE, fallback_clock);
+            let mut kernel = AudioKernel::new_with_midi_out(
+                DEFAULT_SAMPLE_RATE,
+                fallback_clock,
+                Some(midi_out_tx),
+            );
             let mut last = Instant::now();
             loop {
                 if !kernel.drain_commands(&rx) {
@@ -322,15 +518,44 @@ impl AudioEngine {
 
         Self {
             tx,
+            midi_out_ctrl,
+            midi_out_port: std::sync::Mutex::new(None),
             clock,
             _stream: None,
             backend_label: "Headless Silent Clock".to_owned(),
         }
     }
 
+    /// Connects MIDI Output to a named port, `MidiOutputBridge::VIRTUAL_PORT_KEY`, or `None` (disabled).
+    pub fn select_midi_output(&self, target: Option<&str>) {
+        if let Ok(mut guard) = self.midi_out_port.lock() {
+            *guard = target.map(str::to_owned);
+        }
+        let _ = self
+            .midi_out_ctrl
+            .send(MidiOutControl::Connect(target.map(str::to_owned)));
+    }
+
+    /// Returns the currently selected MIDI Output port key (`None`, `"__virtual__"`, or port name).
+    pub fn selected_midi_output(&self) -> Option<String> {
+        self.midi_out_port.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Lists currently available hardware/IAC MIDI output port names.
+    pub fn list_midi_output_ports() -> Vec<String> {
+        MidiOutputBridge::list_ports()
+    }
+
     /// Immediately plays a brief piano preview tone when typing or selecting a note.
     pub fn preview_note(&self, midi: u8) {
+        self.preview_note_on_channel(midi, 0, 0);
+    }
+
+    /// Immediately plays a brief preview tone on the specified MIDI channel and GM program.
+    pub fn preview_note_on_channel(&self, midi: u8, channel: u8, program: u8) {
         let _ = self.tx.send(AudioCommand::PreviewNote {
+            channel,
+            program,
             midi,
             velocity: 92,
             duration_sec: 0.32,
@@ -387,10 +612,14 @@ impl Default for AudioEngine {
 impl Drop for AudioEngine {
     fn drop(&mut self) {
         let _ = self.tx.send(AudioCommand::Shutdown);
+        let _ = self.midi_out_ctrl.send(MidiOutControl::Shutdown);
     }
 }
 
-fn try_open_cpal_stream(clock: Arc<SharedClock>) -> Option<(Stream, Sender<AudioCommand>, String)> {
+fn try_open_cpal_stream(
+    clock: Arc<SharedClock>,
+    midi_out_tx: Option<SyncSender<MidiOutMsg>>,
+) -> Option<(Stream, Sender<AudioCommand>, String)> {
     let host = cpal::default_host();
     let device = host.default_output_device()?;
     let supported = device.default_output_config().ok()?;
@@ -400,7 +629,7 @@ fn try_open_cpal_stream(clock: Arc<SharedClock>) -> Option<(Stream, Sender<Audio
     let config: cpal::StreamConfig = supported.into();
 
     let (tx, rx) = mpsc::channel();
-    let mut kernel = AudioKernel::new(sample_rate, clock);
+    let mut kernel = AudioKernel::new_with_midi_out(sample_rate, clock, midi_out_tx);
 
     let err_fn = |_err| {};
     let stream = match sample_format {

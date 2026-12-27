@@ -454,7 +454,35 @@ pub struct Part {
     pub id: String,
     pub name: String,
     pub initial_clef: Clef,
+    /// Optional explicit MIDI channel (`0..=15`). When `None`, assigns sequentially skipping percussion channel 9.
+    pub midi_channel: Option<u8>,
+    /// Optional General MIDI program number (`0..=127`). When `None`, defaults to Acoustic Grand Piano (`0`).
+    pub gm_program: Option<u8>,
     pub measures: Vec<Measure>,
+}
+
+impl Part {
+    /// Returns the default 0-indexed MIDI channel for `part_idx`, skipping percussion channel 9.
+    pub fn default_midi_channel(part_idx: usize) -> u8 {
+        let ch = (part_idx % 15) as u8;
+        if ch >= 9 {
+            ch + 1
+        } else {
+            ch
+        }
+    }
+
+    /// Returns the effective 0-indexed MIDI channel (`0..=15`).
+    pub fn effective_midi_channel(&self, part_idx: usize) -> u8 {
+        self.midi_channel
+            .map(|c| c.min(15))
+            .unwrap_or_else(|| Self::default_midi_channel(part_idx))
+    }
+
+    /// Returns the effective General MIDI program (`0..=127`).
+    pub fn effective_gm_program(&self) -> u8 {
+        self.gm_program.map(|p| p.min(127)).unwrap_or(0)
+    }
 }
 
 /// Top-level document metadata and initial musical context.
@@ -601,6 +629,8 @@ impl ScoreDocument {
             id: id.into(),
             name: name.into(),
             initial_clef: clef,
+            midi_channel: None,
+            gm_program: None,
             measures: Vec::new(),
         });
         self.parts.len() - 1

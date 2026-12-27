@@ -11,8 +11,19 @@ use tacet_ir::{
 pub struct ScheduledMidiEvent {
     pub start_beat: f64,
     pub duration_beats: f64,
+    pub channel: u8,
+    pub program: u8,
     pub midi: u8,
     pub velocity: u8,
+}
+
+/// Single compiled MIDI Control Change event (e.g. CC64 sustain pedal) on the playback timeline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScheduledControlEvent {
+    pub beat: f64,
+    pub channel: u8,
+    pub controller: u8,
+    pub value: u8,
 }
 
 /// Maps a monotonic playback timeline segment back to its linear score measure beat position
@@ -47,6 +58,7 @@ pub fn metronome_beat_unit_quarters(ts: TimeSignature) -> f64 {
 #[derive(Debug, Clone)]
 pub struct CompiledTimeline {
     pub events: Vec<ScheduledMidiEvent>,
+    pub control_events: Vec<ScheduledControlEvent>,
     pub segments: Vec<TimelineSegment>,
     pub start_beat: f64,
     pub total_beats: f64,
@@ -300,6 +312,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
 
     let mut segments = Vec::with_capacity(play_order.len());
     let mut events = Vec::new();
+    let mut control_events = Vec::new();
     let mut tl_cursor = 0.0f64;
     let mut active_velocities = vec![88u8; doc.parts.len()];
     let mut tied_midi_skips: Vec<Vec<HashSet<u8>>> = doc.parts.iter().map(|_| Vec::new()).collect();
@@ -324,6 +337,29 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
             let Some(measure) = part.measures.get(m_idx) else {
                 continue;
             };
+            let part_ch = part.effective_midi_channel(p_idx);
+            let part_prog = part.effective_gm_program();
+            for sp in &doc.spanners {
+                if sp.part_idx != p_idx || sp.kind != SpannerKind::Pedal {
+                    continue;
+                }
+                if doc.locate_measure(sp.start_measure).map(|(_, i)| i) == Some(m_idx) {
+                    control_events.push(ScheduledControlEvent {
+                        beat: tl_cursor + duration_to_quarters(sp.start_beat),
+                        channel: part_ch,
+                        controller: 64,
+                        value: 127,
+                    });
+                }
+                if doc.locate_measure(sp.end_measure).map(|(_, i)| i) == Some(m_idx) {
+                    control_events.push(ScheduledControlEvent {
+                        beat: tl_cursor + duration_to_quarters(sp.end_beat),
+                        channel: part_ch,
+                        controller: 64,
+                        value: 0,
+                    });
+                }
+            }
             while tied_midi_skips[p_idx].len() < measure.voices.len() {
                 tied_midi_skips[p_idx].push(HashSet::new());
             }
@@ -390,6 +426,8 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                             events.push(ScheduledMidiEvent {
                                 start_beat: g_start,
                                 duration_beats: step_d.max(0.06),
+                                channel: part_ch,
+                                program: part_prog,
                                 midi: g_midi,
                                 velocity: (ev_vel.saturating_sub(8)).max(24),
                             });
@@ -412,10 +450,10 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                 (pitch.to_midi() as i32 + ottava_semi as i32).clamp(0, 127) as u8;
                             let was_tied = tied_midi_skips[p_idx][v_idx].contains(&midi);
                             if was_tied {
-                                if let Some(prev) = events
-                                    .iter_mut()
-                                    .rev()
-                                    .find(|e: &&mut ScheduledMidiEvent| e.midi == midi)
+                                if let Some(prev) =
+                                    events.iter_mut().rev().find(|e: &&mut ScheduledMidiEvent| {
+                                        e.channel == part_ch && e.midi == midi
+                                    })
                                 {
                                     prev.duration_beats += ev_dur;
                                 }
@@ -427,6 +465,8 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                     events.push(ScheduledMidiEvent {
                                         start_beat: ev_start + (s as f64) * sd,
                                         duration_beats: (sd * 0.92).max(0.05),
+                                        channel: part_ch,
+                                        program: part_prog,
                                         midi: if s % 2 == 0 { midi } else { upper },
                                         velocity: ev_vel,
                                     });
@@ -437,18 +477,24 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                 events.push(ScheduledMidiEvent {
                                     start_beat: ev_start,
                                     duration_beats: mord,
+                                    channel: part_ch,
+                                    program: part_prog,
                                     midi,
                                     velocity: ev_vel,
                                 });
                                 events.push(ScheduledMidiEvent {
                                     start_beat: ev_start + mord,
                                     duration_beats: mord,
+                                    channel: part_ch,
+                                    program: part_prog,
                                     midi: lower,
                                     velocity: ev_vel.saturating_sub(6),
                                 });
                                 events.push(ScheduledMidiEvent {
                                     start_beat: ev_start + 2.0 * mord,
                                     duration_beats: (ev_dur - 2.0 * mord).max(0.08),
+                                    channel: part_ch,
+                                    program: part_prog,
                                     midi,
                                     velocity: ev_vel,
                                 });
@@ -460,6 +506,8 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                     events.push(ScheduledMidiEvent {
                                         start_beat: ev_start + (ti as f64) * sd,
                                         duration_beats: (sd * 0.92).max(0.05),
+                                        channel: part_ch,
+                                        program: part_prog,
                                         midi: *tm,
                                         velocity: ev_vel,
                                     });
@@ -476,6 +524,8 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                 events.push(ScheduledMidiEvent {
                                     start_beat: note_start,
                                     duration_beats: final_dur,
+                                    channel: part_ch,
+                                    program: part_prog,
                                     midi,
                                     velocity: ev_vel,
                                 });
@@ -502,11 +552,17 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
             .partial_cmp(&b.start_beat)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    control_events.sort_by(|a, b| {
+        a.beat
+            .partial_cmp(&b.beat)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     let initial_score_beat = measure_starts.get(clamped_start).copied().unwrap_or(0.0);
 
     CompiledTimeline {
         events,
+        control_events,
         segments,
         start_beat: initial_score_beat,
         total_beats: tl_cursor,
