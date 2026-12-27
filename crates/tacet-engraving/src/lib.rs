@@ -351,4 +351,27 @@ mod tests {
         );
         assert!(d_pdf.starts_with(b"%PDF-1.4"));
     }
+
+    #[test]
+    fn cjk_pdf_font_candidates_include_platform_and_env_override() {
+        let base = pdf::cjk_font_candidates();
+        assert!(
+            !base.is_empty(),
+            "platform must supply CJK PDF fallback font candidates"
+        );
+        let override_path = std::env::temp_dir().join("custom-cjk-test.ttc");
+        std::env::set_var("TACET_CJK_FONT", &override_path);
+        let overridden = pdf::cjk_font_candidates();
+        std::env::remove_var("TACET_CJK_FONT");
+        assert_eq!(overridden.first(), Some(&override_path));
+
+        let mut doc = ScoreDocument::sample_ode_to_joy();
+        doc.meta.title = "月光练习曲".to_owned();
+        doc.parts[0].measures[0]
+            .lyrics
+            .push(tacet_ir::LyricToken::new(0, "春眠不觉晓", false, 1));
+        let pdf_bytes = render_to_pdf(&doc, MusicFontTheme::Bravura, PageLayoutConfig::default());
+        assert!(pdf_bytes.starts_with(b"%PDF-1.4\n"));
+        assert!(pdf_bytes.len() > 2_000);
+    }
 }

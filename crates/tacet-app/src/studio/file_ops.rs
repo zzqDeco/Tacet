@@ -288,6 +288,7 @@ impl TacetStudio {
             return parent.to_path_buf();
         }
         std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
             .map(|h| {
                 let docs = h.join("Documents");

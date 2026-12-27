@@ -18,24 +18,68 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  headless-core:
-    name: Headless Core (Ubuntu)
+  linux-studio:
+    name: Full Studio Workspace (Ubuntu)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Install Linux desktop & audio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig1-dev \
+            libvulkan-dev \
+            pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          key: headless-core
+          key: linux-studio
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Clippy core crates
-        run: cargo clippy -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects -p tacet-i18n --all-targets -- -D warnings
-      - name: Test core crates
-        run: cargo test -p tacet-ir -p tacet-format -p tacet-engraving -p tacet-authoring-api -p tacet-dialects -p tacet-i18n
+      - name: Clippy full workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test full workspace
+        run: cargo test --workspace
+      - name: Build and smoke-test studio binary
+        run: |
+          cargo build --workspace
+          ./target/debug/tacet-app --version
+          ./target/debug/tacet-app --smoke-test
+
+  windows-studio:
+    name: Full Studio Workspace (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-studio
+      - name: Clippy full workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test full workspace
+        run: cargo test --workspace
+      - name: Build and smoke-test studio binary
+        shell: pwsh
+        run: |
+          cargo build --workspace
+          .\target\debug\tacet-app.exe --version
+          .\target\debug\tacet-app.exe --smoke-test
 
   macos-studio:
     name: Full Studio Workspace (macOS)

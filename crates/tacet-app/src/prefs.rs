@@ -52,7 +52,15 @@ impl UserPreferences {
                     .join("preferences.json"),
             )
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+                return Some(appdata.join("Tacet").join("preferences.json"));
+            }
+            let home = std::env::var_os("USERPROFILE").map(PathBuf::from)?;
+            Some(home.join(".tacet").join("preferences.json"))
+        }
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
         {
             if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
                 return Some(xdg.join("tacet").join("preferences.json"));
