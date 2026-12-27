@@ -186,7 +186,7 @@ impl ScoreDocument {
         // Measure 2: Am7 — c5 half tied + eighth run
         doc.alloc_measure(part);
         let mut m2_c = TimedEvent::note(p(C, 0, 5), 2, 0);
-        m2_c.tie_to_next = true;
+        m2_c.set_all_ties(true);
         doc.push_event(part, 1, 0, m2_c);
         doc.push_event(part, 1, 0, TimedEvent::note(p(C, 0, 5), 8, 0));
         doc.push_event(part, 1, 0, TimedEvent::note(p(B, 0, 4), 8, 0));

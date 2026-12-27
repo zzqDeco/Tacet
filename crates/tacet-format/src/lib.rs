@@ -160,4 +160,59 @@ K:G
             Some(Pitch::new(DiatonicStep::E, 0, 4))
         );
     }
+
+    #[test]
+    fn partial_chord_ties_roundtrip_tacet_and_musicxml() {
+        use tacet_ir::{
+            Clef, EventKind, KeySignature, NoteData, ScoreMetadata, TimeSignature, TimedEvent,
+        };
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Partial Ties".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 100,
+        });
+        doc.add_part("p1", "Piano", Clef::Treble);
+        doc.alloc_measure(0);
+        doc.alloc_measure(0);
+        let c4 = Pitch::new(DiatonicStep::C, 0, 4);
+        let e4 = Pitch::new(DiatonicStep::E, 0, 4);
+        let g4 = Pitch::new(DiatonicStep::G, 0, 4);
+        for (m, (tc, te, tg)) in [(0, (true, false, true)), (1, (false, false, false))] {
+            doc.push_event(
+                0,
+                m,
+                0,
+                TimedEvent {
+                    duration: num_rational::Ratio::new(1, 1),
+                    dots: 0,
+                    kind: EventKind::Chord(vec![
+                        NoteData::with_tie(c4, tc),
+                        NoteData::with_tie(e4, te),
+                        NoteData::with_tie(g4, tg),
+                    ]),
+                    articulations: Default::default(),
+                    dynamic: None,
+                    tie_to_next: tc || te || tg,
+                    slur: Default::default(),
+                },
+            );
+        }
+
+        let tacet_txt = to_tacet_string(&doc).expect("export .tacet");
+        assert!(tacet_txt.contains("{c4~,e4,g4~}/1"));
+        let rt_tacet = from_tacet_str(&tacet_txt).expect("import .tacet");
+        let ev0 = rt_tacet.events[rt_tacet.parts[0].measures[0].voices[0].events[0]].clone();
+        assert!(ev0.is_note_tied(0));
+        assert!(!ev0.is_note_tied(1));
+        assert!(ev0.is_note_tied(2));
+
+        let xml = export_musicxml(&doc);
+        let rt_xml = import_musicxml(&xml).expect("import musicxml");
+        let xev0 = rt_xml.events[rt_xml.parts[0].measures[0].voices[0].events[0]].clone();
+        assert!(xev0.is_note_tied(0));
+        assert!(!xev0.is_note_tied(1));
+        assert!(xev0.is_note_tied(2));
+    }
 }

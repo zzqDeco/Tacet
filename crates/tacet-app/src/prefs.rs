@@ -18,6 +18,7 @@ pub struct UserPreferences {
     pub downstream_compensation: bool,
     pub sidebar_open: bool,
     pub recent_files: Vec<PathBuf>,
+    pub midi_input_port: Option<String>,
 }
 
 impl Default for UserPreferences {
@@ -29,6 +30,7 @@ impl Default for UserPreferences {
             downstream_compensation: true,
             sidebar_open: false,
             recent_files: Vec::new(),
+            midi_input_port: None,
         }
     }
 }
@@ -115,6 +117,7 @@ mod tests {
             downstream_compensation: false,
             sidebar_open: false,
             recent_files: Vec::new(),
+            midi_input_port: None,
         };
         for i in 0..12 {
             prefs.record_recent_file(PathBuf::from(format!("/tmp/score-{i}.tacet")));

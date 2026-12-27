@@ -996,7 +996,7 @@ fn build_system(
                                         Some(ev_id),
                                     ));
                                 }
-                                if ev.tie_to_next {
+                                if ev.is_note_tied(k) {
                                     let start_y = if arch_down { py + 0.45 } else { py - 0.45 };
                                     open_ties.insert(
                                         (v_idx, midi),

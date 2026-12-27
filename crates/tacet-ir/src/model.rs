@@ -87,6 +87,9 @@ pub struct NoteData {
     pub pitch: Pitch,
     /// Optional cautionary/forced accidental override (`Some(alter)`).
     pub accidental_override: Option<i8>,
+    /// Per-note tie flag allowing partial chord ties (e.g., sustaining an inner voice).
+    #[serde(default)]
+    pub tie_to_next: bool,
 }
 
 impl NoteData {
@@ -94,6 +97,15 @@ impl NoteData {
         Self {
             pitch,
             accidental_override: None,
+            tie_to_next: false,
+        }
+    }
+
+    pub const fn with_tie(pitch: Pitch, tie_to_next: bool) -> Self {
+        Self {
+            pitch,
+            accidental_override: None,
+            tie_to_next,
         }
     }
 }
@@ -158,6 +170,49 @@ impl TimedEvent {
             dynamic: None,
             tie_to_next: false,
             slur: SlurRole::None,
+        }
+    }
+
+    /// Returns whether the notehead at `note_idx` is tied to the next event.
+    /// Falls back to `self.tie_to_next` for backward compatibility with legacy events.
+    pub fn is_note_tied(&self, note_idx: usize) -> bool {
+        match &self.kind {
+            EventKind::Rest => false,
+            EventKind::Note(n) => n.tie_to_next || self.tie_to_next,
+            EventKind::Chord(notes) => {
+                if let Some(n) = notes.get(note_idx) {
+                    if notes.iter().any(|item| item.tie_to_next) {
+                        n.tie_to_next
+                    } else {
+                        self.tie_to_next
+                    }
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// Returns `true` if any notehead in this event carries a tie.
+    pub fn has_any_tie(&self) -> bool {
+        match &self.kind {
+            EventKind::Rest => false,
+            EventKind::Note(n) => n.tie_to_next || self.tie_to_next,
+            EventKind::Chord(notes) => self.tie_to_next || notes.iter().any(|n| n.tie_to_next),
+        }
+    }
+
+    /// Sets tie state on every notehead in this event and keeps `self.tie_to_next` synced.
+    pub fn set_all_ties(&mut self, tied: bool) {
+        self.tie_to_next = tied;
+        match &mut self.kind {
+            EventKind::Rest => {}
+            EventKind::Note(n) => n.tie_to_next = tied,
+            EventKind::Chord(notes) => {
+                for n in notes {
+                    n.tie_to_next = tied;
+                }
+            }
         }
     }
 }

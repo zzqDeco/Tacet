@@ -1625,6 +1625,9 @@ impl TacetStudio {
     }
 
     pub(super) fn poll_hardware_midi(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.midi.poll_hotplug() {
+            self.refresh_app_menus(cx);
+        }
         let incoming = self.midi.poll_note_ons();
         if incoming.is_empty() {
             return;

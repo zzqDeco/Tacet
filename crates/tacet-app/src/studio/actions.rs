@@ -17,6 +17,11 @@ pub struct SelectLocaleAction(pub Locale);
 #[action(namespace = tacet_studio, no_json)]
 pub struct SelectDialectAction(pub SharedString);
 
+/// Selects a specific MIDI input port (`None` = auto-select / disconnect).
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = tacet_studio, no_json)]
+pub struct SelectMidiInputAction(pub Option<SharedString>);
+
 actions!(
     tacet_studio,
     [
@@ -102,6 +107,7 @@ actions!(
         ToggleMetronomeAction,
         LoadSoundFontAction,
         UseBuiltinPianoAction,
+        RefreshMidiPortsAction,
         ToggleSidebarAction,
         ToggleFocusModeAction,
         ToggleSourceView,

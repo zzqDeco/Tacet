@@ -170,7 +170,11 @@ impl TacetStudio {
         } else {
             AudioEngine::new()
         };
-        let midi = MidiInputBridge::try_connect_first();
+        let midi = if launch.headless_audio {
+            MidiInputBridge::new_disconnected()
+        } else {
+            MidiInputBridge::connect_preferred_or_auto(prefs.midi_input_port.as_deref())
+        };
 
         let initial_preset = if file_path.is_none() {
             Some(SamplePreset::AutumnLeaves)
@@ -1230,6 +1234,26 @@ impl Render for TacetStudio {
             .on_action(cx.listener(|this, _: &UseBuiltinPianoAction, _, cx| {
                 this.audio.reset_builtin_piano();
                 this.loaded_soundfont_bytes = None;
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, action: &SelectMidiInputAction, _, cx| {
+                let target = action.0.as_ref().map(|s| s.as_ref());
+                this.midi.preferred_port = target.map(str::to_owned);
+                this.prefs.midi_input_port = target.map(str::to_owned);
+                match target {
+                    Some(name) => {
+                        this.midi.refresh_and_connect(Some(name));
+                    }
+                    None => this.midi.refresh_and_connect(None),
+                }
+                this.save_prefs();
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &RefreshMidiPortsAction, _, cx| {
+                let target = this.midi.preferred_port.clone();
+                this.midi.refresh_and_connect(target.as_deref());
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))
