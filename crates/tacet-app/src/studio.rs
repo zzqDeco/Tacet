@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    actions, div, point, prelude::*, px, App, Bounds, Context, Entity, FocusHandle, Focusable,
-    KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, OsAction, PathPromptOptions, Pixels, Point, PromptLevel, Render, SharedString,
-    Window,
+    actions, canvas, div, point, prelude::*, px, App, Bounds, Context, Entity, FocusHandle,
+    Focusable, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, OsAction, PathPromptOptions, Pixels, Point, PromptLevel, Render,
+    SharedString, Window,
 };
 use tacet_audio::{render_score_to_wav, AudioEngine, MidiInputBridge};
 use tacet_authoring_api::{
@@ -359,6 +359,8 @@ struct ActiveNoteDrag {
     start_y_px: f32,
     initial_pitch: tacet_ir::Pitch,
     last_steps_delta: i32,
+    engaged: bool,
+    pushed_tx: bool,
 }
 
 /// Top-level minimalist multi-tab Tacet GPUI Studio Editor View.
@@ -398,6 +400,7 @@ pub struct TacetStudio {
     pub(crate) theme: StudioTheme,
     pub(crate) px_per_sp: f32,
     pub(crate) system_origins: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
+    pub(crate) last_paper_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     active_drag: Option<ActiveNoteDrag>,
 
     pub(crate) audio: AudioEngine,
@@ -538,6 +541,7 @@ impl TacetStudio {
             theme,
             px_per_sp: 11.5,
             system_origins: Arc::new(Mutex::new(HashMap::new())),
+            last_paper_bounds: Arc::new(Mutex::new(None)),
             active_drag: None,
             audio,
             midi,
@@ -810,8 +814,11 @@ impl TacetStudio {
         } else {
             0.0
         };
-        let avail_px = (viewport_w_px - sidebar_px - 108.0).max(460.0);
-        let width_sp = avail_px / self.px_per_sp;
+        // `#score-scroll` has `p_6` (24px*2 = 48px); paper card has `max_w(1160)` and `px_8` (32px*2 = 64px) + 2px border.
+        let scroll_inner_px = (viewport_w_px - sidebar_px - 56.0).max(360.0);
+        let paper_card_px = scroll_inner_px.min(1160.0);
+        let avail_px = (paper_card_px - 68.0).max(300.0);
+        let width_sp = (avail_px / self.px_per_sp).max(28.0);
         let quantized = (width_sp * 2.0).round() as i32;
         let theme = self.theme;
 
@@ -828,6 +835,63 @@ impl TacetStudio {
         ));
         tab.engraved_cache = Some((tab.doc_revision, theme, quantized, engraved.clone()));
         engraved
+    }
+
+    fn clamp_active_selection(&mut self) {
+        let tab = self.active_tab_mut();
+        let max_p = tab.document.parts.len().saturating_sub(1);
+        tab.selection.part_idx = tab.selection.part_idx.min(max_p);
+        let max_m = tab.document.measure_count().saturating_sub(1);
+        tab.selection.measure_idx = tab.selection.measure_idx.min(max_m);
+        if let Some(anchor) = tab.range_anchor {
+            tab.range_anchor = Some(anchor.min(max_m));
+        }
+        if let Some(m) = tab
+            .document
+            .parts
+            .get(tab.selection.part_idx)
+            .and_then(|p| p.measures.get(tab.selection.measure_idx))
+        {
+            let max_v = m.voices.len().saturating_sub(1);
+            if tab.selection.voice_idx > max_v && tab.selection.voice_idx > 1 {
+                tab.selection.voice_idx = max_v;
+            }
+            if let Some(ev_i) = tab.selection.event_idx {
+                let len = m
+                    .voices
+                    .get(tab.selection.voice_idx)
+                    .map(|v| v.events.len())
+                    .unwrap_or(0);
+                if len == 0 {
+                    tab.selection.event_idx = None;
+                } else if ev_i >= len {
+                    tab.selection.event_idx = Some(len - 1);
+                }
+            }
+        }
+    }
+
+    fn refresh_inline_ribbon(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        focus_input: bool,
+    ) {
+        self.clamp_active_selection();
+        if self.lyrics_mode {
+            self.open_lyrics_for_current_measure(window, cx, focus_input);
+        } else {
+            self.reopen_inline_session(window, cx, focus_input);
+        }
+    }
+
+    fn sync_active_ribbon_from_ir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clamp_active_selection();
+        if self.lyrics_mode {
+            self.open_lyrics_for_current_measure(window, cx, false);
+        } else {
+            self.sync_inline_from_ir(window, cx);
+        }
     }
 
     fn reopen_inline_session(
@@ -872,6 +936,8 @@ impl TacetStudio {
         let mut focus_target = None;
         self.inline_input.update(cx, |input, cx| {
             input.theme = theme;
+            input.monospace = true;
+            input.pipe_advances_measure = true;
             input.set_text_and_cursor(raw, cursor_pos, window, cx);
             if focus_input {
                 focus_target = Some(input.focus_handle.clone());
@@ -934,7 +1000,7 @@ impl TacetStudio {
         if should_focus {
             self.ribbon_open = true;
         }
-        self.reopen_inline_session(window, cx, should_focus);
+        self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
         cx.notify();
     }
@@ -964,7 +1030,7 @@ impl TacetStudio {
             .push(EditorTab::from_document(id, doc, None, Some(preset)));
         self.active_tab_idx = self.tabs.len() - 1;
         let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
-        self.reopen_inline_session(window, cx, should_focus);
+        self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
         cx.notify();
     }
@@ -987,7 +1053,7 @@ impl TacetStudio {
         let tab_id = self.active_tab().id;
         self.tabs[self.active_tab_idx] = EditorTab::from_document(tab_id, doc, None, Some(preset));
         let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
-        self.reopen_inline_session(window, cx, should_focus);
+        self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
         cx.notify();
     }
@@ -1009,7 +1075,7 @@ impl TacetStudio {
         let should_focus = !self.source_view_mode
             && self.ribbon_open
             && self.authoring_mode != AuthoringMode::VimStep;
-        self.reopen_inline_session(window, cx, should_focus);
+        self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
         cx.notify();
     }
@@ -1087,7 +1153,7 @@ impl TacetStudio {
         self.save_prefs();
 
         let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
-        self.reopen_inline_session(window, cx, should_focus);
+        self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
         cx.notify();
         Ok(idx)
@@ -1440,7 +1506,7 @@ impl TacetStudio {
         let should_focus = !self.source_view_mode
             && self.ribbon_open
             && self.authoring_mode != AuthoringMode::VimStep;
-        self.reopen_inline_session(window, cx, should_focus);
+        self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
         cx.notify();
     }
@@ -2002,6 +2068,8 @@ impl TacetStudio {
         let mut focus_target = None;
         self.inline_input.update(cx, |inp, cx| {
             inp.theme = self.theme;
+            inp.monospace = false;
+            inp.pipe_advances_measure = true;
             inp.set_text_and_cursor(text, end, window, cx);
             if focus_input {
                 focus_target = Some(inp.focus_handle.clone());
@@ -2126,6 +2194,7 @@ impl TacetStudio {
         };
         if applied {
             self.bump_doc_revision(window);
+            self.sync_active_ribbon_from_ir(window, cx);
             cx.notify();
         }
     }
@@ -2174,6 +2243,7 @@ impl TacetStudio {
         };
         if applied {
             self.bump_doc_revision(window);
+            self.sync_active_ribbon_from_ir(window, cx);
             cx.notify();
         }
     }
@@ -2368,7 +2438,7 @@ impl TacetStudio {
         };
         if applied {
             self.bump_doc_revision(window);
-            self.reopen_inline_session(window, cx, self.ribbon_open);
+            self.refresh_inline_ribbon(window, cx, self.ribbon_open);
             cx.notify();
         }
     }
@@ -2680,7 +2750,7 @@ impl TacetStudio {
             let should_focus = self.ribbon_open
                 && !self.source_view_mode
                 && self.authoring_mode != AuthoringMode::VimStep;
-            self.reopen_inline_session(window, cx, should_focus);
+            self.refresh_inline_ribbon(window, cx, should_focus);
             cx.notify();
         }
     }
@@ -2737,7 +2807,7 @@ impl TacetStudio {
                     self.audio.preview_note(pitch.to_midi());
                 }
             }
-            self.reopen_inline_session(window, cx, false);
+            self.refresh_inline_ribbon(window, cx, false);
             cx.notify();
         }
     }
@@ -2749,17 +2819,36 @@ impl TacetStudio {
         } else if self.header_edit.is_some() {
             self.header_edit = None;
             window.focus(&self.canvas_focus, cx);
+        } else if self.page_view_mode {
+            self.page_view_mode = false;
+            self.refresh_app_menus(cx);
+            if self.ribbon_open && self.authoring_mode != AuthoringMode::VimStep {
+                self.refresh_inline_ribbon(window, cx, true);
+            } else {
+                window.focus(&self.canvas_focus, cx);
+            }
         } else if self.source_view_mode {
             self.source_view_mode = false;
             self.refresh_app_menus(cx);
             if self.ribbon_open && self.authoring_mode != AuthoringMode::VimStep {
+                self.refresh_inline_ribbon(window, cx, true);
+            } else {
+                window.focus(&self.canvas_focus, cx);
+            }
+        } else if self.lyrics_mode {
+            self.lyrics_mode = false;
+            self.refresh_app_menus(cx);
+            if self.authoring_mode != AuthoringMode::VimStep {
                 self.reopen_inline_session(window, cx, true);
             } else {
+                self.ribbon_open = false;
                 window.focus(&self.canvas_focus, cx);
             }
         } else if self.ribbon_open {
             self.ribbon_open = false;
             window.focus(&self.canvas_focus, cx);
+        } else if self.active_tab().range_anchor.is_some() {
+            self.active_tab_mut().range_anchor = None;
         } else if self.focus_mode {
             self.focus_mode = false;
             self.refresh_app_menus(cx);
@@ -2864,7 +2953,7 @@ impl TacetStudio {
         if applied {
             self.bump_doc_revision(window);
             if self.authoring_mode != AuthoringMode::VimStep {
-                self.reopen_inline_session(window, cx, self.ribbon_open && !self.source_view_mode);
+                self.refresh_inline_ribbon(window, cx, self.ribbon_open && !self.source_view_mode);
             }
             cx.notify();
         }
@@ -2876,8 +2965,9 @@ impl TacetStudio {
             tab.history.undo(&mut tab.document).is_some()
         };
         if undone {
+            self.clamp_active_selection();
             self.bump_doc_revision(window);
-            self.sync_inline_from_ir(window, cx);
+            self.sync_active_ribbon_from_ir(window, cx);
             cx.notify();
         }
     }
@@ -2888,8 +2978,9 @@ impl TacetStudio {
             tab.history.redo(&mut tab.document).is_some()
         };
         if redone {
+            self.clamp_active_selection();
             self.bump_doc_revision(window);
-            self.sync_inline_from_ir(window, cx);
+            self.sync_active_ribbon_from_ir(window, cx);
             cx.notify();
         }
     }
@@ -3393,6 +3484,8 @@ impl TacetStudio {
                         start_y_px: f32::from(local_pos.y),
                         initial_pitch: pitch,
                         last_steps_delta: 0,
+                        engaged: false,
+                        pushed_tx: false,
                     });
                 }
                 if self.authoring_mode != AuthoringMode::VimStep {
@@ -3494,54 +3587,83 @@ impl TacetStudio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(drag) = &mut self.active_drag else {
-            return;
-        };
-        let dy_px = drag.start_y_px - f32::from(local_pos.y);
+        let deadzone_px = (self.px_per_sp * 0.65).max(6.5);
         let step_px = self.px_per_sp * 0.5;
-        let steps_delta = (dy_px / step_px).round() as i32;
-        if steps_delta == drag.last_steps_delta {
-            return;
-        }
-        drag.last_steps_delta = steps_delta;
-        let part_idx = drag.part_idx;
-        let measure_idx = drag.measure_idx;
-        let event_id = drag.event_id;
-        let initial_pitch = drag.initial_pitch;
-
-        let new_pitch_opt = {
-            let tab = self.active_tab_mut();
-            let Some(measure) = tab
-                .document
-                .parts
-                .get(part_idx)
-                .and_then(|p| p.measures.get(measure_idx))
-            else {
+        let (part_idx, measure_idx, event_id, initial_pitch, steps_delta, prev_pushed) = {
+            let Some(drag) = &mut self.active_drag else {
                 return;
             };
-            let measure_id = measure.id;
-            let key = tab.document.effective_key(part_idx, measure_idx);
-            let new_pitch = initial_pitch.transpose_diatonic(steps_delta, key);
-            let tx = ScoreTransaction::new(
-                format!("Drag pitch -> {new_pitch}"),
-                EditOrigin::CanvasInteraction,
-                vec![ScoreOp::MutatePitch {
-                    measure: measure_id,
-                    event: event_id,
-                    note_idx: 0,
-                    new_pitch,
-                }],
-            );
-            if tab.history.apply(&mut tab.document, tx).is_ok() {
-                Some(new_pitch)
-            } else {
-                None
+            let dy_px = drag.start_y_px - f32::from(local_pos.y);
+            if !drag.engaged {
+                if dy_px.abs() < deadzone_px {
+                    return;
+                }
+                drag.engaged = true;
             }
+            let steps_delta = (dy_px / step_px).round() as i32;
+            if steps_delta == drag.last_steps_delta {
+                return;
+            }
+            drag.last_steps_delta = steps_delta;
+            (
+                drag.part_idx,
+                drag.measure_idx,
+                drag.event_id,
+                drag.initial_pitch,
+                steps_delta,
+                drag.pushed_tx,
+            )
         };
-        if let Some(new_pitch) = new_pitch_opt {
+
+        let mut now_pushed = prev_pushed;
+        let mut preview_midi = None;
+        let mut mutated = false;
+        {
+            let tab = self.active_tab_mut();
+            if prev_pushed {
+                let _ = tab.history.undo(&mut tab.document);
+                now_pushed = false;
+                mutated = true;
+            }
+            if steps_delta != 0 {
+                if let Some(measure_id) = tab
+                    .document
+                    .parts
+                    .get(part_idx)
+                    .and_then(|p| p.measures.get(measure_idx))
+                    .map(|m| m.id)
+                {
+                    let key = tab.document.effective_key(part_idx, measure_idx);
+                    let new_pitch = initial_pitch.transpose_diatonic(steps_delta, key);
+                    let tx = ScoreTransaction::new(
+                        format!("Drag pitch -> {new_pitch}"),
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::MutatePitch {
+                            measure: measure_id,
+                            event: event_id,
+                            note_idx: 0,
+                            new_pitch,
+                        }],
+                    );
+                    if tab.history.apply(&mut tab.document, tx).is_ok() {
+                        now_pushed = true;
+                        mutated = true;
+                        preview_midi = Some(new_pitch.to_midi());
+                    }
+                }
+            } else {
+                preview_midi = Some(initial_pitch.to_midi());
+            }
+        }
+        if let Some(drag) = &mut self.active_drag {
+            drag.pushed_tx = now_pushed;
+        }
+        if mutated {
             self.bump_doc_revision(window);
-            self.audio.preview_note(new_pitch.to_midi());
-            self.sync_inline_from_ir(window, cx);
+            if let Some(midi) = preview_midi {
+                self.audio.preview_note(midi);
+            }
+            self.sync_active_ribbon_from_ir(window, cx);
             cx.notify();
         }
     }
@@ -3593,7 +3715,9 @@ impl TacetStudio {
                 div()
                     .id(("tab", tab_id))
                     .relative()
-                    .h(px(29.0))
+                    .overflow_hidden()
+                    .h(if active { px(30.0) } else { px(28.0) })
+                    .when(active, |el| el.mb(px(-1.0)))
                     .max_w(px(220.0))
                     .px_3()
                     .rounded_t_md()
@@ -3911,7 +4035,39 @@ impl TacetStudio {
             .document
             .effective_time(tab.selection.part_idx, tab.selection.measure_idx);
 
-        let (beat_text, beat_color, diag_info) = if let Some(sess) = &tab.inline_session {
+        let (beat_text, beat_color, diag_info) = if self.lyrics_mode {
+            let (syllables, notes) = tab
+                .document
+                .parts
+                .get(tab.selection.part_idx)
+                .and_then(|p| p.measures.get(tab.selection.measure_idx))
+                .map(|m| {
+                    let pitched = m
+                        .voices
+                        .first()
+                        .map(|v| {
+                            v.events
+                                .iter()
+                                .filter(|id| {
+                                    tab.document
+                                        .events
+                                        .get(**id)
+                                        .and_then(|e| e.kind.primary_pitch())
+                                        .is_some()
+                                })
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    (m.lyrics.len(), pitched)
+                })
+                .unwrap_or((0, 0));
+            let color = if syllables > 0 && syllables == notes {
+                palette.ok_fg
+            } else {
+                palette.text_muted
+            };
+            (format!("{syllables}/{notes}"), color, None)
+        } else if let Some(sess) = &tab.inline_session {
             let (filled, expected, exact) = sess.beat_meter(time);
             let txt = if exact {
                 format!("{filled:.0}/{expected:.0}")
@@ -3930,6 +4086,23 @@ impl TacetStudio {
             (txt, color, diag)
         } else {
             (String::new(), palette.text_muted, None)
+        };
+
+        let left_tag = if self.lyrics_mode {
+            b.lyrics_ribbon_tag(tab.selection.measure_idx + 1)
+        } else {
+            let base = b.ribbon_measure_tag(tab.selection.measure_idx + 1);
+            let mut prefix = String::new();
+            if tab.document.parts.len() > 1 {
+                prefix.push_str(&format!("P{}·", tab.selection.part_idx + 1));
+            }
+            if tab.selection.voice_idx > 0 {
+                format!("{prefix}{base}·V{}", tab.selection.voice_idx + 1)
+            } else if !prefix.is_empty() {
+                format!("{prefix}{base}")
+            } else {
+                base
+            }
         };
 
         let mut ribbon = div()
@@ -3955,6 +4128,8 @@ impl TacetStudio {
             )
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -3966,11 +4141,7 @@ impl TacetStudio {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(palette.text_muted)
                             .whitespace_nowrap()
-                            .child(if self.lyrics_mode {
-                                b.lyrics_ribbon_tag(tab.selection.measure_idx + 1)
-                            } else {
-                                b.ribbon_measure_tag(tab.selection.measure_idx + 1)
-                            }),
+                            .child(left_tag),
                     )
                     .child(self.inline_input.clone())
                     .child(
@@ -4225,12 +4396,14 @@ impl TacetStudio {
                                 .gap_3()
                                 .child(
                                     div()
-                                        .w(px(176.0))
+                                        .w(px(184.0))
                                         .px_1p5()
                                         .py_0p5()
                                         .rounded_sm()
                                         .bg(palette.pill_bg)
-                                        .when(lhs.is_ascii(), |el| el.font_family("Menlo"))
+                                        .when(lhs.chars().all(|c| (c as u32) < 0x2E80), |el| {
+                                            el.font_family("Menlo")
+                                        })
                                         .text_xs()
                                         .text_color(palette.accent)
                                         .child(lhs.as_str()),
@@ -4260,6 +4433,23 @@ impl TacetStudio {
                 }
 
                 if let Some(example) = &sec.code_example {
+                    let code_lines: Vec<_> = example
+                        .lines()
+                        .map(|line| {
+                            div()
+                                .when(line.chars().all(|c| (c as u32) < 0x2E80), |el| {
+                                    el.font_family("Menlo")
+                                })
+                                .text_xs()
+                                .line_height(px(19.0))
+                                .text_color(if line.trim_start().starts_with('#') {
+                                    palette.text_muted
+                                } else {
+                                    palette.text_primary
+                                })
+                                .child(if line.is_empty() { " " } else { line })
+                        })
+                        .collect();
                     block = block.child(
                         div()
                             .mt_1()
@@ -4268,11 +4458,10 @@ impl TacetStudio {
                             .bg(palette.chrome_bg)
                             .border_1()
                             .border_color(palette.border)
-                            .when(example.is_ascii(), |el| el.font_family("Menlo"))
-                            .text_xs()
-                            .line_height(px(20.0))
-                            .text_color(palette.text_primary)
-                            .child(example.as_str()),
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .children(code_lines),
                     );
                 }
 
@@ -4464,13 +4653,14 @@ impl TacetStudio {
             )
     }
 
-    fn render_paginated_view(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_paginated_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.theme.palette();
         let b = bundle(self.locale);
         let tab = self.active_tab();
         let cfg = PageLayoutConfig::default();
         let pages = paginate_score(&tab.document, self.theme.music_font_theme(), cfg);
         let preview_scale = 1.25f32;
+        let preview_sink = Arc::new(Mutex::new(HashMap::new()));
 
         let page_cards: Vec<_> = pages
             .into_iter()
@@ -4481,16 +4671,46 @@ impl TacetStudio {
                 let sys_nodes: Vec<_> = page
                     .systems
                     .into_iter()
-                    .map(|(_, sys)| ScoreSystemElement {
-                        system: Arc::new(sys),
-                        font_theme: page.font_theme,
-                        palette,
-                        px_per_sp: page.pt_per_sp * preview_scale,
-                        active_measure_frame: None,
-                        selected_measure_frames: Vec::new(),
-                        active_note_id: None,
-                        playback_cursor_sp: None,
-                        system_bounds_sink: self.system_origins.clone(),
+                    .map(|(_, sys)| {
+                        let jump_measure = sys.measure_range.start;
+                        let elem_id = ("a4-sys", page.page_number * 1000 + sys.system_idx);
+                        div()
+                            .id(elem_id)
+                            .cursor_pointer()
+                            .rounded_md()
+                            .hover(|st| st.bg(palette.hover_bg))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    {
+                                        let t = this.active_tab_mut();
+                                        t.selection.measure_idx = jump_measure;
+                                        t.selection.event_idx = Some(0);
+                                        t.range_anchor = None;
+                                    }
+                                    this.page_view_mode = false;
+                                    this.refresh_app_menus(cx);
+                                    if this.authoring_mode != AuthoringMode::VimStep {
+                                        this.ribbon_open = true;
+                                        this.refresh_inline_ribbon(window, cx, true);
+                                    } else {
+                                        window.focus(&this.canvas_focus, cx);
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child(ScoreSystemElement {
+                                system: Arc::new(sys),
+                                font_theme: page.font_theme,
+                                palette,
+                                px_per_sp: page.pt_per_sp * preview_scale,
+                                active_measure_frame: None,
+                                selected_measure_frames: Vec::new(),
+                                active_note_id: None,
+                                playback_cursor_sp: None,
+                                system_bounds_sink: preview_sink.clone(),
+                            })
                     })
                     .collect();
 
@@ -4503,6 +4723,7 @@ impl TacetStudio {
                     .bg(palette.page_bg)
                     .border_1()
                     .border_color(palette.border)
+                    .overflow_x_hidden()
                     .flex()
                     .flex_col()
                     .justify_between()
@@ -4511,26 +4732,30 @@ impl TacetStudio {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap_2()
+                            .gap_5()
                             .when(page.page_number == 1, |el| {
                                 el.child(
                                     div()
-                                        .text_2xl()
-                                        .when(title_serif, |t| t.font_family("Georgia"))
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(palette.text_primary)
-                                        .child(page.title.clone()),
-                                )
-                                .when(
-                                    !page.composer.is_empty(),
-                                    |el2| {
-                                        el2.child(
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
                                             div()
-                                                .text_sm()
-                                                .text_color(palette.text_muted)
-                                                .child(page.composer.clone()),
+                                                .text_2xl()
+                                                .when(title_serif, |t| t.font_family("Georgia"))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(palette.text_primary)
+                                                .child(page.title.clone()),
                                         )
-                                    },
+                                        .when(!page.composer.is_empty(), |el2| {
+                                            el2.child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(palette.text_muted)
+                                                    .child(page.composer.clone()),
+                                            )
+                                        }),
                                 )
                             })
                             .children(sys_nodes),
@@ -4932,7 +5157,9 @@ impl Render for TacetStudio {
                         .child(tempo_node),
                 );
 
+            let paper_bounds_sink = self.last_paper_bounds.clone();
             div()
+                .relative()
                 .w_full()
                 .max_w(px(1160.0))
                 .mx_auto()
@@ -4943,9 +5170,22 @@ impl Render for TacetStudio {
                 .bg(palette.page_bg)
                 .border_1()
                 .border_color(palette.border)
+                .overflow_x_hidden()
                 .flex()
                 .flex_col()
                 .items_center()
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            if let Ok(mut slot) = paper_bounds_sink.lock() {
+                                *slot = Some(bounds);
+                            }
+                        },
+                        |_, _, _, _| (),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .child(paper_header)
                 .children(system_blocks)
                 .into_any_element()
@@ -4983,6 +5223,7 @@ impl Render for TacetStudio {
                     .gap_3()
                     .child(b.measure_indicator(selected_measure + 1, doc_measure_count))
                     .child(mode_badge)
+                    .when(self.page_view_mode, |el| el.child("A4"))
                     .when(active_voice_idx > 0, |el| {
                         el.child(b.voice_indicator(active_voice_idx + 1))
                     })

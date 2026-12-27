@@ -13,6 +13,7 @@ use gpui::{
     MouseDownEvent, MouseUpEvent, PlatformInput, Window,
 };
 
+use tacet_engraving::audit_engraved_score;
 use tacet_i18n::{bundle, Locale};
 
 use crate::inline_input::{Copy, Paste, SelectAll};
@@ -24,8 +25,9 @@ use crate::studio::{
     SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction, SelectTab1,
     SwitchVoiceAction, TacetStudio, TempoUpAction, ToggleAboutManualAction, ToggleFocusModeAction,
     ToggleLocaleAction, ToggleLyricsRibbonAction, ToggleMetronomeAction, TogglePageViewAction,
-    TogglePlayback, ToggleSidebarAction, ToggleSourceView, TransposeOctaveDown, TransposeOctaveUp,
-    TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction, ZoomResetAction,
+    TogglePlayback, ToggleSidebarAction, ToggleSourceView, ToggleStaccatoAction,
+    TransposeOctaveDown, TransposeOctaveUp, TransposeStepDown, TransposeStepUp, UndoAction,
+    ZoomInAction, ZoomOutAction, ZoomResetAction,
 };
 use crate::theme::StudioTheme;
 
@@ -37,6 +39,63 @@ fn fail(msg: impl AsRef<str>) -> ! {
 fn assert_cond(cond: bool, msg: impl AsRef<str>) {
     if !cond {
         fail(msg);
+    }
+}
+
+fn assert_systems_fit_inside_paper(
+    studio: &Entity<TacetStudio>,
+    window: &Window,
+    cx: &mut App,
+    label: &str,
+) {
+    let vp_w: f32 = window.viewport_size().width.into();
+    let engraved = studio.update(cx, |s, _| s.ensure_engraved(vp_w));
+    let st = studio.read(cx);
+    let doc = &st.active_tab().document;
+    let violations = audit_engraved_score(doc, &engraved);
+    assert_cond(
+        violations.is_empty(),
+        format!("[{label}] engraving 2D visual audit failed: {violations:#?}"),
+    );
+
+    let sidebar_px = if st.sidebar_open && !st.focus_mode {
+        224.0
+    } else {
+        0.0
+    };
+    let expected_paper_w = (vp_w - sidebar_px - 56.0).clamp(360.0, 1160.0);
+    let expected_inner_w = (expected_paper_w - 64.0).max(300.0);
+    for sys in &engraved.systems {
+        let sys_px_w = sys.width_sp * st.px_per_sp;
+        assert_cond(
+            sys_px_w <= expected_inner_w + 1.0,
+            format!(
+                "[{label}] system {} logical width {sys_px_w:.1}px exceeds paper inner width {expected_inner_w:.1}px",
+                sys.system_idx
+            ),
+        );
+    }
+
+    let paper = st
+        .last_paper_bounds
+        .lock()
+        .expect("last_paper_bounds lock")
+        .unwrap_or_else(|| fail(format!("[{label}] score paper card bounds not recorded")));
+    let sys_map = st.system_origins.lock().expect("system_origins lock");
+    for sys in &engraved.systems {
+        if let Some(sb) = sys_map.get(&sys.system_idx) {
+            let p_left = f32::from(paper.origin.x);
+            let p_right = p_left + f32::from(paper.size.width);
+            let s_left = f32::from(sb.origin.x);
+            let s_right = s_left + f32::from(sb.size.width);
+            assert_cond(
+                s_left >= p_left + 8.0 && s_right <= p_right - 8.0,
+                format!(
+                    "[{label}] system {} horizontal overflow! sys=[{s_left:.1}..{s_right:.1}] vs paper=[{p_left:.1}..{p_right:.1}]",
+                    sys.system_idx
+                ),
+            );
+        }
     }
 }
 
@@ -112,6 +171,7 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                         s0.origin.x + px((ev_rect_sp.x + ev_rect_sp.w * 0.5) * px_per_sp),
                         s0.origin.y + px((ev_rect_sp.y + ev_rect_sp.h * 0.5) * px_per_sp),
                     );
+                    assert_systems_fit_inside_paper(&studio, window, cx, "startup-autumn");
                     (s0, ib, p1, click_pt)
                 })
                 .unwrap_or_else(|e| fail(format!("stage 1 update error: {e}")));
@@ -130,8 +190,9 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 );
                 macos_appkit_torture_test(input_center, note_click_pt, cx).await;
 
-                // Verify that the real AppKit drag transposed M1 event 1 upward!
-                cx.update(|_window, cx| {
+                // Verify that the 3px jitter stayed untouched while the multi-step upward drag transposed M1 event 1,
+                // and a SINGLE Undo restores the exact initial pitch (coalesced drag undo!).
+                cx.update(|window, cx| {
                     let st = studio.read(cx);
                     let tab = st.active_tab();
                     let ev1 = tab.document.parts[0].measures[0].voices[0].events[1];
@@ -140,20 +201,24 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                         .primary_pitch()
                         .unwrap_or_else(|| fail("M1 event 1 lost pitch after drag"));
                     assert_cond(
-                        after_pitch.diatonic_index() > initial_m1_pitch.diatonic_index(),
+                        after_pitch.diatonic_index() > initial_m1_pitch.diatonic_index() + 1,
                         format!(
-                            "expected upward drag to raise pitch above {initial_m1_pitch}, got {after_pitch}"
+                            "expected multi-step upward drag to raise pitch >=2 steps above {initial_m1_pitch}, got {after_pitch}"
                         ),
                     );
-                })
-                .unwrap_or_else(|e| fail(format!("post-drag verify error: {e}")));
-
-                // Undo drag so score returns cleanly to initial Autumn Leaves M1.
-                cx.update(|window, cx| {
                     dispatch_studio_action(&studio, &UndoAction, window, cx);
+                    let undone_pitch = studio.read(cx).active_tab().document.events[ev1]
+                        .kind
+                        .primary_pitch();
+                    assert_cond(
+                        undone_pitch == Some(initial_m1_pitch),
+                        format!(
+                            "single Undo after multi-step drag must restore exact {initial_m1_pitch}, got {undone_pitch:?}"
+                        ),
+                    );
                     window.refresh();
                 })
-                .unwrap_or_else(|e| fail(format!("undo drag error: {e}")));
+                .unwrap_or_else(|e| fail(format!("post-drag coalesced undo verify error: {e}")));
                 cx.background_executor()
                     .timer(Duration::from_millis(60))
                     .await;
@@ -1059,10 +1124,184 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "missing icon_512x512@2x.png in generated iconset",
                 );
 
+                // 12. Visual, Bounds & UX Regression Checks (Paper Containment under Zoom/Sidebar/Themes,
+                //     Long-Text Input Scroll, Lyrics Mode Navigation Isolation, Articulation Sync, Esc A4 Exit).
+                studio.update(cx, |s, cx| {
+                    s.load_preset(SamplePreset::MinuetTwoPart, window, cx);
+                    s.set_authoring_mode(AuthoringMode::LilyRelative, window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 11 finish / stage 12 setup error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(70))
+                .await;
+
+            // Check paper containment & 0 visual violations across Zoom In, Zoom Out, Sidebar Open, and all 3 Themes!
+            for (step_label, act_idx) in [
+                ("minuet-default", 0usize),
+                ("minuet-zoom-in-1", 1),
+                ("minuet-zoom-in-2", 1),
+                ("minuet-sidebar-open", 2),
+                ("minuet-theme-realbook", 3),
+                ("minuet-theme-midnight", 3),
+                ("minuet-zoom-out", 4),
+            ] {
+                cx.update(|window, cx| {
+                    match act_idx {
+                        1 => dispatch_studio_action(&studio, &ZoomInAction, window, cx),
+                        2 => dispatch_studio_action(&studio, &ToggleSidebarAction, window, cx),
+                        3 => dispatch_studio_action(&studio, &CycleTheme, window, cx),
+                        4 => {
+                            dispatch_studio_action(&studio, &ZoomResetAction, window, cx);
+                            dispatch_studio_action(&studio, &ZoomOutAction, window, cx);
+                            dispatch_studio_action(&studio, &ToggleSidebarAction, window, cx);
+                            dispatch_studio_action(&studio, &CycleTheme, window, cx);
+                        }
+                        _ => {}
+                    }
+                    window.refresh();
+                })
+                .unwrap_or_else(|e| fail(format!("stage 12 {step_label} dispatch error: {e}")));
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                cx.update(|window, cx| {
+                    assert_systems_fit_inside_paper(&studio, window, cx, step_label);
+                })
+                .unwrap_or_else(|e| fail(format!("stage 12 {step_label} assert error: {e}")));
+            }
+
+            // Long-text inline input horizontal scroll & clipping, articulation live sync, lyrics Tab/Shift-Tab/Esc, and A4 Esc exit.
+            cx.update(|window, cx| {
+                dispatch_studio_action(&studio, &ZoomResetAction, window, cx);
+                studio.update(cx, |s, cx| {
+                    s.load_preset(SamplePreset::OdeToJoy, window, cx);
+                    s.set_authoring_mode(AuthoringMode::LilyRelative, window, cx);
+                });
+                let inline = studio.read(cx).inline_input.clone();
+                let long_buf = "c16 d e f g f e d c d e f g f e d c d e f g f e d c d e f g f e d c d e f g f e d c d e f g f e d c d e f g f e d c d e f g f e d c d e f g f e d c d e f g f e d c d e f g f e d c d e f g f e d c d e f g f e d";
+                inline.update(cx, |inp, cx| {
+                    let u16_len = inp.utf16_len();
+                    inp.replace_text_in_range(Some(0..u16_len), long_buf, window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 12 long-input edit error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(45))
+                .await;
+
+            cx.update(|window, cx| {
+                let inline = studio.read(cx).inline_input.clone();
+                let (scroll_x, bounds_ok, dbg_info) = inline.update(cx, |inp, cx| {
+                    let b = inp
+                        .last_bounds()
+                        .unwrap_or_else(|| fail("long input missing bounds"));
+                    let u16_end = inp.utf16_len();
+                    let caret_b = inp
+                        .bounds_for_range(u16_end..u16_end, b, window, cx)
+                        .unwrap_or_else(|| fail("long input missing caret bounds"));
+                    let inside = caret_b.origin.x >= b.origin.x
+                        && caret_b.origin.x + caret_b.size.width <= b.origin.x + b.size.width + px(1.0);
+                    let dbg = format!(
+                        "len={} cursor={} bounds_w={:?} caret_x={:?}",
+                        inp.content.len(),
+                        inp.cursor_offset(),
+                        b.size.width,
+                        caret_b.origin.x - b.origin.x
+                    );
+                    (inp.scroll_offset_x(), inside, dbg)
+                });
+                assert_cond(
+                    f32::from(scroll_x) > 0.0 && bounds_ok,
+                    format!(
+                        "long inline text must scroll horizontally inside input box (scroll_x={scroll_x:?}, inside={bounds_ok}, {dbg_info})"
+                    ),
+                );
+
+                // Restore clean Ode to Joy, verify ToggleStaccatoAction (`⌥S`) toggles staccato AND
+                // subsequent live inline ribbon edits preserve it non-destructively via LensMask!
+                studio.update(cx, |s, cx| {
+                    s.load_preset(SamplePreset::OdeToJoy, window, cx);
+                    s.set_authoring_mode(AuthoringMode::LilyRelative, window, cx);
+                });
+                let ev0_id = studio.read(cx).active_tab().document.parts[0].measures[0].voices[0]
+                    .events[0];
+                dispatch_studio_action(&studio, &ToggleStaccatoAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.events[ev0_id]
+                        .articulations
+                        .contains(tacet_ir::ArticulationSet::STACCATO),
+                    "ToggleStaccatoAction should set STACCATO on selected event",
+                );
+                let inline_art = studio.read(cx).inline_input.clone();
+                inline_art.update(cx, |inp, cx| {
+                    let u16_len = inp.utf16_len();
+                    inp.replace_text_in_range(Some(0..u16_len), "[C] e4/4 d f g", window, cx);
+                });
+                let ev0_after = studio.read(cx).active_tab().document.parts[0].measures[0].voices
+                    [0]
+                .events[0];
+                assert_cond(
+                    studio.read(cx).active_tab().document.events[ev0_after]
+                        .articulations
+                        .contains(tacet_ir::ArticulationSet::STACCATO),
+                    "non-destructive LensMask editing must preserve STACCATO on Event 0",
+                );
+
+                // Enter Lyrics Mode and edit M1 in its own event turn so `TextEdited` flushes cleanly.
+                dispatch_studio_action(&studio, &ToggleLyricsRibbonAction, window, cx);
+                assert_cond(
+                    studio.read(cx).lyrics_mode,
+                    "ToggleLyricsRibbonAction should enable lyrics_mode",
+                );
+                let inp = studio.read(cx).inline_input.clone();
+                inp.update(cx, |i, cx| {
+                    let u16_len = i.utf16_len();
+                    i.replace_text_in_range(Some(0..u16_len), "春眠不觉", window, cx);
+                });
+            })
+            .unwrap_or_else(|e| fail(format!("stage 12 lyrics M1 edit error: {e}")));
+
+            cx.update(|window, cx| {
+                dispatch_studio_action(&studio, &SelectNextMeasureAction, window, cx);
+                let inp = studio.read(cx).inline_input.clone();
+                inp.update(cx, |i, cx| {
+                    let u16_len = i.utf16_len();
+                    i.replace_text_in_range(Some(0..u16_len), "处处闻啼", window, cx);
+                });
+            })
+            .unwrap_or_else(|e| fail(format!("stage 12 lyrics M2 edit error: {e}")));
+
+            cx.update(|window, cx| {
+                dispatch_studio_action(&studio, &SelectPrevMeasureAction, window, cx);
+                let m1_lyrics_buf = studio.read(cx).inline_input.read(cx).content.to_string();
+                assert_cond(
+                    studio.read(cx).lyrics_mode && m1_lyrics_buf == "春 眠 不 觉",
+                    format!(
+                        "stepping back in lyrics_mode must preserve lyrics buffer '春 眠 不 觉', got '{m1_lyrics_buf}'"
+                    ),
+                );
+                dispatch_studio_action(&studio, &DismissModalOrRibbon, window, cx);
+                assert_cond(
+                    !studio.read(cx).lyrics_mode && studio.read(cx).ribbon_open,
+                    "Esc from lyrics_mode should return cleanly to note ribbon",
+                );
+
+                // Verify Esc exits Paginated A4 View cleanly!
+                dispatch_studio_action(&studio, &TogglePageViewAction, window, cx);
+                assert_cond(studio.read(cx).page_view_mode, "expected page_view_mode enabled");
+                dispatch_studio_action(&studio, &DismissModalOrRibbon, window, cx);
+                assert_cond(
+                    !studio.read(cx).page_view_mode,
+                    "Esc (DismissModalOrRibbon) should exit Paginated A4 View",
+                );
+
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(
-                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + direct gestures + multi-tab + 6-lang i18n + 7-chapter manual + A(clefs/grand-staff/voice/repeat/tuplets/lyrics/auto-tie) + B(A4-pages/PDF/MusicXML/MXL/MIDI) + C(wasmi fixed-do) + D(metronome/WAV/iconset) verified",
+                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();
@@ -1235,13 +1474,25 @@ async fn macos_appkit_torture_test(
         .timer(Duration::from_millis(60))
         .await;
 
-    // D. Real AppKit `[NSApp sendEvent:]` LeftMouseDown -> LeftMouseDragged (upward +24px) -> LeftMouseUp
+    // D. Real AppKit `[NSApp sendEvent:]` 1) micro-jitter click (+3px, must NOT engage drag)
+    //    followed by 2) multi-step LeftMouseDown -> LeftMouseDragged (+12px -> +24px) -> LeftMouseUp
     //    on System 0 Measure 1 E4 notehead!
     let note_start = gpui_to_appkit(note_click_pt);
+    let note_jitter = NSPoint::new(note_start.x, note_start.y + 3.0);
+    send_mouse(NSEventType::LeftMouseDown, note_start, 195);
+    send_mouse(NSEventType::LeftMouseDragged, note_jitter, 196);
+    send_mouse(NSEventType::LeftMouseUp, note_jitter, 197);
+
+    cx.background_executor()
+        .timer(Duration::from_millis(40))
+        .await;
+
+    let note_drag_mid = NSPoint::new(note_start.x, note_start.y + 12.0);
     let note_dragged = NSPoint::new(note_start.x, note_start.y + 24.0); // +Y is UP in AppKit coordinates
     send_mouse(NSEventType::LeftMouseDown, note_start, 200);
-    send_mouse(NSEventType::LeftMouseDragged, note_dragged, 201);
-    send_mouse(NSEventType::LeftMouseUp, note_dragged, 202);
+    send_mouse(NSEventType::LeftMouseDragged, note_drag_mid, 201);
+    send_mouse(NSEventType::LeftMouseDragged, note_dragged, 202);
+    send_mouse(NSEventType::LeftMouseUp, note_dragged, 203);
 
     cx.background_executor()
         .timer(Duration::from_millis(70))
