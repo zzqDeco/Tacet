@@ -13,16 +13,19 @@ pub mod visual_regression;
 pub const STAFF_SPACES_PER_EM: f32 = 4.0;
 
 pub use fonts::{outline_smufl_glyph, smufl_glyph_bbox, smufl_metadata, EngravingMetrics};
-pub use jianpu_layout::{engrave_dual_score, engrave_jianpu_score, engrave_score_with_view};
-pub use layout::engrave_score;
-pub use pagination::{
-    paginate_score, paginate_score_with_view, EngravedPage, PageLayoutConfig, PageSize,
+pub use jianpu_layout::{
+    engrave_dual_score, engrave_jianpu_score, engrave_score_with_options, engrave_score_with_view,
 };
-pub use pdf::{render_to_pdf, render_to_pdf_with_view};
+pub use layout::{engrave_score, engrave_score_with_mm_rests};
+pub use pagination::{
+    paginate_score, paginate_score_with_options, paginate_score_with_view, EngravedPage,
+    PageLayoutConfig, PageSize,
+};
+pub use pdf::{render_to_pdf, render_to_pdf_with_options, render_to_pdf_with_view};
 pub use svg::render_to_svg;
 pub use types::{
-    BeatAnchorSp, ColorRole, DrawPrimitive, EngravedScore, EngravedSystem, HitTarget,
-    MeasureFrameSp, MusicFontTheme, NotationViewMode, PathCmdSp, PointSp, RectSp,
+    BeatAnchorSp, ColorRole, DrawPrimitive, EngraveOptions, EngravedScore, EngravedSystem,
+    HitTarget, MeasureFrameSp, MusicFontTheme, NotationViewMode, PathCmdSp, PointSp, RectSp,
 };
 pub use visual_regression::{
     audit_engraved_score, audit_paginated_score, build_visual_torture_score, VisualViolation,
@@ -373,5 +376,57 @@ mod tests {
         let pdf_bytes = render_to_pdf(&doc, MusicFontTheme::Bravura, PageLayoutConfig::default());
         assert!(pdf_bytes.starts_with(b"%PDF-1.4\n"));
         assert!(pdf_bytes.len() > 2_000);
+    }
+
+    #[test]
+    fn multimeasure_rests_collapse_and_rehearsal_box_renders_cleanly() {
+        use tacet_ir::{
+            Clef, DiatonicStep, KeySignature, Pitch, ScoreMetadata, TimeSignature, TimedEvent,
+        };
+
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Part Rest Test".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 112,
+        });
+        doc.add_part("p1", "Trumpet", Clef::Treble);
+        for m in 0..4 {
+            doc.alloc_measure(0);
+            if m == 0 {
+                doc.parts[0].measures[m].rehearsal_mark = Some("B".to_owned());
+                doc.push_event(
+                    0,
+                    m,
+                    0,
+                    TimedEvent::note(Pitch::new(DiatonicStep::G, 0, 4), 1, 0),
+                );
+            } else {
+                doc.push_event(0, m, 0, TimedEvent::rest(1, 0));
+            }
+        }
+        let eng = engrave_score_with_options(
+            &doc,
+            MusicFontTheme::Bravura,
+            92.0,
+            EngraveOptions {
+                view_mode: NotationViewMode::Staff,
+                collapse_multimeasure_rests: true,
+            },
+        );
+        let has_count_3 = eng.systems[0]
+            .primitives
+            .iter()
+            .any(|p| matches!(p, DrawPrimitive::TextLabel { text, .. } if text == "3"));
+        let has_reh_b = eng.systems[0]
+            .primitives
+            .iter()
+            .any(|p| matches!(p, DrawPrimitive::TextLabel { text, .. } if text == "B"));
+        assert!(
+            has_count_3,
+            "expected collapsed 3-bar multi-measure rest label"
+        );
+        assert!(has_reh_b, "expected boxed rehearsal mark B");
     }
 }

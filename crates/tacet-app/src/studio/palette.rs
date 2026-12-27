@@ -77,6 +77,48 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         shortcut: "",
     },
     PaletteCommand {
+        id: "orn_tremolo",
+        label: "Toggle Tremolo (2-slash)",
+        keywords: "tremolo ornament roll slash",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "orn_glissando",
+        label: "Toggle Glissando Slide",
+        keywords: "glissando slide ornament gliss",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "rehearsal_a",
+        label: "Set Rehearsal Mark [A]",
+        keywords: "rehearsal mark letter a section",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "rehearsal_b",
+        label: "Set Rehearsal Mark [B]",
+        keywords: "rehearsal mark letter b section",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "rehearsal_clear",
+        label: "Clear Rehearsal Mark",
+        keywords: "rehearsal mark clear remove",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "part_view_full",
+        label: "Part View: Full Score",
+        keywords: "part view full score all staves",
+        shortcut: "⌥⌘E",
+    },
+    PaletteCommand {
+        id: "part_view_next",
+        label: "Part View: Cycle Extracted Part (Multi-Rest)",
+        keywords: "part view extract single staff multi rest",
+        shortcut: "⌥⌘E",
+    },
+    PaletteCommand {
         id: "grace_acc",
         label: "Toggle Acciaccatura Grace Note (Slashed)",
         keywords: "grace note acciaccatura slash ornament",
@@ -476,11 +518,14 @@ impl TacetStudio {
                         .is_ok();
                 }
             }
-            "orn_trill" | "orn_mordent" | "orn_turn" | "orn_arpeggio" => {
+            "orn_trill" | "orn_mordent" | "orn_turn" | "orn_arpeggio" | "orn_tremolo"
+            | "orn_glissando" => {
                 let flag = match cmd_id {
                     "orn_trill" => OrnamentSet::TRILL,
                     "orn_mordent" => OrnamentSet::MORDENT,
                     "orn_turn" => OrnamentSet::TURN,
+                    "orn_tremolo" => OrnamentSet::TREMOLO_2,
+                    "orn_glissando" => OrnamentSet::GLISSANDO,
                     _ => OrnamentSet::ARPEGGIO,
                 };
                 if let Some(ev_id) = self.active_selected_event_id() {
@@ -770,6 +815,51 @@ impl TacetStudio {
                 self.lyrics_mode = true;
                 self.ribbon_open = true;
                 self.open_lyrics_for_current_measure(window, cx, true);
+                cx.notify();
+                return;
+            }
+            "rehearsal_a" | "rehearsal_b" | "rehearsal_clear" => {
+                let mark = match cmd_id {
+                    "rehearsal_a" => Some("A".to_owned()),
+                    "rehearsal_b" => Some("B".to_owned()),
+                    _ => None,
+                };
+                let tab = self.active_tab_mut();
+                let m_id = tab.document.parts[tab.selection.part_idx].measures
+                    [tab.selection.measure_idx]
+                    .id;
+                mutated = tab
+                    .history
+                    .apply(
+                        &mut tab.document,
+                        ScoreTransaction::new(
+                            "Set rehearsal mark",
+                            EditOrigin::CanvasInteraction,
+                            vec![ScoreOp::SetRehearsalMark {
+                                measure: m_id,
+                                mark,
+                            }],
+                        ),
+                    )
+                    .is_ok();
+            }
+            "part_view_full" => {
+                self.active_tab_mut().focused_part_idx = None;
+                self.bump_doc_revision(window);
+                self.refresh_app_menus(cx);
+                cx.notify();
+                return;
+            }
+            "part_view_next" => {
+                let count = self.active_tab().document.parts.len();
+                let next = match self.active_tab().focused_part_idx {
+                    None if count > 0 => Some(0),
+                    Some(i) if i + 1 < count => Some(i + 1),
+                    _ => None,
+                };
+                self.active_tab_mut().focused_part_idx = next;
+                self.bump_doc_revision(window);
+                self.refresh_app_menus(cx);
                 cx.notify();
                 return;
             }

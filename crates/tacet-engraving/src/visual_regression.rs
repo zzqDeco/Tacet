@@ -1018,5 +1018,13 @@ pub fn build_visual_torture_score() -> ScoreDocument {
         ),
     );
 
+    // Rehearsal mark [A] + tremolo + glissando on Part 0 measure 0
+    doc.parts[0].measures[0].rehearsal_mark = Some("A".to_owned());
+    if let Some(&ev0) = doc.parts[0].measures[0].voices[0].events.first() {
+        if let Some(ev) = doc.events.get_mut(ev0) {
+            ev.ornaments |= tacet_ir::OrnamentSet::TREMOLO_2 | tacet_ir::OrnamentSet::GLISSANDO;
+        }
+    }
+
     doc
 }

@@ -11,8 +11,10 @@ use flate2::Compression;
 use tacet_ir::ScoreDocument;
 
 use crate::fonts::outline_smufl_glyph;
-use crate::pagination::{paginate_score_with_view, PageLayoutConfig};
-use crate::types::{ColorRole, DrawPrimitive, MusicFontTheme, NotationViewMode, PathCmdSp};
+use crate::pagination::{paginate_score_with_options, PageLayoutConfig};
+use crate::types::{
+    ColorRole, DrawPrimitive, EngraveOptions, MusicFontTheme, NotationViewMode, PathCmdSp,
+};
 
 static SYSTEM_CJK_FONT: OnceLock<Option<Vec<u8>>> = OnceLock::new();
 
@@ -332,7 +334,25 @@ pub fn render_to_pdf_with_view(
     cfg: PageLayoutConfig,
     view_mode: NotationViewMode,
 ) -> Vec<u8> {
-    let pages = paginate_score_with_view(doc, font_theme, cfg, view_mode);
+    render_to_pdf_with_options(
+        doc,
+        font_theme,
+        cfg,
+        EngraveOptions {
+            view_mode,
+            collapse_multimeasure_rests: false,
+        },
+    )
+}
+
+/// Renders a `ScoreDocument` into PDF using full `EngraveOptions` (including multi-measure rests).
+pub fn render_to_pdf_with_options(
+    doc: &ScoreDocument,
+    font_theme: MusicFontTheme,
+    cfg: PageLayoutConfig,
+    opts: EngraveOptions,
+) -> Vec<u8> {
+    let pages = paginate_score_with_options(doc, font_theme, cfg, opts);
     // Fixed object IDs:
     // 1: Catalog, 2: Pages, 3: F1 Times-Roman, 4: F2 Times-Bold, 5: F3 Times-Italic, 6: F4 Times-BoldItalic
     let mut objects: Vec<Vec<u8>> = vec![

@@ -37,6 +37,15 @@ impl NotationViewMode {
     }
 }
 
+/// Complete engraving options shared across canvas, pagination, SVG, and PDF pipelines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct EngraveOptions {
+    pub view_mode: NotationViewMode,
+    /// When `true` on a single-part score (e.g. extracted instrumental part), collapses runs
+    /// of 2+ consecutive clean full-measure rests into a single H-bar multi-measure rest.
+    pub collapse_multimeasure_rests: bool,
+}
+
 /// Available embedded SMuFL music font styles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MusicFontTheme {

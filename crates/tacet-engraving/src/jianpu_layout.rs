@@ -6,11 +6,30 @@ use tacet_ir::{
     decompose_duration, decompose_tuplet, duration_to_quarters, EventKind, ScoreDocument,
 };
 
-use crate::layout::{engrave_score, estimate_text_width_sp};
+use crate::layout::{engrave_score_with_mm_rests, estimate_text_width_sp};
 use crate::types::{
-    BeatAnchorSp, ColorRole, DrawPrimitive, EngravedScore, EngravedSystem, HitTarget,
-    MeasureFrameSp, MusicFontTheme, NotationViewMode, PointSp, RectSp,
+    BeatAnchorSp, ColorRole, DrawPrimitive, EngraveOptions, EngravedScore, EngravedSystem,
+    HitTarget, MeasureFrameSp, MusicFontTheme, NotationViewMode, PointSp, RectSp,
 };
+
+/// Engraves `doc` using full `EngraveOptions` (view mode + optional multi-measure rest collapsing).
+pub fn engrave_score_with_options(
+    doc: &ScoreDocument,
+    font_theme: MusicFontTheme,
+    viewport_width_sp: f32,
+    opts: EngraveOptions,
+) -> EngravedScore {
+    match opts.view_mode {
+        NotationViewMode::Staff => engrave_score_with_mm_rests(
+            doc,
+            font_theme,
+            viewport_width_sp,
+            opts.collapse_multimeasure_rests,
+        ),
+        NotationViewMode::Jianpu => engrave_jianpu_score(doc, font_theme, viewport_width_sp),
+        NotationViewMode::Dual => engrave_dual_score(doc, font_theme, viewport_width_sp),
+    }
+}
 
 /// Engraves `doc` according to `view_mode` (`Staff`, `Jianpu`, or synchronized `Dual`).
 pub fn engrave_score_with_view(
@@ -19,11 +38,15 @@ pub fn engrave_score_with_view(
     viewport_width_sp: f32,
     view_mode: NotationViewMode,
 ) -> EngravedScore {
-    match view_mode {
-        NotationViewMode::Staff => engrave_score(doc, font_theme, viewport_width_sp),
-        NotationViewMode::Jianpu => engrave_jianpu_score(doc, font_theme, viewport_width_sp),
-        NotationViewMode::Dual => engrave_dual_score(doc, font_theme, viewport_width_sp),
-    }
+    engrave_score_with_options(
+        doc,
+        font_theme,
+        viewport_width_sp,
+        EngraveOptions {
+            view_mode,
+            collapse_multimeasure_rests: false,
+        },
+    )
 }
 
 /// Standalone pure-Jianpu engraving in `StaffSpaces`.
@@ -83,7 +106,7 @@ pub fn engrave_dual_score(
     font_theme: MusicFontTheme,
     viewport_width_sp: f32,
 ) -> EngravedScore {
-    let mut score = engrave_score(doc, font_theme, viewport_width_sp);
+    let mut score = engrave_score_with_mm_rests(doc, font_theme, viewport_width_sp, false);
     for sys in &mut score.systems {
         let y_base = sys.height_sp + 2.4;
         let j_height = append_jianpu_strip_for_system(doc, sys, y_base);

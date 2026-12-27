@@ -355,4 +355,34 @@ K:G
             "exported MIDI must contain CC64 OFF on ch2"
         );
     }
+
+    #[test]
+    fn rehearsal_mark_tremolo_and_glissando_roundtrip_tacet_and_musicxml() {
+        use tacet_ir::{DiatonicStep, OrnamentSet, Pitch, TimedEvent};
+
+        let mut doc = ScoreDocument::sample_ode_to_joy();
+        doc.parts[0].measures[0].rehearsal_mark = Some("A".to_owned());
+        let ev0_id = doc.parts[0].measures[0].voices[0].events[0];
+        if let Some(ev) = doc.events.get_mut(ev0_id) {
+            ev.ornaments |= OrnamentSet::TREMOLO_2 | OrnamentSet::GLISSANDO;
+        }
+        let _ = TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 4), 4, 0);
+
+        let txt = to_tacet_string(&doc).expect("to .tacet");
+        let rt = from_tacet_str(&txt).expect("from .tacet");
+        assert_eq!(rt.parts[0].measures[0].rehearsal_mark.as_deref(), Some("A"));
+        let ev0_rt = &rt.events[rt.parts[0].measures[0].voices[0].events[0]];
+        assert!(ev0_rt.ornaments.contains(OrnamentSet::TREMOLO_2));
+        assert!(ev0_rt.ornaments.contains(OrnamentSet::GLISSANDO));
+
+        let xml = export_musicxml(&rt);
+        let xrt = import_musicxml(&xml).expect("from musicxml");
+        assert_eq!(
+            xrt.parts[0].measures[0].rehearsal_mark.as_deref(),
+            Some("A")
+        );
+        let xev0 = &xrt.events[xrt.parts[0].measures[0].voices[0].events[0]];
+        assert!(xev0.ornaments.contains(OrnamentSet::TREMOLO_2));
+        assert!(xev0.ornaments.contains(OrnamentSet::GLISSANDO));
+    }
 }

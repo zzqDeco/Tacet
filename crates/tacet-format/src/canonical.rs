@@ -74,6 +74,8 @@ struct MeasureSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     nav: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    rehearsal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     chords: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     voices: Vec<String>,
@@ -177,6 +179,7 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
                     tempo: attrs.tempo_bpm,
                     repeat,
                     nav,
+                    rehearsal: measure.rehearsal_mark.clone(),
                     chords,
                     voices,
                     lyrics,
@@ -305,6 +308,10 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
                 }
                 doc.parts[p_idx].measures[m_idx].navigation = nav;
             }
+            doc.parts[p_idx].measures[m_idx].rehearsal_mark = m_sec.rehearsal.and_then(|s| {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            });
 
             for (v_idx, voice_str) in m_sec.voices.iter().enumerate() {
                 for tok in voice_str.split_whitespace() {
@@ -461,6 +468,18 @@ fn encode_event_token(ev: &TimedEvent) -> String {
         if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
             out.push('a');
         }
+        if ev.ornaments.contains(OrnamentSet::TREMOLO_1) {
+            out.push('1');
+        }
+        if ev.ornaments.contains(OrnamentSet::TREMOLO_2) {
+            out.push('2');
+        }
+        if ev.ornaments.contains(OrnamentSet::TREMOLO_3) {
+            out.push('3');
+        }
+        if ev.ornaments.contains(OrnamentSet::GLISSANDO) {
+            out.push('g');
+        }
     }
     if !ev.grace_notes.is_empty() {
         out.push('^');
@@ -515,6 +534,10 @@ fn decode_event_token(token: &str) -> Result<TimedEvent, FormatError> {
                 'm' => ornaments |= OrnamentSet::MORDENT,
                 'u' => ornaments |= OrnamentSet::TURN,
                 'a' => ornaments |= OrnamentSet::ARPEGGIO,
+                '1' => ornaments |= OrnamentSet::TREMOLO_1,
+                '2' => ornaments |= OrnamentSet::TREMOLO_2,
+                '3' => ornaments |= OrnamentSet::TREMOLO_3,
+                'g' => ornaments |= OrnamentSet::GLISSANDO,
                 _ => {}
             }
         }

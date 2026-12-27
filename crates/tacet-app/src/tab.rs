@@ -24,6 +24,16 @@ pub fn compute_doc_fingerprint(doc: &ScoreDocument) -> u64 {
     hasher.finish()
 }
 
+/// Cached engraving snapshot keyed by `(doc_revision, theme, quantized_width_sp, view_mode, focused_part_idx)`.
+pub type EngravedCacheEntry = (
+    u64,
+    StudioTheme,
+    i32,
+    NotationViewMode,
+    Option<usize>,
+    Arc<EngravedScore>,
+);
+
 /// Self-contained document tab inside `TacetStudio`.
 pub struct EditorTab {
     pub id: u64,
@@ -38,7 +48,8 @@ pub struct EditorTab {
     pub range_anchor: Option<usize>,
     pub inline_session: Option<InlineSessionState>,
     pub inline_cursor_byte: usize,
-    pub engraved_cache: Option<(u64, StudioTheme, i32, NotationViewMode, Arc<EngravedScore>)>,
+    pub engraved_cache: Option<EngravedCacheEntry>,
+    pub focused_part_idx: Option<usize>,
     pub active_preset: Option<SamplePreset>,
 }
 
@@ -64,6 +75,7 @@ impl EditorTab {
             inline_session: None,
             inline_cursor_byte: 0,
             engraved_cache: None,
+            focused_part_idx: None,
             active_preset: Some(SamplePreset::BlankScore),
         }
     }
@@ -90,6 +102,7 @@ impl EditorTab {
             inline_session: None,
             inline_cursor_byte: 0,
             engraved_cache: None,
+            focused_part_idx: None,
             active_preset: preset,
         }
     }

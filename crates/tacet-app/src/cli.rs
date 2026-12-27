@@ -46,7 +46,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
-             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-parts-pdf <INPUT> <OUT_DIR>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -115,6 +115,39 @@ pub fn handle_cli_args() -> Result<CliAction> {
         let pdf = render_to_pdf(&doc, MusicFontTheme::Bravura, PageLayoutConfig::default());
         fs::write(output, pdf).with_context(|| format!("failed to write PDF to {output}"))?;
         println!("Exported PDF -> {output}");
+        return Ok(CliAction::ExitOk);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--export-parts-pdf") {
+        let input = args
+            .get(pos + 1)
+            .context("--export-parts-pdf requires <INPUT> <OUT_DIR>")?;
+        let out_dir = args
+            .get(pos + 2)
+            .context("--export-parts-pdf requires <INPUT> <OUT_DIR>")?;
+        let doc = load_score_from_path(Path::new(input))?;
+        let out_path = Path::new(out_dir);
+        fs::create_dir_all(out_path)?;
+        for p_idx in 0..doc.parts.len() {
+            if let Some(part_doc) = doc.extract_part(p_idx) {
+                let safe_name: String = doc.parts[p_idx]
+                    .name
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() { c } else { '-' })
+                    .collect();
+                let pdf = tacet_engraving::render_to_pdf_with_options(
+                    &part_doc,
+                    MusicFontTheme::Bravura,
+                    PageLayoutConfig::default(),
+                    tacet_engraving::EngraveOptions {
+                        view_mode: NotationViewMode::Staff,
+                        collapse_multimeasure_rests: true,
+                    },
+                );
+                let target = out_path.join(format!("part-{}-{}.pdf", p_idx + 1, safe_name));
+                fs::write(&target, pdf)?;
+                println!("Exported part PDF -> {}", target.display());
+            }
+        }
         return Ok(CliAction::ExitOk);
     }
     if let Some(pos) = args.iter().position(|a| a == "--export-musicxml") {

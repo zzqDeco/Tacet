@@ -28,10 +28,14 @@ bitflags! {
     /// Ornament flags preserved non-destructively across simple dialect lenses.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct OrnamentSet: u8 {
-        const TRILL    = 0b0001;
-        const MORDENT  = 0b0010;
-        const TURN     = 0b0100;
-        const ARPEGGIO = 0b1000;
+        const TRILL     = 0b0000_0001;
+        const MORDENT   = 0b0000_0010;
+        const TURN      = 0b0000_0100;
+        const ARPEGGIO  = 0b0000_1000;
+        const TREMOLO_1 = 0b0001_0000;
+        const TREMOLO_2 = 0b0010_0000;
+        const TREMOLO_3 = 0b0100_0000;
+        const GLISSANDO = 0b1000_0000;
     }
 }
 
@@ -443,6 +447,7 @@ pub struct Measure {
     pub attributes_change: Option<MeasureAttributes>,
     pub repeat: MeasureRepeat,
     pub navigation: Vec<NavigationMark>,
+    pub rehearsal_mark: Option<String>,
     pub voices: Vec<Voice>,
     pub chords: Vec<AnchoredChordSymbol>,
     pub lyrics: Vec<LyricToken>,
@@ -636,6 +641,106 @@ impl ScoreDocument {
         self.parts.len() - 1
     }
 
+    /// Extracts a single instrumental part into a standalone `ScoreDocument` for part view or PDF export.
+    /// Copies shared structural markers (tempo, meter, key, repeat, navigation, rehearsal, pickup)
+    /// from Part 0 when absent on `part_idx`, and re-indexes targeted spanners to `part_idx = 0`.
+    pub fn extract_part(&self, part_idx: usize) -> Option<ScoreDocument> {
+        let src_part = self.parts.get(part_idx)?;
+        let mut out = ScoreDocument::new(ScoreMetadata {
+            title: if self.parts.len() > 1 {
+                format!("{} — {}", self.meta.title, src_part.name)
+            } else {
+                self.meta.title.clone()
+            },
+            composer: self.meta.composer.clone(),
+            initial_key: self.meta.initial_key,
+            initial_time: self.meta.initial_time,
+            initial_tempo_bpm: self.meta.initial_tempo_bpm,
+        });
+        let dst_p = out.add_part(
+            src_part.id.clone(),
+            src_part.name.clone(),
+            src_part.initial_clef,
+        );
+        out.parts[dst_p].midi_channel = src_part.midi_channel;
+        out.parts[dst_p].gm_program = src_part.gm_program;
+
+        let mut measure_map = std::collections::HashMap::new();
+        for (m_idx, src_m) in src_part.measures.iter().enumerate() {
+            let new_m_id = out.alloc_measure(dst_p);
+            measure_map.insert(src_m.id, new_m_id);
+            let p0_m = self.parts.first().and_then(|p| p.measures.get(m_idx));
+            let dst_m = &mut out.parts[dst_p].measures[m_idx];
+            dst_m.number = src_m.number;
+            dst_m.is_pickup = src_m.is_pickup || p0_m.map(|m| m.is_pickup).unwrap_or(false);
+            let mut attrs = src_m.attributes_change.unwrap_or_default();
+            if let Some(p0a) = p0_m.and_then(|m| m.attributes_change) {
+                if attrs.key.is_none() {
+                    attrs.key = p0a.key;
+                }
+                if attrs.time.is_none() {
+                    attrs.time = p0a.time;
+                }
+                if attrs.tempo_bpm.is_none() {
+                    attrs.tempo_bpm = p0a.tempo_bpm;
+                }
+            }
+            if attrs.clef.is_some()
+                || attrs.key.is_some()
+                || attrs.time.is_some()
+                || attrs.tempo_bpm.is_some()
+            {
+                dst_m.attributes_change = Some(attrs);
+            }
+            dst_m.repeat = if src_m.repeat.is_empty() {
+                p0_m.map(|m| m.repeat).unwrap_or_default()
+            } else {
+                src_m.repeat
+            };
+            dst_m.navigation = if src_m.navigation.is_empty() {
+                p0_m.map(|m| m.navigation.clone()).unwrap_or_default()
+            } else {
+                src_m.navigation.clone()
+            };
+            dst_m.rehearsal_mark = src_m
+                .rehearsal_mark
+                .clone()
+                .or_else(|| p0_m.and_then(|m| m.rehearsal_mark.clone()));
+            dst_m.chords = src_m.chords.clone();
+            dst_m.lyrics = src_m.lyrics.clone();
+
+            for (v_idx, src_v) in src_m.voices.iter().enumerate() {
+                for &ev_id in &src_v.events {
+                    if let Some(ev) = self.events.get(ev_id) {
+                        out.push_event(dst_p, m_idx, v_idx, ev.clone());
+                    }
+                }
+            }
+        }
+
+        for sp in &self.spanners {
+            if sp.part_idx != part_idx {
+                continue;
+            }
+            if let (Some(&sm), Some(&em)) = (
+                measure_map.get(&sp.start_measure),
+                measure_map.get(&sp.end_measure),
+            ) {
+                out.add_spanner(
+                    sp.kind,
+                    0,
+                    sm,
+                    sp.start_beat,
+                    em,
+                    sp.end_beat,
+                    sp.written_ottava,
+                );
+            }
+        }
+        out.renumber_measures();
+        Some(out)
+    }
+
     pub fn alloc_measure(&mut self, part_idx: usize) -> MeasureId {
         let id = self.measure_slots.insert(());
         let number = (self.parts[part_idx].measures.len() as u32) + 1;
@@ -646,6 +751,7 @@ impl ScoreDocument {
             attributes_change: None,
             repeat: MeasureRepeat::default(),
             navigation: Vec::new(),
+            rehearsal_mark: None,
             voices: vec![Voice::default()],
             chords: Vec::new(),
             lyrics: Vec::new(),
