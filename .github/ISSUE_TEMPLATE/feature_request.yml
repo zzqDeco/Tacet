@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a notation feature, authoring dialect capability, format codec, or workflow improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Musical / Authoring Use Case
+      description: What musical workflow or engraving need does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: How should it behave across canonical IR (`tacet-ir`), authoring dialects, engraving, audio/MIDI, and keyboard/canvas UX?
+    validations:
+      required: true
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Architectural Alignment
+      options:
+        - label: Keeps `tacet-ir`, `tacet-engraving`, `tacet-format`, and `tacet-audio` decoupled from `tacet-dialects` and `gpui`
+        - label: Preserves zero-layout-shift WYSIWYM and minimalist buttonless canvas UX
