@@ -24,6 +24,156 @@ bitflags! {
     }
 }
 
+bitflags! {
+    /// Ornament flags preserved non-destructively across simple dialect lenses.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+    pub struct OrnamentSet: u8 {
+        const TRILL    = 0b0001;
+        const MORDENT  = 0b0010;
+        const TURN     = 0b0100;
+        const ARPEGGIO = 0b1000;
+    }
+}
+
+/// Zero-logical-duration grace note attached before a principal note or chord.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GraceNote {
+    pub pitch: Pitch,
+    /// `true` = acciaccatura (slashed stem), `false` = appoggiatura (unslashed).
+    pub slashed: bool,
+}
+
+impl GraceNote {
+    pub const fn acciaccatura(pitch: Pitch) -> Self {
+        Self {
+            pitch,
+            slashed: true,
+        }
+    }
+
+    pub const fn appoggiatura(pitch: Pitch) -> Self {
+        Self {
+            pitch,
+            slashed: false,
+        }
+    }
+}
+
+/// Structural navigation jump / sign marker attached to a measure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NavigationMark {
+    Segno,
+    Coda,
+    Fine,
+    DcAlFine,
+    DcAlCoda,
+    DsAlFine,
+    DsAlCoda,
+    ToCoda,
+}
+
+impl NavigationMark {
+    pub const ALL: &'static [NavigationMark] = &[
+        Self::Segno,
+        Self::Coda,
+        Self::Fine,
+        Self::DcAlFine,
+        Self::DcAlCoda,
+        Self::DsAlFine,
+        Self::DsAlCoda,
+        Self::ToCoda,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Segno => "segno",
+            Self::Coda => "coda",
+            Self::Fine => "fine",
+            Self::DcAlFine => "dc-al-fine",
+            Self::DcAlCoda => "dc-al-coda",
+            Self::DsAlFine => "ds-al-fine",
+            Self::DsAlCoda => "ds-al-coda",
+            Self::ToCoda => "to-coda",
+        }
+    }
+
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Segno => "Segno",
+            Self::Coda => "Coda",
+            Self::Fine => "Fine",
+            Self::DcAlFine => "D.C. al Fine",
+            Self::DcAlCoda => "D.C. al Coda",
+            Self::DsAlFine => "D.S. al Fine",
+            Self::DsAlCoda => "D.S. al Coda",
+            Self::ToCoda => "To Coda",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "segno" | "s" => Some(Self::Segno),
+            "coda" => Some(Self::Coda),
+            "fine" => Some(Self::Fine),
+            "dc-al-fine" | "dc" | "d.c." | "d.c. al fine" => Some(Self::DcAlFine),
+            "dc-al-coda" | "d.c. al coda" => Some(Self::DcAlCoda),
+            "ds-al-fine" | "ds" | "d.s." | "d.s. al fine" => Some(Self::DsAlFine),
+            "ds-al-coda" | "d.s. al coda" => Some(Self::DsAlCoda),
+            "to-coda" | "tocoda" | "to coda" => Some(Self::ToCoda),
+            _ => None,
+        }
+    }
+}
+
+/// Kind of cross-event / cross-measure spanner line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SpannerKind {
+    HairpinCrescendo,
+    HairpinDiminuendo,
+    Pedal,
+    OttavaUp,
+    OttavaDown,
+}
+
+impl SpannerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HairpinCrescendo => "cresc",
+            Self::HairpinDiminuendo => "dim",
+            Self::Pedal => "pedal",
+            Self::OttavaUp => "8va",
+            Self::OttavaDown => "8vb",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cresc" | "crescendo" | "hairpincrescendo" => Some(Self::HairpinCrescendo),
+            "dim" | "diminuendo" | "decresc" | "hairpindiminuendo" => Some(Self::HairpinDiminuendo),
+            "pedal" | "ped" | "sustain" => Some(Self::Pedal),
+            "8va" | "ottavaup" | "ottava-up" => Some(Self::OttavaUp),
+            "8vb" | "ottavadown" | "ottava-down" => Some(Self::OttavaDown),
+            _ => None,
+        }
+    }
+}
+
+/// Unified span-based notation primitive anchored by `(measure, beat_offset)` coordinates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScoreSpanner {
+    pub id: u64,
+    pub kind: SpannerKind,
+    pub part_idx: usize,
+    pub start_measure: MeasureId,
+    pub start_beat: MusicalDuration,
+    pub end_measure: MeasureId,
+    pub end_beat: MusicalDuration,
+    /// When `true` for `OttavaUp`/`OttavaDown`, stored note pitches are written pitch and audio
+    /// transposes ±12 semitones. When `false` (MusicXML standard), stored pitches are sounding pitch
+    /// and engraving displaces staff position ±7 diatonic steps.
+    pub written_ottava: bool,
+}
+
 /// Musical dynamic marking attached to an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DynamicMark {
@@ -143,6 +293,8 @@ pub struct TimedEvent {
     pub dots: u8,
     pub kind: EventKind,
     pub articulations: ArticulationSet,
+    pub ornaments: OrnamentSet,
+    pub grace_notes: Vec<GraceNote>,
     pub dynamic: Option<DynamicMark>,
     pub tie_to_next: bool,
     pub slur: SlurRole,
@@ -155,6 +307,8 @@ impl TimedEvent {
             dots,
             kind: EventKind::Note(NoteData::new(pitch)),
             articulations: ArticulationSet::empty(),
+            ornaments: OrnamentSet::empty(),
+            grace_notes: Vec::new(),
             dynamic: None,
             tie_to_next: false,
             slur: SlurRole::None,
@@ -167,6 +321,8 @@ impl TimedEvent {
             dots,
             kind: EventKind::Rest,
             articulations: ArticulationSet::empty(),
+            ornaments: OrnamentSet::empty(),
+            grace_notes: Vec::new(),
             dynamic: None,
             tie_to_next: false,
             slur: SlurRole::None,
@@ -224,12 +380,29 @@ pub struct AnchoredChordSymbol {
     pub text: String,
 }
 
-/// Lyric syllable associated with a Voice 0 event index inside a measure.
+fn default_verse_one() -> u8 {
+    1
+}
+
+/// Lyric syllable associated with a Voice 0 event index and 1-indexed verse inside a measure.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LyricToken {
     pub event_index: usize,
     pub text: String,
     pub hyphenated: bool,
+    #[serde(default = "default_verse_one")]
+    pub verse: u8,
+}
+
+impl LyricToken {
+    pub fn new(event_index: usize, text: impl Into<String>, hyphenated: bool, verse: u8) -> Self {
+        Self {
+            event_index,
+            text: text.into(),
+            hyphenated,
+            verse: verse.max(1),
+        }
+    }
 }
 
 /// Optional mid-score attribute change occurring at the start of a measure.
@@ -266,8 +439,10 @@ impl MeasureRepeat {
 pub struct Measure {
     pub id: MeasureId,
     pub number: u32,
+    pub is_pickup: bool,
     pub attributes_change: Option<MeasureAttributes>,
     pub repeat: MeasureRepeat,
+    pub navigation: Vec<NavigationMark>,
     pub voices: Vec<Voice>,
     pub chords: Vec<AnchoredChordSymbol>,
     pub lyrics: Vec<LyricToken>,
@@ -310,6 +485,8 @@ pub struct ScoreDocument {
     pub meta: ScoreMetadata,
     pub parts: Vec<Part>,
     pub events: SlotMap<EventId, TimedEvent>,
+    pub spanners: Vec<ScoreSpanner>,
+    pub(crate) next_spanner_id: u64,
     pub(crate) measure_slots: SlotMap<MeasureId, ()>,
 }
 
@@ -320,8 +497,98 @@ impl ScoreDocument {
             meta,
             parts: Vec::new(),
             events: SlotMap::with_key(),
+            spanners: Vec::new(),
+            next_spanner_id: 1,
             measure_slots: SlotMap::with_key(),
         }
+    }
+
+    /// Allocates and appends a new `ScoreSpanner`, returning its stable id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_spanner(
+        &mut self,
+        kind: SpannerKind,
+        part_idx: usize,
+        start_measure: MeasureId,
+        start_beat: MusicalDuration,
+        end_measure: MeasureId,
+        end_beat: MusicalDuration,
+        written_ottava: bool,
+    ) -> u64 {
+        let id = self.next_spanner_id;
+        self.next_spanner_id = self.next_spanner_id.saturating_add(1);
+        self.spanners.push(ScoreSpanner {
+            id,
+            kind,
+            part_idx,
+            start_measure,
+            start_beat,
+            end_measure,
+            end_beat,
+            written_ottava,
+        });
+        id
+    }
+
+    /// Renumbers all measures across parts, assigning `number = 0` to pickup (anacrusis) bars
+    /// and sequential `1..=N` numbers to regular measures.
+    pub fn renumber_measures(&mut self) {
+        for part in &mut self.parts {
+            let mut n = 1u32;
+            for m in &mut part.measures {
+                if m.is_pickup {
+                    m.number = 0;
+                } else {
+                    m.number = n;
+                    n += 1;
+                }
+            }
+        }
+    }
+
+    /// Returns the active sounding-pitch semitone shift (`+12` for `8va`, `-12` for `8vb`)
+    /// if a `written_ottava` spanner covers `(part_idx, measure_idx, beat)`.
+    /// Also returns the visual staff-position displacement (`-7` for sounding `8va`, `+7` for sounding `8vb`).
+    pub fn ottava_displacement_at(
+        &self,
+        part_idx: usize,
+        measure_idx: usize,
+        beat: MusicalDuration,
+    ) -> (i32, i8) {
+        let mut visual_steps = 0i32;
+        let mut audio_semitones = 0i8;
+        for sp in &self.spanners {
+            if sp.part_idx != part_idx
+                || !matches!(sp.kind, SpannerKind::OttavaUp | SpannerKind::OttavaDown)
+            {
+                continue;
+            }
+            let (Some((_, sm)), Some((_, em))) = (
+                self.locate_measure(sp.start_measure),
+                self.locate_measure(sp.end_measure),
+            ) else {
+                continue;
+            };
+            let inside = if sm == em {
+                measure_idx == sm && beat >= sp.start_beat && beat <= sp.end_beat
+            } else if measure_idx == sm {
+                beat >= sp.start_beat
+            } else if measure_idx == em {
+                beat <= sp.end_beat
+            } else {
+                measure_idx > sm && measure_idx < em
+            };
+            if inside {
+                match (sp.kind, sp.written_ottava) {
+                    (SpannerKind::OttavaUp, false) => visual_steps -= 7,
+                    (SpannerKind::OttavaDown, false) => visual_steps += 7,
+                    (SpannerKind::OttavaUp, true) => audio_semitones += 12,
+                    (SpannerKind::OttavaDown, true) => audio_semitones -= 12,
+                    _ => {}
+                }
+            }
+        }
+        (visual_steps, audio_semitones)
     }
 
     pub fn add_part(
@@ -345,8 +612,10 @@ impl ScoreDocument {
         self.parts[part_idx].measures.push(Measure {
             id,
             number,
+            is_pickup: false,
             attributes_change: None,
             repeat: MeasureRepeat::default(),
+            navigation: Vec::new(),
             voices: vec![Voice::default()],
             chords: Vec::new(),
             lyrics: Vec::new(),

@@ -202,6 +202,70 @@ impl KeySignature {
         };
         Ok(Self { fifths })
     }
+
+    /// Transposes this key signature by `semitones` around the circle of fifths,
+    /// keeping the result cleanly in `-6..=6` (or `-7..=7`) preferring minimal accidentals.
+    pub fn transpose_semitones(self, semitones: i8) -> Self {
+        // Circle-of-fifths step: +1 semitone == +7 fifths mod 12 == -5 fifths mod 12.
+        let delta_fifths = (semitones as i32 * 7).rem_euclid(12);
+        let raw = (self.fifths as i32 + delta_fifths).rem_euclid(12);
+        let signed = if raw > 6 { raw - 12 } else { raw };
+        Self::new(signed as i8)
+    }
+
+    /// Transposes a spelled `Pitch` cleanly by `semitones` into `target_key`,
+    /// preserving diatonic spelling when possible.
+    pub fn spell_transposed_pitch(self, pitch: Pitch, semitones: i8) -> Pitch {
+        let target_midi = (pitch.to_midi() as i32 + semitones as i32).clamp(0, 127) as u8;
+        Pitch::from_midi_with_key(target_midi, self)
+    }
+}
+
+/// Transposes a chord symbol string (including slash bass chords like `Cmaj7/G` -> `Bbmaj7/F`).
+pub fn transpose_chord_symbol(text: &str, semitones: i8, prefer_flats: bool) -> String {
+    let shift = semitones.rem_euclid(12);
+    if shift == 0 || text.trim().is_empty() {
+        return text.to_owned();
+    }
+    if let Some((main, bass)) = text.split_once('/') {
+        let new_main = transpose_chord_root_prefix(main, semitones, prefer_flats);
+        let new_bass = transpose_chord_root_prefix(bass, semitones, prefer_flats);
+        format!("{new_main}/{new_bass}")
+    } else {
+        transpose_chord_root_prefix(text, semitones, prefer_flats)
+    }
+}
+
+fn transpose_chord_root_prefix(s: &str, semitones: i8, prefer_flats: bool) -> String {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let Some(step) = DiatonicStep::from_char(first) else {
+        return s.to_owned();
+    };
+    let mut rest = chars.as_str();
+    let mut alter: i8 = 0;
+    if let Some(r) = rest.strip_prefix('#').or_else(|| rest.strip_prefix('♯')) {
+        alter = 1;
+        rest = r;
+    } else if let Some(r) = rest.strip_prefix('b').or_else(|| rest.strip_prefix('♭')) {
+        alter = -1;
+        rest = r;
+    }
+    let pc = (step.semitone_offset() as i32 + alter as i32 + semitones as i32).rem_euclid(12);
+    const SHARP_NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    const FLAT_NAMES: [&str; 12] = [
+        "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B",
+    ];
+    let name = if prefer_flats {
+        FLAT_NAMES[pc as usize]
+    } else {
+        SHARP_NAMES[pc as usize]
+    };
+    format!("{name}{rest}")
 }
 
 /// Meter signature (`num / den`, e.g., `4/4`, `3/4`, `6/8`).

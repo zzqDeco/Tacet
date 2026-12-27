@@ -381,6 +381,8 @@ impl TacetStudio {
                     tie_to_next: Some(ev.tie_to_next),
                     slur: Some(ev.slur),
                     articulations: Some(ev.articulations),
+                    ornaments: Some(ev.ornaments),
+                    grace_notes: Some(ev.grace_notes),
                     dynamic: Some(ev.dynamic),
                 });
             } else if cursor + ev.duration <= target_dur {
@@ -392,6 +394,8 @@ impl TacetStudio {
                     tie_to_next: Some(ev.tie_to_next),
                     slur: Some(ev.slur),
                     articulations: Some(ev.articulations),
+                    ornaments: Some(ev.ornaments),
+                    grace_notes: Some(ev.grace_notes),
                     dynamic: Some(ev.dynamic),
                 });
             } else {
@@ -410,6 +414,8 @@ impl TacetStudio {
                         tie_to_next: Some(is_pitched && (!is_last || true)),
                         slur: Some(ev.slur),
                         articulations: Some(ev.articulations),
+                        ornaments: Some(ev.ornaments),
+                        grace_notes: Some(ev.grace_notes.clone()),
                         dynamic: Some(ev.dynamic),
                     });
                 }
@@ -424,6 +430,8 @@ impl TacetStudio {
                         tie_to_next: Some(if is_last { ev.tie_to_next } else { is_pitched }),
                         slur: Some(ev.slur),
                         articulations: None,
+                        ornaments: None,
+                        grace_notes: None,
                         dynamic: None,
                     });
                 }
@@ -483,6 +491,7 @@ impl TacetStudio {
         cx: &mut Context<Self>,
         focus_input: bool,
     ) {
+        let active_v = self.active_lyric_verse.max(1);
         let text = {
             let tab = self.active_tab();
             let Some(measure) = tab
@@ -496,6 +505,7 @@ impl TacetStudio {
             measure
                 .lyrics
                 .iter()
+                .filter(|l| l.verse.max(1) == active_v)
                 .map(|l| {
                     if l.hyphenated {
                         format!("{}-", l.text)
@@ -523,6 +533,7 @@ impl TacetStudio {
     }
 
     fn apply_lyrics_edit(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let active_v = self.active_lyric_verse.max(1);
         let tokens: Vec<String> = if text.contains(char::is_whitespace) {
             text.split_whitespace().map(str::to_owned).collect()
         } else if text.chars().any(|c| (c as u32) >= 0x2E80) {
@@ -571,11 +582,7 @@ impl TacetStudio {
                     let hyphenated = tok.ends_with('-');
                     let clean = tok.trim_end_matches('-').to_owned();
                     if !clean.is_empty() {
-                        lyrics.push(LyricToken {
-                            event_index,
-                            text: clean,
-                            hyphenated,
-                        });
+                        lyrics.push(LyricToken::new(event_index, clean, hyphenated, active_v));
                     }
                 }
             }
@@ -583,10 +590,11 @@ impl TacetStudio {
                 .apply(
                     &mut tab.document,
                     ScoreTransaction::new(
-                        "Edit lyrics",
+                        format!("Edit lyrics (V{active_v})"),
                         EditOrigin::DialectBuffer,
-                        vec![ScoreOp::SetLyrics {
+                        vec![ScoreOp::SetVerseLyrics {
                             measure: measure_id,
+                            verse: active_v,
                             lyrics,
                         }],
                     ),
@@ -1028,6 +1036,8 @@ impl TacetStudio {
                         tie_to_next: Some(e.tie_to_next),
                         slur: Some(e.slur),
                         articulations: Some(e.articulations),
+                        ornaments: Some(e.ornaments),
+                        grace_notes: Some(e.grace_notes),
                         dynamic: Some(e.dynamic),
                     })
                     .collect();

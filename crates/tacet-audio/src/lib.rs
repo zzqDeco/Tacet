@@ -139,6 +139,8 @@ mod tests {
                     dots: 1,
                     kind: EventKind::Note(NoteData::new(Pitch::new(DiatonicStep::C, 0, 4))),
                     articulations: Default::default(),
+                    ornaments: Default::default(),
+                    grace_notes: Vec::new(),
                     dynamic: None,
                     tie_to_next: false,
                     slur: Default::default(),
@@ -153,6 +155,8 @@ mod tests {
                     dots: 1,
                     kind: EventKind::Note(NoteData::new(Pitch::new(DiatonicStep::G, 0, 4))),
                     articulations: Default::default(),
+                    ornaments: Default::default(),
+                    grace_notes: Vec::new(),
                     dynamic: None,
                     tie_to_next: false,
                     slur: Default::default(),
@@ -228,6 +232,8 @@ mod tests {
                     NoteData::with_tie(g4, true),
                 ]),
                 articulations: Default::default(),
+                ornaments: Default::default(),
+                grace_notes: Vec::new(),
                 dynamic: None,
                 tie_to_next: true,
                 slur: Default::default(),
@@ -247,6 +253,8 @@ mod tests {
                     NoteData::new(g4),
                 ]),
                 articulations: Default::default(),
+                ornaments: Default::default(),
+                grace_notes: Vec::new(),
                 dynamic: None,
                 tie_to_next: false,
                 slur: Default::default(),
@@ -263,5 +271,96 @@ mod tests {
         let g4_ev = tl.events.iter().find(|e| e.midi == 67).unwrap();
         assert!(c4_ev.duration_beats > 7.5, "C4 should sustain 2 full bars");
         assert!(g4_ev.duration_beats > 7.5, "G4 should sustain 2 full bars");
+    }
+
+    #[test]
+    fn p1_hairpin_pedal_ornaments_grace_and_dc_ds_coda_work() {
+        use tacet_ir::{
+            DiatonicStep, EventKind, GraceNote, KeySignature, NavigationMark, NoteData,
+            OrnamentSet, Pitch, ScoreMetadata, SpannerKind, TimeSignature, TimedEvent,
+        };
+
+        // 1. Hairpin crescendo ramps velocity upward, Pedal extends sustain, Ornament & Grace emit notes.
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "P1 Audio".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 120,
+        });
+        doc.add_part("p1", "Piano", tacet_ir::Clef::Treble);
+        let m0 = doc.alloc_measure(0);
+        let m1 = doc.alloc_measure(0);
+        doc.add_spanner(
+            SpannerKind::HairpinCrescendo,
+            0,
+            m0,
+            num_rational::Ratio::new(0, 1),
+            m0,
+            num_rational::Ratio::new(3, 4),
+            false,
+        );
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            0,
+            m1,
+            num_rational::Ratio::new(0, 1),
+            m1,
+            num_rational::Ratio::new(1, 1),
+            false,
+        );
+        for i in 0..4 {
+            let mut ev = TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 4), 4, 0);
+            if i == 0 {
+                ev.grace_notes = vec![GraceNote::acciaccatura(Pitch::new(DiatonicStep::D, 0, 4))];
+            }
+            doc.push_event(0, 0, 0, ev);
+        }
+        let mut trill_ev = TimedEvent {
+            duration: num_rational::Ratio::new(1, 1),
+            dots: 0,
+            kind: EventKind::Note(NoteData::new(Pitch::new(DiatonicStep::G, 0, 4))),
+            articulations: Default::default(),
+            ornaments: OrnamentSet::TRILL,
+            grace_notes: Vec::new(),
+            dynamic: None,
+            tie_to_next: false,
+            slur: Default::default(),
+        };
+        trill_ev.ornaments = OrnamentSet::TRILL;
+        doc.push_event(0, 1, 0, trill_ev);
+
+        let tl = compile_score_timeline(&doc, 0);
+        let c4s: Vec<_> = tl.events.iter().filter(|e| e.midi == 60).collect();
+        assert!(c4s.len() >= 4);
+        assert!(
+            c4s.last().unwrap().velocity > c4s.first().unwrap().velocity,
+            "crescendo hairpin must raise velocity across span"
+        );
+        assert!(
+            tl.events.iter().any(|e| e.midi == 62),
+            "grace note D4 should be scheduled"
+        );
+        assert!(
+            tl.events.iter().filter(|e| e.midi == 69).count() >= 2,
+            "trill on G4 should alternate with A4"
+        );
+
+        // 2. D.S. al Coda playback expansion: [0, 1(Segno), 2(ToCoda), 3(DS al Coda), 1, 2(ToCoda -> jump), 4(Coda)]
+        let mut nav_doc = ScoreDocument::sample_ode_to_joy();
+        nav_doc.parts[0].measures[1]
+            .navigation
+            .push(NavigationMark::Segno);
+        nav_doc.parts[0].measures[2]
+            .navigation
+            .push(NavigationMark::ToCoda);
+        nav_doc.parts[0].measures[3]
+            .navigation
+            .push(NavigationMark::DsAlCoda);
+        nav_doc.parts[0].measures[4]
+            .navigation
+            .push(NavigationMark::Coda);
+        let order = expand_playback_measure_order(&nav_doc, 0);
+        assert_eq!(order, vec![0, 1, 2, 3, 1, 2, 4, 5, 6, 7]);
     }
 }

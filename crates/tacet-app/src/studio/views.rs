@@ -405,7 +405,11 @@ impl TacetStudio {
         };
 
         let left_tag = if self.lyrics_mode {
-            b.lyrics_ribbon_tag(tab.selection.measure_idx + 1)
+            format!(
+                "{}·V{}",
+                b.lyrics_ribbon_tag(tab.selection.measure_idx + 1),
+                self.active_lyric_verse.max(1)
+            )
         } else {
             let base = b.ribbon_measure_tag(tab.selection.measure_idx + 1);
             let mut prefix = String::new();

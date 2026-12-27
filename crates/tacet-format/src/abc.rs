@@ -366,6 +366,8 @@ pub fn import_abc(input: &str) -> Result<ScoreDocument, FormatError> {
                     dots,
                     kind,
                     articulations: ArticulationSet::empty(),
+                    ornaments: tacet_ir::OrnamentSet::empty(),
+                    grace_notes: Vec::new(),
                     dynamic: None,
                     tie_to_next,
                     slur,
@@ -378,6 +380,7 @@ pub fn import_abc(input: &str) -> Result<ScoreDocument, FormatError> {
                     event_index: event_idx,
                     text,
                     hyphenated,
+                    verse: 1,
                 });
             }
             beat_offset += duration;

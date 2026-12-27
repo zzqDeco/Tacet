@@ -317,6 +317,7 @@ fn run_headless_smoke_test() -> Result<()> {
         active_time: TimeSignature::new(4, 4),
         prev_ending_pitch: Some(Pitch::new(DiatonicStep::G, 0, 4)),
         downstream_compensation: true,
+        is_pickup: false,
     };
     let prev = lily.parse_measure(&ctx, "g4 c d e");
     let (compensated, _) = lily
@@ -384,6 +385,7 @@ fn run_headless_smoke_test() -> Result<()> {
             active_time: TimeSignature::new(4, 4),
             prev_ending_pitch: None,
             downstream_compensation: false,
+            is_pickup: false,
         },
         "1 2 3 4",
     );

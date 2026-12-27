@@ -151,6 +151,7 @@ impl ScoreDocument {
                         event_index,
                         text,
                         hyphenated,
+                        verse: 1,
                     }
                 })
                 .collect();

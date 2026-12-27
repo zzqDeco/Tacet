@@ -4,8 +4,8 @@ use num_rational::Ratio;
 use smufl::Glyph;
 use tacet_ir::{
     decompose_duration, decompose_tuplet, duration_to_quarters, ArticulationSet, Clef,
-    DiatonicStep, DynamicMark, EventId, EventKind, KeySignature, MusicalDuration, Pitch,
-    ScoreDocument, SlurRole, TimeSignature,
+    DiatonicStep, DynamicMark, EventId, EventKind, KeySignature, MusicalDuration, NavigationMark,
+    OrnamentSet, Pitch, ScoreDocument, SlurRole, SpannerKind, TimeSignature,
 };
 
 use crate::fonts::{smufl_glyph_bbox, time_sig_digit_glyph, EngravingMetrics};
@@ -177,6 +177,12 @@ fn size_measure(doc: &ScoreDocument, metrics: &EngravingMetrics, m_idx: usize) -
                 if ev.dots > 0 {
                     w += 0.68 * (ev.dots as f32);
                 }
+                if !ev.grace_notes.is_empty() {
+                    left_pad += 0.95 * (ev.grace_notes.len() as f32) + 0.25;
+                }
+                if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
+                    left_pad += 0.85;
+                }
 
                 let mut pitches = ev.kind.pitches();
                 if !pitches.is_empty() {
@@ -218,9 +224,9 @@ fn size_measure(doc: &ScoreDocument, metrics: &EngravingMetrics, m_idx: usize) -
                     }
                 }
 
-                // Reserve horizontal space for attached lyric syllable on Voice 0 so adjacent lyrics never collide.
+                // Reserve horizontal space for the widest attached lyric syllable across all verses on Voice 0.
                 if v_idx == 0 {
-                    if let Some(lyr) = measure.lyrics.iter().find(|l| l.event_index == e_idx) {
+                    for lyr in measure.lyrics.iter().filter(|l| l.event_index == e_idx) {
                         let label_w = estimate_text_width_sp(&lyr.text, 1.25)
                             + if lyr.hyphenated { 0.55 } else { 0.0 };
                         w = w.max(label_w + 0.65);
@@ -467,6 +473,22 @@ struct PendingDynamicLabel {
 struct PendingLyricLabel {
     x_sp: f32,
     text: String,
+    verse: u8,
+}
+
+#[derive(Clone)]
+struct PendingNavMark {
+    x_sp: f32,
+    mark: NavigationMark,
+}
+
+#[derive(Clone, Copy)]
+struct PendingSpannerSlice {
+    kind: SpannerKind,
+    x_start: f32,
+    x_end: f32,
+    show_start_label: bool,
+    show_end_hook: bool,
 }
 
 #[derive(Clone)]
@@ -602,6 +624,8 @@ fn build_system(
     let mut part_chords: Vec<Vec<PendingChordLabel>> = vec![Vec::new(); part_count];
     let mut part_dynamics: Vec<Vec<PendingDynamicLabel>> = vec![Vec::new(); part_count];
     let mut part_lyrics: Vec<Vec<PendingLyricLabel>> = vec![Vec::new(); part_count];
+    let mut part_navs: Vec<Vec<PendingNavMark>> = vec![Vec::new(); part_count];
+    let mut part_spanners: Vec<Vec<PendingSpannerSlice>> = vec![Vec::new(); part_count];
     let mut part_min_y: Vec<f32> = vec![-0.4; part_count];
     let mut part_max_y: Vec<f32> = vec![STAFF_HEIGHT_SP + 0.4; part_count];
     let mut clef_top_y_part0 = -1.2f32;
@@ -728,6 +752,30 @@ fn build_system(
                 });
             }
 
+            // Queue navigation marks (Segno, Coda, Fine, D.C./D.S., To Coda) on Part 0.
+            if p_idx == 0 && !measure.navigation.is_empty() {
+                for &nav in &measure.navigation {
+                    let nx = match nav {
+                        NavigationMark::Fine
+                        | NavigationMark::DcAlFine
+                        | NavigationMark::DcAlCoda
+                        | NavigationMark::DsAlFine
+                        | NavigationMark::DsAlCoda
+                        | NavigationMark::ToCoda => {
+                            let est_w = estimate_text_width_sp(nav.display_label(), 1.06);
+                            (ml.x_end - est_w - 0.5)
+                                .min((usable_width_sp - est_w - 0.6).max(ml.x_start))
+                                .max(ml.x_start + 0.3)
+                        }
+                        NavigationMark::Segno | NavigationMark::Coda => ml.x_start + 0.45,
+                    };
+                    part_navs[p_idx].push(PendingNavMark {
+                        x_sp: nx,
+                        mark: nav,
+                    });
+                }
+            }
+
             let voice_count = measure.voices.len();
             let mut pending_fermatas: Vec<PendingFermata> = Vec::new();
 
@@ -758,7 +806,7 @@ fn build_system(
                     }
 
                     if v_idx == 0 {
-                        if let Some(lyr) = measure.lyrics.iter().find(|l| l.event_index == e_idx) {
+                        for lyr in measure.lyrics.iter().filter(|l| l.event_index == e_idx) {
                             let label = if lyr.hyphenated {
                                 format!("{}-", lyr.text)
                             } else {
@@ -767,6 +815,7 @@ fn build_system(
                             part_lyrics[p_idx].push(PendingLyricLabel {
                                 x_sp: (x - 0.1).max(ml.x_start + 0.3),
                                 text: label,
+                                verse: lyr.verse.max(1),
                             });
                         }
                     }
@@ -810,8 +859,11 @@ fn build_system(
                             ));
                         }
                         EventKind::Note(_) | EventKind::Chord(_) => {
+                            let (ottava_vis_steps, _) =
+                                doc.ottava_displacement_at(p_idx, m_idx, offset);
+                            let vis_pos = |p: Pitch| p.staff_position(clef) + ottava_vis_steps;
                             let mut pitches: Vec<Pitch> = ev.kind.pitches();
-                            pitches.sort_by_key(|p| p.staff_position(clef));
+                            pitches.sort_by_key(|p| vis_pos(*p));
 
                             let head_glyph = match base_denom {
                                 1 => Glyph::NoteheadWhole,
@@ -824,8 +876,8 @@ fn build_system(
                                 _ => metrics.notehead_black_width,
                             };
 
-                            let min_pos = pitches.first().unwrap().staff_position(clef);
-                            let max_pos = pitches.last().unwrap().staff_position(clef);
+                            let min_pos = vis_pos(*pitches.first().unwrap());
+                            let max_pos = vis_pos(*pitches.last().unwrap());
                             let avg_pos = (min_pos + max_pos) as f32 * 0.5;
                             let top_y = staff_pos_to_y(0.0, max_pos);
                             let bot_y = staff_pos_to_y(0.0, min_pos);
@@ -840,9 +892,7 @@ fn build_system(
                             if pitches.len() >= 2 {
                                 if stem_up {
                                     for k in 1..pitches.len() {
-                                        if pitches[k].staff_position(clef)
-                                            - pitches[k - 1].staff_position(clef)
-                                            == 1
+                                        if vis_pos(pitches[k]) - vis_pos(pitches[k - 1]) == 1
                                             && !displaced[k - 1]
                                         {
                                             displaced[k] = true;
@@ -850,9 +900,7 @@ fn build_system(
                                     }
                                 } else {
                                     for k in (0..pitches.len() - 1).rev() {
-                                        if pitches[k + 1].staff_position(clef)
-                                            - pitches[k].staff_position(clef)
-                                            == 1
+                                        if vis_pos(pitches[k + 1]) - vis_pos(pitches[k]) == 1
                                             && !displaced[k + 1]
                                         {
                                             displaced[k] = true;
@@ -882,7 +930,7 @@ fn build_system(
                             // Collect & stagger all explicit accidentals in this chord.
                             let mut needed_accs: Vec<(i32, i8)> = Vec::new();
                             for pitch in &pitches {
-                                let pos = pitch.staff_position(clef);
+                                let pos = vis_pos(*pitch);
                                 let expected = active_acc
                                     .get(&(pitch.step, pitch.octave))
                                     .copied()
@@ -892,6 +940,7 @@ fn build_system(
                                     needed_accs.push((pos, pitch.alter));
                                 }
                             }
+                            let mut leftmost_x = min_head_x;
                             if !needed_accs.is_empty() {
                                 let acc_pos_list: Vec<i32> =
                                     needed_accs.iter().map(|(p, _)| *p).collect();
@@ -901,6 +950,7 @@ fn build_system(
                                     let acc_x = min_head_x
                                         - metrics.accidental_col_width
                                         - (col as f32) * metrics.accidental_col_width;
+                                    leftmost_x = leftmost_x.min(acc_x);
                                     p_prims.push(DrawPrimitive::SmuflGlyph {
                                         pos_sp: PointSp::new(acc_x, staff_pos_to_y(0.0, pos)),
                                         glyph: acc_glyph,
@@ -910,6 +960,116 @@ fn build_system(
                                         event_id: Some(ev_id),
                                     });
                                 }
+                            }
+
+                            // Draw vertical arpeggio wave beside chord if tagged.
+                            if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
+                                let arp_x = leftmost_x - 0.55;
+                                leftmost_x = arp_x - 0.25;
+                                let mut ay = bot_y;
+                                while ay >= top_y - 0.25 {
+                                    p_prims.push(DrawPrimitive::SmuflGlyph {
+                                        pos_sp: PointSp::new(arp_x, ay),
+                                        glyph: Glyph::WiggleArpeggiatoUp,
+                                        codepoint: Glyph::WiggleArpeggiatoUp.codepoint(),
+                                        scale: 0.9,
+                                        role: ColorRole::Ink,
+                                        event_id: Some(ev_id),
+                                    });
+                                    ay -= 1.0;
+                                }
+                            }
+
+                            // Draw scaled grace notes preceding the principal notehead.
+                            if !ev.grace_notes.is_empty() {
+                                let g_count = ev.grace_notes.len();
+                                let g_scale = 0.62f32;
+                                let g_head_w = metrics.notehead_black_width * g_scale;
+                                for (gi, gr) in ev.grace_notes.iter().enumerate() {
+                                    let gx = leftmost_x - 0.85 * ((g_count - gi) as f32);
+                                    let gy = staff_pos_to_y(0.0, vis_pos(gr.pitch));
+                                    p_prims.push(DrawPrimitive::SmuflGlyph {
+                                        pos_sp: PointSp::new(gx, gy),
+                                        glyph: Glyph::NoteheadBlack,
+                                        codepoint: Glyph::NoteheadBlack.codepoint(),
+                                        scale: g_scale,
+                                        role: ColorRole::Ink,
+                                        event_id: Some(ev_id),
+                                    });
+                                    let stem_x = gx + g_head_w - 0.06;
+                                    let stem_h = 2.05f32;
+                                    p_prims.push(DrawPrimitive::Rect {
+                                        rect_sp: RectSp::new(stem_x, gy - stem_h, 0.09, stem_h),
+                                        role: ColorRole::Ink,
+                                        pixel_snap_y: false,
+                                    });
+                                    p_prims.push(DrawPrimitive::SmuflGlyph {
+                                        pos_sp: PointSp::new(stem_x, gy - stem_h),
+                                        glyph: Glyph::Flag8thUp,
+                                        codepoint: Glyph::Flag8thUp.codepoint(),
+                                        scale: g_scale,
+                                        role: ColorRole::Ink,
+                                        event_id: Some(ev_id),
+                                    });
+                                    if gr.slashed {
+                                        p_prims.push(DrawPrimitive::FilledPath {
+                                            commands: vec![
+                                                PathCmdSp::MoveTo(PointSp::new(
+                                                    gx - 0.05,
+                                                    gy - 0.8,
+                                                )),
+                                                PathCmdSp::LineTo(PointSp::new(
+                                                    gx + 0.03,
+                                                    gy - 0.92,
+                                                )),
+                                                PathCmdSp::LineTo(PointSp::new(
+                                                    stem_x + 0.36,
+                                                    gy - 1.72,
+                                                )),
+                                                PathCmdSp::LineTo(PointSp::new(
+                                                    stem_x + 0.28,
+                                                    gy - 1.6,
+                                                )),
+                                                PathCmdSp::Close,
+                                            ],
+                                            role: ColorRole::Ink,
+                                            event_id: Some(ev_id),
+                                        });
+                                    }
+                                }
+                            }
+
+                            // Draw above-staff ornament glyphs (trill / mordent / turn).
+                            let orn_y = top_y.min(0.0) - 0.95;
+                            if ev.ornaments.contains(OrnamentSet::TRILL) {
+                                p_prims.push(DrawPrimitive::SmuflGlyph {
+                                    pos_sp: PointSp::new(x + 0.05, orn_y),
+                                    glyph: Glyph::OrnamentTrill,
+                                    codepoint: Glyph::OrnamentTrill.codepoint(),
+                                    scale: 0.92,
+                                    role: ColorRole::Ink,
+                                    event_id: Some(ev_id),
+                                });
+                            }
+                            if ev.ornaments.contains(OrnamentSet::MORDENT) {
+                                p_prims.push(DrawPrimitive::SmuflGlyph {
+                                    pos_sp: PointSp::new(x - 0.1, orn_y),
+                                    glyph: Glyph::OrnamentMordent,
+                                    codepoint: Glyph::OrnamentMordent.codepoint(),
+                                    scale: 0.92,
+                                    role: ColorRole::Ink,
+                                    event_id: Some(ev_id),
+                                });
+                            }
+                            if ev.ornaments.contains(OrnamentSet::TURN) {
+                                p_prims.push(DrawPrimitive::SmuflGlyph {
+                                    pos_sp: PointSp::new(x - 0.1, orn_y),
+                                    glyph: Glyph::OrnamentTurn,
+                                    codepoint: Glyph::OrnamentTurn.codepoint(),
+                                    scale: 0.92,
+                                    role: ColorRole::Ink,
+                                    event_id: Some(ev_id),
+                                });
                             }
 
                             // Draw ledger lines once spanning `[min_head_x, max_head_right]`.
@@ -926,7 +1086,7 @@ fn build_system(
                             // Draw noteheads & deduplicated augmentation dots.
                             let mut dot_ys_drawn: Vec<i32> = Vec::new();
                             for (k, pitch) in pitches.iter().enumerate() {
-                                let pos = pitch.staff_position(clef);
+                                let pos = vis_pos(*pitch);
                                 let y = staff_pos_to_y(0.0, pos);
                                 let hx = head_xs[k];
 
@@ -1111,14 +1271,56 @@ fn build_system(
             p_prims.push(build_tapered_arc(start_pt, end_pt, arch, None));
         }
 
-        // Measure exact ink vertical extents of this part BEFORE allocating dynamics/lyrics/chords/voltas!
+        // Project all spanners intersecting this system into horizontal slices (auto-splitting across system breaks!).
+        for sp in doc.spanners.iter().filter(|s| s.part_idx == p_idx) {
+            let (Some((_, sm)), Some((_, em))) = (
+                doc.locate_measure(sp.start_measure),
+                doc.locate_measure(sp.end_measure),
+            ) else {
+                continue;
+            };
+            if em < measure_range.start || sm >= measure_range.end {
+                continue;
+            }
+            let x_for_anchor = |m_idx: usize, beat: MusicalDuration, fallback_end: bool| -> f32 {
+                if let Some(pos) = measure_range.clone().position(|i| i == m_idx) {
+                    let ml = &measure_layouts[pos];
+                    measure_tp_x[pos]
+                        .get(&beat)
+                        .copied()
+                        .unwrap_or(if fallback_end {
+                            ml.x_end - 0.35
+                        } else {
+                            ml.content_start_x
+                        })
+                } else if fallback_end {
+                    actual_system_right - 0.35
+                } else {
+                    measure_layouts
+                        .first()
+                        .map(|m| m.content_start_x)
+                        .unwrap_or(left_indent + 2.0)
+                }
+            };
+            let x_start = x_for_anchor(sm, sp.start_beat, false);
+            let x_end = x_for_anchor(em, sp.end_beat, true).max(x_start + 1.8);
+            part_spanners[p_idx].push(PendingSpannerSlice {
+                kind: sp.kind,
+                x_start,
+                x_end,
+                show_start_label: sm >= measure_range.start,
+                show_end_hook: em < measure_range.end,
+            });
+        }
+
+        // Measure exact ink vertical extents of this part BEFORE allocating lanes!
         for pr in p_prims.iter() {
             let (y0, y1) = primitive_y_extents(font_theme, pr);
             part_min_y[p_idx] = part_min_y[p_idx].min(y0);
             part_max_y[p_idx] = part_max_y[p_idx].max(y1);
         }
 
-        // Allocate non-overlapping BELOW-staff lanes: Dynamics first, then Lyrics!
+        // 1. BELOW-staff Dynamics lane, followed by Hairpin wedge sub-lane so `mf`/`ff` never collide with `<` / `>`.
         if !part_dynamics[p_idx].is_empty() {
             let dyn_baseline_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 0.7) + 1.55;
             for d in &part_dynamics[p_idx] {
@@ -1133,22 +1335,160 @@ fn build_system(
             }
             part_max_y[p_idx] = dyn_baseline_y + 0.55;
         }
-        if !part_lyrics[p_idx].is_empty() {
-            let lyr_baseline_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 0.9) + 1.65;
-            for l in &part_lyrics[p_idx] {
-                p_prims.push(DrawPrimitive::TextLabel {
-                    pos_sp: PointSp::new(l.x_sp, lyr_baseline_y),
-                    text: l.text.clone(),
-                    size_sp: 1.25,
-                    bold: false,
-                    italic: false,
-                    role: ColorRole::Lyric,
+        let hairpin_slices: Vec<_> = part_spanners[p_idx]
+            .iter()
+            .copied()
+            .filter(|s| {
+                matches!(
+                    s.kind,
+                    SpannerKind::HairpinCrescendo | SpannerKind::HairpinDiminuendo
+                )
+            })
+            .collect();
+        if !hairpin_slices.is_empty() {
+            let hp_mid_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 0.9) + 1.0;
+            for sp in hairpin_slices {
+                let half_h = 0.42f32;
+                let (l_off, r_off) = if sp.kind == SpannerKind::HairpinCrescendo {
+                    (0.0, half_h)
+                } else {
+                    (half_h, 0.0)
+                };
+                // Upper wedge stroke
+                p_prims.push(DrawPrimitive::FilledPath {
+                    commands: vec![
+                        PathCmdSp::MoveTo(PointSp::new(sp.x_start, hp_mid_y - l_off)),
+                        PathCmdSp::LineTo(PointSp::new(sp.x_end, hp_mid_y - r_off)),
+                        PathCmdSp::LineTo(PointSp::new(sp.x_end, hp_mid_y - r_off + 0.11)),
+                        PathCmdSp::LineTo(PointSp::new(sp.x_start, hp_mid_y - l_off + 0.11)),
+                        PathCmdSp::Close,
+                    ],
+                    role: ColorRole::Dynamic,
+                    event_id: None,
+                });
+                // Lower wedge stroke
+                p_prims.push(DrawPrimitive::FilledPath {
+                    commands: vec![
+                        PathCmdSp::MoveTo(PointSp::new(sp.x_start, hp_mid_y + l_off - 0.11)),
+                        PathCmdSp::LineTo(PointSp::new(sp.x_end, hp_mid_y + r_off - 0.11)),
+                        PathCmdSp::LineTo(PointSp::new(sp.x_end, hp_mid_y + r_off)),
+                        PathCmdSp::LineTo(PointSp::new(sp.x_start, hp_mid_y + l_off)),
+                        PathCmdSp::Close,
+                    ],
+                    role: ColorRole::Dynamic,
+                    event_id: None,
                 });
             }
-            part_max_y[p_idx] = lyr_baseline_y + 0.55;
+            part_max_y[p_idx] = hp_mid_y + 0.6;
         }
 
-        // Allocate non-overlapping ABOVE-staff Chord Symbol lane!
+        // 2. BELOW-staff Multi-Verse Stacked Lyrics lane (`Verse 1..=N`).
+        if !part_lyrics[p_idx].is_empty() {
+            let mut verses: Vec<u8> = part_lyrics[p_idx].iter().map(|l| l.verse).collect();
+            verses.sort_unstable();
+            verses.dedup();
+            for v in verses {
+                let lyr_baseline_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 0.9) + 1.65;
+                for l in part_lyrics[p_idx].iter().filter(|l| l.verse == v) {
+                    p_prims.push(DrawPrimitive::TextLabel {
+                        pos_sp: PointSp::new(l.x_sp, lyr_baseline_y),
+                        text: l.text.clone(),
+                        size_sp: 1.25,
+                        bold: false,
+                        italic: false,
+                        role: ColorRole::Lyric,
+                    });
+                }
+                part_max_y[p_idx] = lyr_baseline_y + 0.55;
+            }
+        }
+
+        // 3. BELOW-staff Pedal lane (`Ped.` ... `*` bracket).
+        let pedal_slices: Vec<_> = part_spanners[p_idx]
+            .iter()
+            .copied()
+            .filter(|s| s.kind == SpannerKind::Pedal)
+            .collect();
+        if !pedal_slices.is_empty() {
+            let ped_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 1.0) + 1.45;
+            for sp in pedal_slices {
+                let line_start = if sp.show_start_label {
+                    p_prims.push(DrawPrimitive::TextLabel {
+                        pos_sp: PointSp::new(sp.x_start, ped_y),
+                        text: "Ped.".to_owned(),
+                        size_sp: 1.15,
+                        bold: true,
+                        italic: true,
+                        role: ColorRole::Ink,
+                    });
+                    sp.x_start + 2.4
+                } else {
+                    sp.x_start
+                };
+                let line_end = (sp.x_end - 0.15).max(line_start + 0.8);
+                p_prims.push(DrawPrimitive::Rect {
+                    rect_sp: RectSp::new(line_start, ped_y - 0.15, line_end - line_start, 0.1),
+                    role: ColorRole::Ink,
+                    pixel_snap_y: true,
+                });
+                if sp.show_end_hook {
+                    p_prims.push(DrawPrimitive::Rect {
+                        rect_sp: RectSp::new(line_end - 0.1, ped_y - 0.65, 0.1, 0.6),
+                        role: ColorRole::Ink,
+                        pixel_snap_y: false,
+                    });
+                }
+            }
+            part_max_y[p_idx] = ped_y + 0.55;
+        }
+
+        // 4. ABOVE-staff Ottava lane (`8va` / `8vb` dashed line).
+        let ottava_slices: Vec<_> = part_spanners[p_idx]
+            .iter()
+            .copied()
+            .filter(|s| matches!(s.kind, SpannerKind::OttavaUp | SpannerKind::OttavaDown))
+            .collect();
+        if !ottava_slices.is_empty() {
+            let ott_y = part_min_y[p_idx].min(-0.9) - 1.15;
+            for sp in ottava_slices {
+                let mut dash_x = sp.x_start;
+                if sp.show_start_label {
+                    let lbl = if sp.kind == SpannerKind::OttavaUp {
+                        "8va"
+                    } else {
+                        "8vb"
+                    };
+                    p_prims.push(DrawPrimitive::TextLabel {
+                        pos_sp: PointSp::new(sp.x_start, ott_y + 0.35),
+                        text: lbl.to_owned(),
+                        size_sp: 1.08,
+                        bold: true,
+                        italic: true,
+                        role: ColorRole::Ink,
+                    });
+                    dash_x += 2.25;
+                }
+                while dash_x + 0.35 < sp.x_end {
+                    let dw = (0.48f32).min(sp.x_end - dash_x);
+                    p_prims.push(DrawPrimitive::Rect {
+                        rect_sp: RectSp::new(dash_x, ott_y, dw, 0.1),
+                        role: ColorRole::Ink,
+                        pixel_snap_y: true,
+                    });
+                    dash_x += 0.85;
+                }
+                if sp.show_end_hook {
+                    p_prims.push(DrawPrimitive::Rect {
+                        rect_sp: RectSp::new(sp.x_end - 0.1, ott_y, 0.1, 0.6),
+                        role: ColorRole::Ink,
+                        pixel_snap_y: false,
+                    });
+                }
+            }
+            part_min_y[p_idx] = ott_y - 0.9;
+        }
+
+        // 5. ABOVE-staff Chord Symbol lane!
         if !part_chords[p_idx].is_empty() {
             let chord_baseline_y = part_min_y[p_idx].min(-0.85) - 0.85;
             for ch in &part_chords[p_idx] {
@@ -1164,7 +1504,7 @@ fn build_system(
             part_min_y[p_idx] = chord_baseline_y - 1.55;
         }
 
-        // System-level Volta endings (`1.`, `2.`) placed strictly ABOVE Part 0's chord lane!
+        // 6. System-level Volta endings (`1.`, `2.`) placed strictly ABOVE Part 0's chord lane!
         if p_idx == 0 && !pending_voltas.is_empty() {
             let volta_top_y = part_min_y[0].min(-1.5) - 1.7;
             for v in &pending_voltas {
@@ -1190,12 +1530,64 @@ fn build_system(
             part_min_y[0] = volta_top_y - 0.35;
         }
 
-        // Measure number above the Clef on systems after System 0 (left of any chords/voltas!).
-        if p_idx == 0 && measure_range.start > 0 {
+        // 7. ABOVE-staff Navigation lane (Segno, Coda, Fine, D.C./D.S. al Fine/Coda, To Coda).
+        if p_idx == 0 && !part_navs[0].is_empty() {
+            let nav_y = part_min_y[0].min(-1.5) - 1.1;
+            let mut nav_top = nav_y - 1.25;
+            for nv in &part_navs[0] {
+                let start_idx = p_prims.len();
+                match nv.mark {
+                    NavigationMark::Segno => {
+                        p_prims.push(DrawPrimitive::SmuflGlyph {
+                            pos_sp: PointSp::new(nv.x_sp, nav_y + 0.25),
+                            glyph: Glyph::Segno,
+                            codepoint: Glyph::Segno.codepoint(),
+                            scale: 0.9,
+                            role: ColorRole::Ink,
+                            event_id: None,
+                        });
+                    }
+                    NavigationMark::Coda => {
+                        p_prims.push(DrawPrimitive::SmuflGlyph {
+                            pos_sp: PointSp::new(nv.x_sp, nav_y + 0.25),
+                            glyph: Glyph::Coda,
+                            codepoint: Glyph::Coda.codepoint(),
+                            scale: 0.9,
+                            role: ColorRole::Ink,
+                            event_id: None,
+                        });
+                    }
+                    other => {
+                        p_prims.push(DrawPrimitive::TextLabel {
+                            pos_sp: PointSp::new(nv.x_sp, nav_y + 0.45),
+                            text: other.display_label().to_owned(),
+                            size_sp: 1.06,
+                            bold: true,
+                            italic: true,
+                            role: ColorRole::Ink,
+                        });
+                    }
+                }
+                for pr in &p_prims[start_idx..] {
+                    let (y0, _) = primitive_y_extents(font_theme, pr);
+                    nav_top = nav_top.min(y0 - 0.35);
+                }
+            }
+            part_min_y[0] = nav_top;
+        }
+
+        // Measure number above the Clef on systems after System 0 (skipping pickup bar number 0!).
+        let first_m_num = doc
+            .parts
+            .first()
+            .and_then(|p| p.measures.get(measure_range.start))
+            .map(|m| if m.is_pickup { 0 } else { m.number })
+            .unwrap_or(0);
+        if p_idx == 0 && measure_range.start > 0 && first_m_num > 0 {
             let mnum_y = clef_top_y_part0.min(-1.35) - 0.55;
             p_prims.push(DrawPrimitive::TextLabel {
                 pos_sp: PointSp::new(left_indent, mnum_y),
-                text: format!("{}", measure_range.start + 1),
+                text: format!("{first_m_num}"),
                 size_sp: 1.02,
                 bold: false,
                 italic: true,
