@@ -1,8 +1,9 @@
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use smufl::{Glyph, Metadata, StaffSpaces};
 
-use crate::types::{MusicFontTheme, PathCmdSp, PointSp};
+use crate::types::{MusicFontTheme, PathCmdSp, PointSp, RectSp};
 
 const BRAVURA_JSON: &str = include_str!("../../../assets/metadata/bravura_metadata.json");
 const PETALUMA_JSON: &str = include_str!("../../../assets/metadata/petaluma_metadata.json");
@@ -41,6 +42,7 @@ pub struct EngravingMetrics {
     pub notehead_black_width: f32,
     pub notehead_half_width: f32,
     pub notehead_whole_width: f32,
+    pub accidental_col_width: f32,
     pub stem_up_se: (f32, f32),
     pub stem_down_nw: (f32, f32),
 }
@@ -89,6 +91,9 @@ impl EngravingMetrics {
             notehead_black_width: width_of(Glyph::NoteheadBlack, 1.18),
             notehead_half_width: width_of(Glyph::NoteheadHalf, 1.18),
             notehead_whole_width: width_of(Glyph::NoteheadWhole, 1.68),
+            accidental_col_width: width_of(Glyph::AccidentalSharp, 1.02)
+                .max(width_of(Glyph::AccidentalFlat, 0.92))
+                + 0.18,
             stem_up_se,
             stem_down_nw,
         }
@@ -192,8 +197,95 @@ impl ttf_parser::OutlineBuilder for SmuflOutlineBuilder {
     }
 }
 
+struct CachedGlyph {
+    unit_commands: Vec<PathCmdSp>,
+    unit_bbox: RectSp,
+}
+
+type GlyphCacheMap = HashMap<(MusicFontTheme, char), Option<Arc<CachedGlyph>>>;
+
+static GLYPH_CACHE: OnceLock<RwLock<GlyphCacheMap>> = OnceLock::new();
+
+fn compute_commands_bbox(commands: &[PathCmdSp]) -> Option<RectSp> {
+    let mut min_x = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut min_y = f32::MAX;
+    let mut max_y = f32::MIN;
+    for cmd in commands {
+        match *cmd {
+            PathCmdSp::MoveTo(p) | PathCmdSp::LineTo(p) => {
+                min_x = min_x.min(p.x);
+                max_x = max_x.max(p.x);
+                min_y = min_y.min(p.y);
+                max_y = max_y.max(p.y);
+            }
+            PathCmdSp::CubicTo { ctrl1, ctrl2, to } => {
+                for p in [ctrl1, ctrl2, to] {
+                    min_x = min_x.min(p.x);
+                    max_x = max_x.max(p.x);
+                    min_y = min_y.min(p.y);
+                    max_y = max_y.max(p.y);
+                }
+            }
+            PathCmdSp::Close => {}
+        }
+    }
+    (min_x <= max_x && min_y <= max_y)
+        .then(|| RectSp::new(min_x, min_y, max_x - min_x, max_y - min_y))
+}
+
+fn cached_unit_glyph(theme: MusicFontTheme, codepoint: char) -> Option<Arc<CachedGlyph>> {
+    let cache = GLYPH_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(guard) = cache.read() {
+        if let Some(entry) = guard.get(&(theme, codepoint)) {
+            return entry.clone();
+        }
+    }
+
+    let otf_bytes = match theme {
+        MusicFontTheme::Bravura => BRAVURA_OTF,
+        MusicFontTheme::Petaluma => PETALUMA_OTF,
+    };
+    let extracted = ttf_parser::Face::parse(otf_bytes, 0).ok().and_then(|face| {
+        let units_per_sp = (f32::from(face.units_per_em()) / crate::STAFF_SPACES_PER_EM).max(1.0);
+        let glyph_id = face.glyph_index(codepoint)?;
+        let mut builder = SmuflOutlineBuilder::new(PointSp::new(0.0, 0.0), 1.0 / units_per_sp);
+        face.outline_glyph(glyph_id, &mut builder)?;
+        if builder.commands.is_empty() {
+            return None;
+        }
+        let unit_bbox = compute_commands_bbox(&builder.commands)?;
+        Some(Arc::new(CachedGlyph {
+            unit_commands: builder.commands,
+            unit_bbox,
+        }))
+    });
+
+    if let Ok(mut guard) = cache.write() {
+        guard.insert((theme, codepoint), extracted.clone());
+    }
+    extracted
+}
+
+/// Returns the cached OpenType vector outline bounding box in `StaffSpaces` in O(1) time.
+pub fn smufl_glyph_bbox(
+    theme: MusicFontTheme,
+    codepoint: char,
+    pos_sp: PointSp,
+    scale: f32,
+) -> Option<RectSp> {
+    let glyph = cached_unit_glyph(theme, codepoint)?;
+    let b = glyph.unit_bbox;
+    Some(RectSp::new(
+        pos_sp.x + b.x * scale,
+        pos_sp.y + b.y * scale,
+        b.w * scale,
+        b.h * scale,
+    ))
+}
+
 /// Extracts exact OpenType vector outline commands in `StaffSpaces` for a SMuFL glyph from the
-/// bundled `Bravura.otf` or `Petaluma.otf` font.
+/// bundled `Bravura.otf` or `Petaluma.otf` font (with unit-outline memoization for 120 FPS rendering).
 ///
 /// Rendering SMuFL outlines directly as `FillRule::NonZero` vector geometry works identically on
 /// macOS, Linux, Windows, and standalone SVG export—without relying on system font loaders that
@@ -204,16 +296,20 @@ pub fn outline_smufl_glyph(
     pos_sp: PointSp,
     scale: f32,
 ) -> Option<Vec<PathCmdSp>> {
-    let otf_bytes = match theme {
-        MusicFontTheme::Bravura => BRAVURA_OTF,
-        MusicFontTheme::Petaluma => PETALUMA_OTF,
-    };
-    let face = ttf_parser::Face::parse(otf_bytes, 0).ok()?;
-    let units_per_sp = (f32::from(face.units_per_em()) / crate::STAFF_SPACES_PER_EM).max(1.0);
-    let factor = scale / units_per_sp;
-    let glyph_id = face.glyph_index(codepoint)?;
-
-    let mut builder = SmuflOutlineBuilder::new(pos_sp, factor);
-    face.outline_glyph(glyph_id, &mut builder)?;
-    (!builder.commands.is_empty()).then_some(builder.commands)
+    let glyph = cached_unit_glyph(theme, codepoint)?;
+    let map = |p: PointSp| PointSp::new(pos_sp.x + p.x * scale, pos_sp.y + p.y * scale);
+    let mut out = Vec::with_capacity(glyph.unit_commands.len());
+    for cmd in &glyph.unit_commands {
+        match *cmd {
+            PathCmdSp::MoveTo(p) => out.push(PathCmdSp::MoveTo(map(p))),
+            PathCmdSp::LineTo(p) => out.push(PathCmdSp::LineTo(map(p))),
+            PathCmdSp::CubicTo { ctrl1, ctrl2, to } => out.push(PathCmdSp::CubicTo {
+                ctrl1: map(ctrl1),
+                ctrl2: map(ctrl2),
+                to: map(to),
+            }),
+            PathCmdSp::Close => out.push(PathCmdSp::Close),
+        }
+    }
+    Some(out)
 }

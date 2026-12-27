@@ -9,7 +9,8 @@ use tacet_authoring_api::{
 };
 use tacet_dialects::{JianpuDialect, LilyRelativeDialect, VimStepController, WasmDialectPlugin};
 use tacet_engraving::{
-    engrave_score, render_to_pdf, render_to_svg, MusicFontTheme, PageLayoutConfig, PointSp,
+    audit_engraved_score, audit_paginated_score, build_visual_torture_score, engrave_score,
+    paginate_score, render_to_pdf, render_to_svg, MusicFontTheme, PageLayoutConfig, PointSp,
 };
 use tacet_format::{
     export_abc, export_midi, export_musicxml, export_mxl, from_tacet_str, import_abc, import_midi,
@@ -44,7 +45,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
-             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -175,11 +176,53 @@ pub fn handle_cli_args() -> Result<CliAction> {
         println!("Generated iconset -> {out_dir}");
         return Ok(CliAction::ExitOk);
     }
+    if let Some(pos) = args.iter().position(|a| a == "--dump-visual-suite") {
+        let out_dir = args
+            .get(pos + 1)
+            .context("--dump-visual-suite requires <OUT_DIR>")?;
+        dump_visual_regression_suite(Path::new(out_dir))?;
+        return Ok(CliAction::ExitOk);
+    }
 
     Ok(CliAction::LaunchGui {
         path: positional,
         locale: cli_locale,
     })
+}
+
+/// Runs the 2D visual collision auditor and writes SVG + PDF artifacts for visual inspection.
+fn dump_visual_regression_suite(out_dir: &Path) -> Result<()> {
+    fs::create_dir_all(out_dir)
+        .with_context(|| format!("failed to create visual suite dir {}", out_dir.display()))?;
+    let suite = [
+        ("blank", ScoreDocument::sample_blank_lead_sheet()),
+        ("autumn", ScoreDocument::sample_autumn_leaves_etude()),
+        ("ode", ScoreDocument::sample_ode_to_joy()),
+        ("minuet", ScoreDocument::sample_minuet_two_part()),
+        ("torture", build_visual_torture_score()),
+    ];
+    for (name, doc) in &suite {
+        let engraved = engrave_score(doc, MusicFontTheme::Bravura, 92.0);
+        let violations = audit_engraved_score(doc, &engraved);
+        if !violations.is_empty() {
+            bail!("visual regression violations in {name}: {violations:#?}");
+        }
+        let pages = paginate_score(doc, MusicFontTheme::Bravura, PageLayoutConfig::default());
+        let page_violations = audit_paginated_score(doc, &pages);
+        if !page_violations.is_empty() {
+            bail!("paginated A4 visual regression violations in {name}: {page_violations:#?}");
+        }
+        let svg = render_to_svg(&engraved, 11.5);
+        fs::write(out_dir.join(format!("{name}.svg")), svg)?;
+        let pdf = render_to_pdf(doc, MusicFontTheme::Bravura, PageLayoutConfig::default());
+        fs::write(out_dir.join(format!("{name}.pdf")), pdf)?;
+    }
+    println!(
+        "tacet {} visual-suite OK: 5 scores audited (0 collisions) & dumped -> {}",
+        env!("CARGO_PKG_VERSION"),
+        out_dir.display()
+    );
+    Ok(())
 }
 
 /// Loads a `.tacet`, `.abc`, `.musicxml`/`.xml`, `.mxl`, or `.mid`/`.midi` score from disk.

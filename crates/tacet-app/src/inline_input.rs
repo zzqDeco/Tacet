@@ -79,6 +79,7 @@ pub struct InlineTextInput {
     pub theme: StudioTheme,
     pub pipe_advances_measure: bool,
     pub monospace: bool,
+    scroll_offset_x: Pixels,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
@@ -98,6 +99,7 @@ impl InlineTextInput {
             theme,
             pipe_advances_measure: true,
             monospace: true,
+            scroll_offset_x: px(0.0),
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
@@ -137,8 +139,55 @@ impl InlineTextInput {
         self.selected_range = clamped..clamped;
         self.selection_reversed = false;
         self.marked_range = None;
+        if let Some(b) = self.last_bounds {
+            self.sync_layout_and_scroll(b.size.width, window);
+        }
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
+    }
+
+    /// Synchronously shapes `self.content` and updates horizontal scroll so `bounds_for_range`
+    /// (macOS IME candidate popup) and cursor tracking are always exact even before the next paint.
+    pub(crate) fn sync_layout_and_scroll(&mut self, width: Pixels, window: &Window) {
+        let palette = self.theme.palette();
+        let content_empty = self.content.is_empty();
+        let (display_text, text_color) = if content_empty {
+            (self.placeholder.clone(), hsla(0.0, 0.0, 0.5, 0.55))
+        } else {
+            (self.content.clone(), palette.text_primary)
+        };
+        let mut font = window.text_style().font();
+        if self.monospace && self.content.is_ascii() {
+            font.family = "Menlo".into();
+        }
+        let run = TextRun {
+            len: display_text.len(),
+            font,
+            color: text_color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window
+            .text_system()
+            .shape_line(display_text.clone(), px(14.0), &[run], None);
+        let safe_cursor = if content_empty {
+            0
+        } else {
+            clamp_char_boundary(&display_text, self.cursor_offset())
+        };
+        let cursor_pos = line.x_for_index(safe_cursor);
+        let avail_w = (width - px(4.0)).max(px(24.0));
+        let max_scroll = (line.width - avail_w + px(8.0)).max(px(0.0));
+        let mut scroll_x = self.scroll_offset_x.clamp(px(0.0), max_scroll);
+        let pad = px(6.0);
+        if cursor_pos - scroll_x > avail_w - pad {
+            scroll_x = (cursor_pos - (avail_w - pad)).clamp(px(0.0), max_scroll);
+        } else if cursor_pos < scroll_x + pad {
+            scroll_x = (cursor_pos - pad).max(px(0.0));
+        }
+        self.scroll_offset_x = scroll_x;
+        self.last_layout = Some(line);
     }
 
     pub fn cursor_offset(&self) -> usize {
@@ -152,6 +201,10 @@ impl InlineTextInput {
 
     pub(crate) fn last_bounds(&self) -> Option<Bounds<Pixels>> {
         self.last_bounds
+    }
+
+    pub(crate) fn scroll_offset_x(&self) -> Pixels {
+        self.scroll_offset_x
     }
 
     pub(crate) fn has_layout(&self) -> bool {
@@ -324,6 +377,9 @@ impl InlineTextInput {
         let clamped = clamp_char_boundary(&self.content, offset);
         self.selected_range = clamped..clamped;
         self.selection_reversed = false;
+        if let Some(b) = self.last_bounds {
+            self.sync_layout_and_scroll(b.size.width, window);
+        }
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -338,6 +394,9 @@ impl InlineTextInput {
         if self.selected_range.end < self.selected_range.start {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
+        }
+        if let Some(b) = self.last_bounds {
+            self.sync_layout_and_scroll(b.size.width, window);
         }
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -357,7 +416,7 @@ impl InlineTextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        line.closest_index_for_x(position.x - bounds.left() + self.scroll_offset_x)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -534,6 +593,9 @@ impl EntityInputHandler for InlineTextInput {
         self.selected_range = new_cursor..new_cursor;
         self.selection_reversed = false;
         self.marked_range.take();
+        if let Some(b) = self.last_bounds {
+            self.sync_layout_and_scroll(b.size.width, window);
+        }
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
 
@@ -580,6 +642,9 @@ impl EntityInputHandler for InlineTextInput {
             })
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
+        if let Some(b) = self.last_bounds {
+            self.sync_layout_and_scroll(b.size.width, window);
+        }
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -588,14 +653,25 @@ impl EntityInputHandler for InlineTextInput {
         &mut self,
         range_utf16: Range<usize>,
         bounds: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if self.last_bounds.is_none() {
+            self.last_bounds = Some(bounds);
+        }
         if self.content.is_empty() {
             return Some(Bounds::from_corners(
                 point(bounds.left(), bounds.top()),
                 point(bounds.left() + px(1.0), bounds.bottom()),
             ));
+        }
+        if self
+            .last_layout
+            .as_ref()
+            .map(|l| l.text != self.content)
+            .unwrap_or(true)
+        {
+            self.sync_layout_and_scroll(bounds.size.width, window);
         }
         let Some(last_layout) = self.last_layout.as_ref() else {
             return Some(Bounds::from_corners(
@@ -603,22 +679,16 @@ impl EntityInputHandler for InlineTextInput {
                 point(bounds.left() + px(1.0), bounds.bottom()),
             ));
         };
-        if last_layout.text != self.content {
-            return Some(Bounds::from_corners(
-                point(bounds.left(), bounds.top()),
-                point(bounds.left() + px(1.0), bounds.bottom()),
-            ));
-        }
         let range = self.safe_byte_range_from_utf16(&range_utf16);
+        let sx = self.scroll_offset_x;
+        let x0 = (bounds.left() + last_layout.x_for_index(range.start) - sx)
+            .clamp(bounds.left(), bounds.right());
+        let x1 = (bounds.left() + last_layout.x_for_index(range.end) - sx)
+            .clamp(bounds.left(), bounds.right())
+            .max(x0);
         Some(Bounds::from_corners(
-            point(
-                bounds.left() + last_layout.x_for_index(range.start),
-                bounds.top(),
-            ),
-            point(
-                bounds.left() + last_layout.x_for_index(range.end),
-                bounds.bottom(),
-            ),
+            point(x0, bounds.top()),
+            point(x1, bounds.bottom()),
         ))
     }
 
@@ -637,15 +707,22 @@ impl EntityInputHandler for InlineTextInput {
     fn character_index_for_point(
         &mut self,
         point: Point<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let line_point = self.last_bounds?.localize(&point)?;
-        let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
-            return None;
+        let bounds = self.last_bounds?;
+        if !self.content.is_empty()
+            && self
+                .last_layout
+                .as_ref()
+                .map(|l| l.text != self.content)
+                .unwrap_or(true)
+        {
+            self.sync_layout_and_scroll(bounds.size.width, window);
         }
-        let utf8 = last_layout.closest_index_for_x(line_point.x);
+        let line_point = bounds.localize(&point)?;
+        let last_layout = self.last_layout.as_ref()?;
+        let utf8 = last_layout.closest_index_for_x(line_point.x + self.scroll_offset_x);
         Some(self.offset_to_utf16(utf8))
     }
 }
@@ -656,6 +733,8 @@ struct InlineTextElement {
 
 struct InlinePrepaint {
     line: Option<ShapedLine>,
+    scroll_x: Pixels,
+    text_y: Pixels,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
 }
@@ -700,6 +779,8 @@ impl Element for InlineTextElement {
         let content_empty = content.is_empty();
         let selected_range = input.safe_byte_range(&input.selected_range);
         let cursor_idx = input.cursor_offset();
+        let prev_scroll = input.scroll_offset_x;
+        let use_mono = input.monospace && content.is_ascii();
         let style = window.text_style();
 
         let (display_text, text_color) = if content_empty {
@@ -708,9 +789,13 @@ impl Element for InlineTextElement {
             (content, palette.text_primary)
         };
 
+        let mut font = style.font();
+        if use_mono {
+            font.family = "Menlo".into();
+        }
         let run = TextRun {
             len: display_text.len(),
-            font: style.font(),
+            font,
             color: text_color,
             background_color: None,
             underline: None,
@@ -761,12 +846,27 @@ impl Element for InlineTextElement {
             clamp_char_boundary(&display_text, cursor_idx)
         };
         let cursor_pos = line.x_for_index(safe_cursor);
+        let avail_w = (bounds.size.width - px(4.0)).max(px(24.0));
+        let max_scroll = (line.width - avail_w + px(8.0)).max(px(0.0));
+        let mut scroll_x = prev_scroll.clamp(px(0.0), max_scroll);
+        let pad = px(6.0);
+        if cursor_pos - scroll_x > avail_w - pad {
+            scroll_x = (cursor_pos - (avail_w - pad)).clamp(px(0.0), max_scroll);
+        } else if cursor_pos < scroll_x + pad {
+            scroll_x = (cursor_pos - pad).max(px(0.0));
+        }
+
+        let text_h = (line.ascent + line.descent).max(px(12.0));
+        let text_y = bounds.top() + ((bounds.size.height - text_h) * 0.5).max(px(0.0));
+
         let (selection, cursor) = if content_empty || selected_range.is_empty() {
+            let cx_px = (bounds.left() + cursor_pos - scroll_x)
+                .clamp(bounds.left(), (bounds.right() - px(2.0)).max(bounds.left()));
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top() + px(2.0)),
+                        point(cx_px, bounds.top() + px(2.0)),
                         size(
                             px(2.0),
                             (bounds.bottom() - bounds.top() - px(4.0)).max(px(10.0)),
@@ -778,12 +878,14 @@ impl Element for InlineTextElement {
         } else {
             let s_start = clamp_char_boundary(&display_text, selected_range.start);
             let s_end = clamp_char_boundary(&display_text, selected_range.end).max(s_start);
+            let sx0 = (bounds.left() + line.x_for_index(s_start) - scroll_x)
+                .clamp(bounds.left(), bounds.right());
+            let sx1 = (bounds.left() + line.x_for_index(s_end) - scroll_x)
+                .clamp(bounds.left(), bounds.right())
+                .max(sx0);
             (
                 Some(fill(
-                    Bounds::from_corners(
-                        point(bounds.left() + line.x_for_index(s_start), bounds.top()),
-                        point(bounds.left() + line.x_for_index(s_end), bounds.bottom()),
-                    ),
+                    Bounds::from_corners(point(sx0, bounds.top()), point(sx1, bounds.bottom())),
                     rgba(0x3B82F636),
                 )),
                 None,
@@ -792,6 +894,8 @@ impl Element for InlineTextElement {
 
         InlinePrepaint {
             line: Some(line),
+            scroll_x,
+            text_y,
             cursor,
             selection,
         }
@@ -813,13 +917,16 @@ impl Element for InlineTextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
+        let scroll_x = prepaint.scroll_x;
+        let text_y = prepaint.text_y;
+        let line = prepaint.line.take().unwrap();
+        let line_h = (line.ascent + line.descent).max(window.line_height());
         if let Some(sel) = prepaint.selection.take() {
             window.paint_quad(sel);
         }
-        let line = prepaint.line.take().unwrap();
         let _ = line.paint(
-            bounds.origin,
-            window.line_height(),
+            point(bounds.left() - scroll_x, text_y),
+            line_h,
             TextAlign::Left,
             None,
             window,
@@ -831,6 +938,7 @@ impl Element for InlineTextElement {
             }
         }
         self.input.update(cx, |input, _| {
+            input.scroll_offset_x = scroll_x;
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
         });
@@ -842,6 +950,8 @@ impl Render for InlineTextInput {
         let palette = self.theme.palette();
         div()
             .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .key_context("InlineMeasureInput")
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
@@ -871,9 +981,8 @@ impl Render for InlineTextInput {
             .bg(palette.ribbon_bg)
             .border_1()
             .border_color(palette.border)
-            .when(self.monospace, |el| el.font_family("Menlo"))
             .text_size(px(14.0))
-            .line_height(px(23.0))
+            .line_height(px(22.0))
             .child(InlineTextElement { input: cx.entity() })
     }
 }

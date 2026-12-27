@@ -6,11 +6,12 @@ pub mod pagination;
 pub mod pdf;
 pub mod svg;
 pub mod types;
+pub mod visual_regression;
 
 /// Standard number of staff spaces per SMuFL em.
 pub const STAFF_SPACES_PER_EM: f32 = 4.0;
 
-pub use fonts::{outline_smufl_glyph, smufl_metadata, EngravingMetrics};
+pub use fonts::{outline_smufl_glyph, smufl_glyph_bbox, smufl_metadata, EngravingMetrics};
 pub use layout::engrave_score;
 pub use pagination::{paginate_score, EngravedPage, PageLayoutConfig, PageSize};
 pub use pdf::render_to_pdf;
@@ -18,6 +19,9 @@ pub use svg::render_to_svg;
 pub use types::{
     BeatAnchorSp, ColorRole, DrawPrimitive, EngravedScore, EngravedSystem, HitTarget,
     MeasureFrameSp, MusicFontTheme, PathCmdSp, PointSp, RectSp,
+};
+pub use visual_regression::{
+    audit_engraved_score, audit_paginated_score, build_visual_torture_score, VisualViolation,
 };
 
 #[cfg(test)]
@@ -236,6 +240,35 @@ mod tests {
             )
         });
         assert!(has_c_clef && has_tuplet3 && has_repeat_dot && has_clef_hit);
+    }
+
+    #[test]
+    fn visual_regression_audit_passes_across_all_samples_torture_themes_widths_and_a4_pages() {
+        let scores = [
+            ("blank", ScoreDocument::sample_blank_lead_sheet()),
+            ("autumn", ScoreDocument::sample_autumn_leaves_etude()),
+            ("ode", ScoreDocument::sample_ode_to_joy()),
+            ("minuet", ScoreDocument::sample_minuet_two_part()),
+            ("torture", build_visual_torture_score()),
+        ];
+        for (name, doc) in &scores {
+            for theme in [MusicFontTheme::Bravura, MusicFontTheme::Petaluma] {
+                for width_sp in [44.0f32, 58.0, 74.0, 92.0, 112.0] {
+                    let engraved = engrave_score(doc, theme, width_sp);
+                    let violations = audit_engraved_score(doc, &engraved);
+                    assert!(
+                        violations.is_empty(),
+                        "visual regression failed for {name} ({theme:?} @ {width_sp}sp): {violations:#?}"
+                    );
+                }
+                let pages = paginate_score(doc, theme, PageLayoutConfig::default());
+                let page_violations = audit_paginated_score(doc, &pages);
+                assert!(
+                    page_violations.is_empty(),
+                    "paginated A4 visual regression failed for {name} ({theme:?}): {page_violations:#?}"
+                );
+            }
+        }
     }
 
     #[test]
