@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a crash, engraving flaw, audio/MIDI issue, or workflow regression in Tacet
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Tacet Version
+      description: Output of `tacet --version`
+      placeholder: "tacet 0.7.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x86_64)
+        - Windows (x86_64)
+        - Linux (x86_64)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including any unexpected engraving overlap, audio glitch, or crash.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps, dialect input, or score excerpt to reproduce the issue.
+      placeholder: |
+        1. Open a blank score (4/4, C major)
+        2. Enter `c4 d e f` in Lily-Relative mode
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Backtrace (optional)
+      description: Attach relevant entries from `~/Library/Logs/Tacet/panic.log` (macOS), `%LOCALAPPDATA%\Tacet\Logs\panic.log` (Windows), or `~/.local/state/tacet/logs/panic.log` (Linux).
+      render: text
