@@ -142,7 +142,7 @@ impl TacetStudio {
                 }
                 InlineInputEvent::RequestCommit => {
                     let q = entity.read(cx).content.to_string();
-                    let matches = palette::filter_palette_commands(&q);
+                    let matches = palette::filter_palette_commands(&q, this.locale);
                     if let Some(cmd) = matches.get(
                         this.palette_selected_idx
                             .min(matches.len().saturating_sub(1)),
@@ -154,7 +154,9 @@ impl TacetStudio {
                 }
                 InlineInputEvent::RequestNextMeasure => {
                     let q = entity.read(cx).content.to_string();
-                    let len = palette::filter_palette_commands(&q).len().min(12);
+                    let len = palette::filter_palette_commands(&q, this.locale)
+                        .len()
+                        .min(12);
                     if len > 0 {
                         this.palette_selected_idx = (this.palette_selected_idx + 1) % len;
                     }
@@ -162,7 +164,9 @@ impl TacetStudio {
                 }
                 InlineInputEvent::RequestPrevMeasure => {
                     let q = entity.read(cx).content.to_string();
-                    let len = palette::filter_palette_commands(&q).len().min(12);
+                    let len = palette::filter_palette_commands(&q, this.locale)
+                        .len()
+                        .min(12);
                     if len > 0 {
                         this.palette_selected_idx = if this.palette_selected_idx == 0 {
                             len - 1
@@ -1113,7 +1117,7 @@ impl Render for TacetStudio {
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(gpui::hsla(0.0, 0.78, 0.50, 1.0))
-                                .child("● REC"),
+                                .child(b.sidebar.recording_badge.as_str()),
                         )
                     })
                     .when(!self.status_toast.is_empty(), |el| {

@@ -142,15 +142,17 @@ impl TacetStudio {
                     .text_dialects()
                     .iter()
                     .map(|d| {
-                        let id = d.capabilities().id;
-                        let label = match id {
-                            "lily-relative" => b.modes.lily.as_str(),
-                            "jianpu-movable-do" => b.modes.jianpu.as_str(),
-                            "fixed-do-wasm" => b.modes.fixed_do_wasm.as_str(),
-                            _ => d.capabilities().display_name,
+                        let caps = d.capabilities();
+                        let id = caps.id.as_ref();
+                        let label: String = match id {
+                            "lily-relative" => b.modes.lily.clone(),
+                            "jianpu-movable-do" => b.modes.jianpu.clone(),
+                            "fixed-do-wasm" => b.modes.fixed_do_wasm.clone(),
+                            _ => caps.display_name.to_string(),
                         };
                         let checked = self.authoring_mode.dialect_id() == Some(id);
-                        MenuItem::action(label, SelectDialectAction(id.into())).checked(checked)
+                        MenuItem::action(label, SelectDialectAction(id.to_owned().into()))
+                            .checked(checked)
                     })
                     .collect();
                 items.push(

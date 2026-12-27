@@ -125,6 +125,8 @@ pub mod stub {
 
 /// Reads the full UTF-8 measure text buffer sent by Tacet.
 pub fn source_bytes() -> Vec<u8> {
+    // SAFETY: Tacet's `"tacet_host"` WASM runtime provides `source_len` and bounds-checked
+    // `read_source_byte` imports for the active measure buffer.
     #[cfg(target_arch = "wasm32")]
     unsafe {
         let len = source_len().max(0) as usize;
@@ -136,6 +138,7 @@ pub fn source_bytes() -> Vec<u8> {
 
 /// Returns active key signature fifths (`-7..=7`).
 pub fn active_key_fifths() -> i32 {
+    // SAFETY: `tacet_host::key_fifths` is a pure scalar host import provided by Tacet's runtime.
     #[cfg(target_arch = "wasm32")]
     unsafe {
         key_fifths()
@@ -146,6 +149,7 @@ pub fn active_key_fifths() -> i32 {
 
 /// Returns active time signature `(numerator, denominator)`.
 pub fn active_time_signature() -> (i32, i32) {
+    // SAFETY: `tacet_host::time_num` and `time_den` are pure scalar host imports provided by Tacet.
     #[cfg(target_arch = "wasm32")]
     unsafe {
         (time_num(), time_den())
@@ -170,6 +174,7 @@ pub fn emit_note(
     span_end: usize,
 ) {
     let tie_i = if tie { 1 } else { 0 };
+    // SAFETY: `tacet_host::emit_event` accepts plain `i32` scalars with no pointer dereferencing.
     #[cfg(target_arch = "wasm32")]
     unsafe {
         emit_event(
@@ -207,6 +212,7 @@ pub fn emit_rest(numer: i32, denom: i32, dots: i32, span_start: usize, span_end:
 
 /// Extends the previously emitted note by one quarter beat (e.g. Jianpu sustain `-`).
 pub fn extend_last_quarter(span_end: usize) {
+    // SAFETY: `tacet_host::extend_last_event_quarter` takes a plain `i32` byte offset scalar.
     #[cfg(target_arch = "wasm32")]
     unsafe {
         extend_last_event_quarter(span_end as i32);
@@ -217,6 +223,7 @@ pub fn extend_last_quarter(span_end: usize) {
 
 /// Reports a syntax diagnostic anchored to byte span `span_start..span_end`.
 pub fn report_error(span_start: usize, span_end: usize, code: i32) {
+    // SAFETY: `tacet_host::emit_error` takes plain `i32` span and diagnostic code scalars.
     #[cfg(target_arch = "wasm32")]
     unsafe {
         emit_error(span_start as i32, span_end as i32, code);
@@ -231,6 +238,7 @@ pub fn report_error(span_start: usize, span_end: usize, code: i32) {
 
 /// Returns the canonical IR events of the measure being projected back to text.
 pub fn input_events() -> Vec<HostEvent> {
+    // SAFETY: All `input_event_*` functions are bounds-checked scalar host imports in `tacet_host`.
     #[cfg(target_arch = "wasm32")]
     unsafe {
         let count = input_event_count().max(0);
@@ -252,6 +260,7 @@ pub fn input_events() -> Vec<HostEvent> {
 
 /// Emits a UTF-8 string into the projected measure text output buffer.
 pub fn emit_str(s: &str) {
+    // SAFETY: `tacet_host::emit_output_byte` appends a single byte scalar to the host buffer.
     #[cfg(target_arch = "wasm32")]
     unsafe {
         for &b in s.as_bytes() {
@@ -264,6 +273,7 @@ pub fn emit_str(s: &str) {
 
 /// Wraps a projected token emitter with Tacet `EventId` byte-span anchoring.
 pub fn with_token_anchor<F: FnOnce()>(event_idx: usize, f: F) {
+    // SAFETY: `begin_token_anchor` and `end_token_anchor` take plain `i32` event indices.
     #[cfg(target_arch = "wasm32")]
     unsafe {
         begin_token_anchor(event_idx as i32);

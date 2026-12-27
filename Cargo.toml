@@ -18,6 +18,15 @@ edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/zzqDeco/Tacet"
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
 [workspace.dependencies]
 anyhow = "1.0"
 async-channel = "2.5"

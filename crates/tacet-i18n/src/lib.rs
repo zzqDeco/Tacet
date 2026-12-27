@@ -122,6 +122,8 @@ fn detect_macos_locale() -> Option<Locale> {
     use objc2::{class, msg_send};
     use objc2_foundation::{NSArray, NSString};
 
+    // SAFETY: `+[NSLocale preferredLanguages]` is a thread-safe Foundation class method that
+    // returns an autoreleased `NSArray<NSString *> *` retained by `objc2`.
     unsafe {
         let langs: Option<Retained<NSArray<NSString>>> =
             msg_send![class!(NSLocale), preferredLanguages];
@@ -243,6 +245,9 @@ pub struct ActionLabels {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SidebarLabels {
     pub open_tabs: String,
+    pub parts: String,
+    pub rehearsals: String,
+    pub recording_badge: String,
     pub recent_files: String,
     pub no_recent: String,
     pub templates: String,
@@ -250,6 +255,72 @@ pub struct SidebarLabels {
     pub template_ode: String,
     pub template_minuet: String,
     pub untitled_composer: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PaletteLabels {
+    pub spanner_cresc: String,
+    pub spanner_dim: String,
+    pub spanner_pedal: String,
+    pub spanner_8va: String,
+    pub spanner_8vb: String,
+    pub spanner_clear: String,
+    pub orn_trill: String,
+    pub orn_mordent: String,
+    pub orn_turn: String,
+    pub orn_arpeggio: String,
+    pub orn_tremolo: String,
+    pub orn_glissando: String,
+    pub rehearsal_a: String,
+    pub rehearsal_b: String,
+    pub rehearsal_clear: String,
+    pub part_view_full: String,
+    pub part_view_next: String,
+    pub grace_acc: String,
+    pub grace_app: String,
+    pub pickup_toggle: String,
+    pub nav_segno: String,
+    pub nav_coda: String,
+    pub nav_fine: String,
+    pub nav_dc_fine: String,
+    pub nav_ds_coda: String,
+    pub nav_to_coda: String,
+    pub transpose_up_1: String,
+    pub transpose_down_1: String,
+    pub transpose_up_2: String,
+    pub transpose_down_2: String,
+    pub transpose_to_eb: String,
+    pub transpose_to_c: String,
+    pub transpose_to_g: String,
+    pub mid_clef_treble: String,
+    pub mid_clef_bass: String,
+    pub mid_clef_alto: String,
+    pub mid_time_3_4: String,
+    pub mid_time_6_8: String,
+    pub mid_time_4_4: String,
+    pub measure_insert_here: String,
+    pub measure_delete_here: String,
+    pub lyric_v1: String,
+    pub lyric_v2: String,
+    pub lyric_v3: String,
+    pub lyric_v4: String,
+    pub view_staff: String,
+    pub view_jianpu: String,
+    pub view_dual: String,
+    pub toggle_page_view: String,
+    pub toggle_source_view: String,
+    pub toggle_metronome: String,
+    pub toggle_midi_record: String,
+    pub gm_piano: String,
+    pub gm_epiano: String,
+    pub gm_nylon_guitar: String,
+    pub gm_acoustic_bass: String,
+    pub gm_violin: String,
+    pub gm_cello: String,
+    pub gm_trumpet: String,
+    pub gm_flute: String,
+    pub gm_synth_pad: String,
+    pub refresh_midi: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -338,6 +409,7 @@ pub struct LocaleBundle {
     pub menus: MenuLabels,
     pub actions: ActionLabels,
     pub sidebar: SidebarLabels,
+    pub palette: PaletteLabels,
     pub modes: ModeThemeLabels,
     pub dialogs: DialogLabels,
     pub templates: MessageTemplates,
@@ -359,6 +431,76 @@ impl LocaleBundle {
     /// Parses a TOML locale bundle strictly (missing keys fail immediately).
     pub fn parse_toml(raw: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(raw)
+    }
+
+    /// Resolves a localized `⌘K` Command Palette label by command identifier.
+    pub fn palette_label(&self, id: &str) -> Option<&str> {
+        let p = &self.palette;
+        Some(match id {
+            "spanner_cresc" => &p.spanner_cresc,
+            "spanner_dim" => &p.spanner_dim,
+            "spanner_pedal" => &p.spanner_pedal,
+            "spanner_8va" => &p.spanner_8va,
+            "spanner_8vb" => &p.spanner_8vb,
+            "spanner_clear" => &p.spanner_clear,
+            "orn_trill" => &p.orn_trill,
+            "orn_mordent" => &p.orn_mordent,
+            "orn_turn" => &p.orn_turn,
+            "orn_arpeggio" => &p.orn_arpeggio,
+            "orn_tremolo" => &p.orn_tremolo,
+            "orn_glissando" => &p.orn_glissando,
+            "rehearsal_a" => &p.rehearsal_a,
+            "rehearsal_b" => &p.rehearsal_b,
+            "rehearsal_clear" => &p.rehearsal_clear,
+            "part_view_full" => &p.part_view_full,
+            "part_view_next" => &p.part_view_next,
+            "grace_acc" => &p.grace_acc,
+            "grace_app" => &p.grace_app,
+            "pickup_toggle" => &p.pickup_toggle,
+            "nav_segno" => &p.nav_segno,
+            "nav_coda" => &p.nav_coda,
+            "nav_fine" => &p.nav_fine,
+            "nav_dc_fine" => &p.nav_dc_fine,
+            "nav_ds_coda" => &p.nav_ds_coda,
+            "nav_to_coda" => &p.nav_to_coda,
+            "transpose_up_1" => &p.transpose_up_1,
+            "transpose_down_1" => &p.transpose_down_1,
+            "transpose_up_2" => &p.transpose_up_2,
+            "transpose_down_2" => &p.transpose_down_2,
+            "transpose_to_eb" => &p.transpose_to_eb,
+            "transpose_to_c" => &p.transpose_to_c,
+            "transpose_to_g" => &p.transpose_to_g,
+            "mid_clef_treble" => &p.mid_clef_treble,
+            "mid_clef_bass" => &p.mid_clef_bass,
+            "mid_clef_alto" => &p.mid_clef_alto,
+            "mid_time_3_4" => &p.mid_time_3_4,
+            "mid_time_6_8" => &p.mid_time_6_8,
+            "mid_time_4_4" => &p.mid_time_4_4,
+            "measure_insert_here" => &p.measure_insert_here,
+            "measure_delete_here" => &p.measure_delete_here,
+            "lyric_v1" => &p.lyric_v1,
+            "lyric_v2" => &p.lyric_v2,
+            "lyric_v3" => &p.lyric_v3,
+            "lyric_v4" => &p.lyric_v4,
+            "view_staff" => &p.view_staff,
+            "view_jianpu" => &p.view_jianpu,
+            "view_dual" => &p.view_dual,
+            "toggle_page_view" => &p.toggle_page_view,
+            "toggle_source_view" => &p.toggle_source_view,
+            "toggle_metronome" => &p.toggle_metronome,
+            "toggle_midi_record" => &p.toggle_midi_record,
+            "gm_piano" => &p.gm_piano,
+            "gm_epiano" => &p.gm_epiano,
+            "gm_nylon_guitar" => &p.gm_nylon_guitar,
+            "gm_acoustic_bass" => &p.gm_acoustic_bass,
+            "gm_violin" => &p.gm_violin,
+            "gm_cello" => &p.gm_cello,
+            "gm_trumpet" => &p.gm_trumpet,
+            "gm_flute" => &p.gm_flute,
+            "gm_synth_pad" => &p.gm_synth_pad,
+            "refresh_midi" => &p.refresh_midi,
+            _ => return None,
+        })
     }
 
     pub fn untitled_title(&self, n: u32) -> String {

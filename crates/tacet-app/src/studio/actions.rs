@@ -293,7 +293,7 @@ impl AuthoringMode {
             Self::ExternalWasm(id) if id == "fixed-do-wasm" => m.fixed_do_wasm.clone(),
             Self::ExternalWasm(id) => registry
                 .get_text_dialect(id)
-                .map(|d| d.capabilities().display_name.to_owned())
+                .map(|d| d.capabilities().display_name.into_owned())
                 .unwrap_or_else(|| id.clone()),
         }
     }

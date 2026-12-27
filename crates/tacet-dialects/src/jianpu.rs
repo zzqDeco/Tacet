@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 use num_rational::Ratio;
@@ -26,9 +27,9 @@ pub struct JianpuDialect;
 impl TextDialect for JianpuDialect {
     fn capabilities(&self) -> DialectCapabilities {
         DialectCapabilities {
-            id: "jianpu-movable-do",
-            display_name: "Jianpu (首调简谱 Movable-Do)",
-            short_badge: "JIANPU",
+            id: Cow::Borrowed("jianpu-movable-do"),
+            display_name: Cow::Borrowed("Jianpu (首调简谱 Movable-Do)"),
+            short_badge: Cow::Borrowed("JIANPU"),
             target_lens: LensMask::PITCH_AND_RHYTHM
                 | LensMask::TIES_AND_SLURS
                 | LensMask::CHORD_SYMBOLS,
