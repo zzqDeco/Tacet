@@ -1028,3 +1028,65 @@ pub fn build_visual_torture_score() -> ScoreDocument {
 
     doc
 }
+
+/// Computes a deterministic structural digest across all systems, frames, and primitives of an
+/// `EngravedScore` for regression tracking across font themes, view modes, and platforms.
+pub fn visual_digest(score: &EngravedScore) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut h = DefaultHasher::new();
+    score.systems.len().hash(&mut h);
+    for sys in &score.systems {
+        sys.measure_range.start.hash(&mut h);
+        sys.measure_range.end.hash(&mut h);
+        ((sys.height_sp * 100.0).round() as i64).hash(&mut h);
+        sys.primitives.len().hash(&mut h);
+        sys.hit_regions.len().hash(&mut h);
+        sys.beat_anchors.len().hash(&mut h);
+        for p in &sys.primitives {
+            match p {
+                DrawPrimitive::Rect { rect_sp, role, .. } => {
+                    0u8.hash(&mut h);
+                    ((rect_sp.x * 100.0).round() as i64).hash(&mut h);
+                    ((rect_sp.y * 100.0).round() as i64).hash(&mut h);
+                    ((rect_sp.w * 100.0).round() as i64).hash(&mut h);
+                    ((rect_sp.h * 100.0).round() as i64).hash(&mut h);
+                    role.hash(&mut h);
+                }
+                DrawPrimitive::SmuflGlyph {
+                    pos_sp,
+                    codepoint,
+                    scale,
+                    ..
+                } => {
+                    1u8.hash(&mut h);
+                    ((pos_sp.x * 100.0).round() as i64).hash(&mut h);
+                    ((pos_sp.y * 100.0).round() as i64).hash(&mut h);
+                    (*codepoint as u32).hash(&mut h);
+                    ((*scale * 100.0).round() as i64).hash(&mut h);
+                }
+                DrawPrimitive::TextLabel {
+                    pos_sp,
+                    text,
+                    size_sp,
+                    bold,
+                    ..
+                } => {
+                    2u8.hash(&mut h);
+                    ((pos_sp.x * 100.0).round() as i64).hash(&mut h);
+                    ((pos_sp.y * 100.0).round() as i64).hash(&mut h);
+                    text.hash(&mut h);
+                    ((*size_sp * 100.0).round() as i64).hash(&mut h);
+                    bold.hash(&mut h);
+                }
+                DrawPrimitive::FilledPath { commands, role, .. } => {
+                    3u8.hash(&mut h);
+                    commands.len().hash(&mut h);
+                    role.hash(&mut h);
+                }
+            }
+        }
+    }
+    h.finish()
+}

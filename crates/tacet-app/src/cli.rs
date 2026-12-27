@@ -46,7 +46,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
-             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-parts-pdf <INPUT> <OUT_DIR>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-parts-pdf <INPUT> <OUT_DIR>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --benchmark\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -243,6 +243,10 @@ pub fn handle_cli_args() -> Result<CliAction> {
         }
         return Ok(CliAction::ExitOk);
     }
+    if args.iter().any(|a| a == "--benchmark") {
+        run_engraving_benchmark();
+        return Ok(CliAction::ExitOk);
+    }
     if let Some(pos) = args.iter().position(|a| a == "--batch-convert") {
         let in_dir = args
             .get(pos + 1)
@@ -264,6 +268,77 @@ pub fn handle_cli_args() -> Result<CliAction> {
         path: positional,
         locale: cli_locale,
     })
+}
+
+/// Runs a 128-measure, 4-part engraving benchmark comparing full vs incremental re-engraving.
+fn run_engraving_benchmark() {
+    use std::collections::HashSet;
+    use std::time::Instant;
+    use tacet_engraving::{engrave_score_incremental, IncrementalEngraveCache};
+    use tacet_ir::{ScoreMetadata, TimedEvent};
+
+    let mut doc = ScoreDocument::new(ScoreMetadata {
+        title: "Benchmark 128x4".to_owned(),
+        composer: String::new(),
+        initial_key: KeySignature::new(0),
+        initial_time: TimeSignature::new(4, 4),
+        initial_tempo_bpm: 120,
+    });
+    for (p, clef) in [Clef::Treble, Clef::Treble, Clef::Alto, Clef::Bass]
+        .into_iter()
+        .enumerate()
+    {
+        doc.add_part(format!("p{p}"), format!("Part {p}"), clef);
+        for m in 0..128 {
+            doc.alloc_measure(p);
+            for b in 0..4 {
+                let step = match (m + b + p) % 7 {
+                    0 => DiatonicStep::C,
+                    1 => DiatonicStep::D,
+                    2 => DiatonicStep::E,
+                    3 => DiatonicStep::F,
+                    4 => DiatonicStep::G,
+                    5 => DiatonicStep::A,
+                    _ => DiatonicStep::B,
+                };
+                let oct = if clef == Clef::Bass { 3 } else { 4 };
+                doc.push_event(p, m, 0, TimedEvent::note(Pitch::new(step, 0, oct), 4, 0));
+            }
+        }
+    }
+    let t0 = Instant::now();
+    let full = engrave_score(&doc, MusicFontTheme::Bravura, 92.0);
+    let full_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let mut cache = IncrementalEngraveCache::default();
+    let _ = engrave_score_incremental(
+        &doc,
+        MusicFontTheme::Bravura,
+        92.0,
+        false,
+        &HashSet::new(),
+        &mut cache,
+    );
+    let mut dirty = HashSet::new();
+    dirty.insert(64usize);
+    let t1 = Instant::now();
+    let inc = engrave_score_incremental(
+        &doc,
+        MusicFontTheme::Bravura,
+        92.0,
+        false,
+        &dirty,
+        &mut cache,
+    );
+    let inc_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+    println!(
+        "tacet {} benchmark (128 bars × 4 parts, {} systems): full={full_ms:.2}ms incremental={inc_ms:.2}ms (speedup={:.2}x)",
+        env!("CARGO_PKG_VERSION"),
+        inc.systems.len(),
+        if inc_ms > 0.001 { full_ms / inc_ms } else { 1.0 }
+    );
+    let _ = full;
 }
 
 /// Batch-converts all supported score files in `in_dir` into `out_dir` using format `fmt`.
