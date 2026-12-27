@@ -46,7 +46,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
-             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-parts-pdf <INPUT> <OUT_DIR>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-parts-pdf <INPUT> <OUT_DIR>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -217,11 +217,98 @@ pub fn handle_cli_args() -> Result<CliAction> {
         dump_visual_regression_suite(Path::new(out_dir))?;
         return Ok(CliAction::ExitOk);
     }
+    if args.iter().any(|a| a == "--check-plugins") {
+        let mut reg = tacet_dialects::DialectRegistry::with_builtins_and_bundled_wasm();
+        if let Some(dir) = tacet_dialects::default_plugin_dir() {
+            let _ = tacet_dialects::seed_default_plugins_in_dir(&dir);
+            let loaded = reg.reload_wasm_plugins_from_dir(&dir);
+            println!(
+                "tacet {} check-plugins: {loaded} external plugin(s) from {}",
+                env!("CARGO_PKG_VERSION"),
+                dir.display()
+            );
+        }
+        for d in reg.text_dialects() {
+            println!(
+                "  ✓ {} ({})",
+                d.capabilities().id,
+                d.capabilities().display_name
+            );
+        }
+        if !reg.load_errors().is_empty() {
+            for (path, err) in reg.load_errors() {
+                eprintln!("  ✗ {}: {err}", path.display());
+            }
+            bail!("{} WASM plugin(s) failed to load", reg.load_errors().len());
+        }
+        return Ok(CliAction::ExitOk);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--batch-convert") {
+        let in_dir = args
+            .get(pos + 1)
+            .context("--batch-convert requires <IN_DIR> <OUT_DIR> --to <FORMAT>")?;
+        let out_dir = args
+            .get(pos + 2)
+            .context("--batch-convert requires <IN_DIR> <OUT_DIR> --to <FORMAT>")?;
+        let fmt = args
+            .iter()
+            .position(|a| a == "--to")
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+            .context("--batch-convert requires --to pdf|svg|musicxml|mid|tacet")?;
+        batch_convert_dir(Path::new(in_dir), Path::new(out_dir), fmt)?;
+        return Ok(CliAction::ExitOk);
+    }
 
     Ok(CliAction::LaunchGui {
         path: positional,
         locale: cli_locale,
     })
+}
+
+/// Batch-converts all supported score files in `in_dir` into `out_dir` using format `fmt`.
+fn batch_convert_dir(in_dir: &Path, out_dir: &Path, fmt: &str) -> Result<()> {
+    fs::create_dir_all(out_dir)?;
+    let mut converted = 0usize;
+    for entry in fs::read_dir(in_dir).with_context(|| format!("read {}", in_dir.display()))? {
+        let path = entry?.path();
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(
+            ext.as_str(),
+            "tacet" | "abc" | "musicxml" | "xml" | "mxl" | "mid" | "midi"
+        ) {
+            continue;
+        }
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("score");
+        let doc = load_score_from_path(&path)?;
+        let (target_ext, bytes) = match fmt {
+            "pdf" => (
+                "pdf",
+                render_to_pdf(&doc, MusicFontTheme::Bravura, PageLayoutConfig::default()),
+            ),
+            "svg" => (
+                "svg",
+                render_to_svg(&engrave_score(&doc, MusicFontTheme::Bravura, 92.0), 11.5)
+                    .into_bytes(),
+            ),
+            "musicxml" => ("musicxml", export_musicxml(&doc).into_bytes()),
+            "mid" | "midi" => ("mid", export_midi(&doc)),
+            "tacet" => ("tacet", to_tacet_string(&doc)?.into_bytes()),
+            other => bail!("unsupported --to format '{other}' (use pdf|svg|musicxml|mid|tacet)"),
+        };
+        fs::write(out_dir.join(format!("{stem}.{target_ext}")), bytes)?;
+        converted += 1;
+    }
+    println!(
+        "tacet {} batch-convert OK: {converted} file(s) -> {} (.{fmt})",
+        env!("CARGO_PKG_VERSION"),
+        out_dir.display()
+    );
+    Ok(())
 }
 
 /// Runs the 2D visual collision auditor and writes SVG + PDF artifacts for visual inspection.

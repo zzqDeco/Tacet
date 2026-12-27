@@ -630,11 +630,27 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
 
     let mut part_names: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
+    let mut part_midi_channels: std::collections::HashMap<String, u8> =
+        std::collections::HashMap::new();
+    let mut part_gm_programs: std::collections::HashMap<String, u8> =
+        std::collections::HashMap::new();
     if let Some(pl) = root.children().find(|n| n.has_tag_name("part-list")) {
         for sp in pl.children().filter(|n| n.has_tag_name("score-part")) {
             if let Some(id) = sp.attribute("id") {
                 let name = child_text(sp, "part-name").unwrap_or_else(|| id.to_owned());
                 part_names.insert(id.to_owned(), name);
+                if let Some(mi) = sp.children().find(|n| n.has_tag_name("midi-instrument")) {
+                    if let Some(ch) =
+                        child_text(mi, "midi-channel").and_then(|s| s.trim().parse::<u8>().ok())
+                    {
+                        part_midi_channels.insert(id.to_owned(), ch.saturating_sub(1).min(15));
+                    }
+                    if let Some(prog) =
+                        child_text(mi, "midi-program").and_then(|s| s.trim().parse::<u8>().ok())
+                    {
+                        part_gm_programs.insert(id.to_owned(), prog.saturating_sub(1).min(127));
+                    }
+                }
             }
         }
     }
@@ -658,7 +674,9 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
             .get(&pid)
             .cloned()
             .unwrap_or_else(|| format!("Part {}", p_idx + 1));
-        let added_p_idx = doc.add_part(pid, pname, Clef::Treble);
+        let added_p_idx = doc.add_part(pid.clone(), pname, Clef::Treble);
+        doc.parts[added_p_idx].midi_channel = part_midi_channels.get(&pid).copied();
+        doc.parts[added_p_idx].gm_program = part_gm_programs.get(&pid).copied();
         let mut set_part_clef = false;
         let mut divisions: u32 = 4;
         let mut open_wedge: Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)> = None;

@@ -385,4 +385,55 @@ K:G
         assert!(xev0.ornaments.contains(OrnamentSet::TREMOLO_2));
         assert!(xev0.ornaments.contains(OrnamentSet::GLISSANDO));
     }
+
+    #[test]
+    fn real_world_musescore_musicxml_and_multitrack_midi_import() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <work><work-title>Chamber Fixture</work-title></work>
+  <part-list>
+    <score-part id="P1">
+      <part-name>Violin</part-name>
+      <midi-instrument id="P1-I1"><midi-channel>3</midi-channel><midi-program>41</midi-program></midi-instrument>
+    </score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions>
+        <key><fifths>1</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <sound tempo="128"/>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>8</duration><voice>1</voice><type>half</type></note>
+      <note><pitch><step>B</step><octave>4</octave></pitch><duration>8</duration><voice>1</voice><type>half</type></note>
+      <backup><duration>16</duration></backup>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>16</duration><voice>2</voice><type>whole</type></note>
+    </measure>
+    <measure number="2">
+      <sound tempo="96"/>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>"#;
+        let doc = import_musicxml(xml).expect("import chamber musicxml");
+        assert_eq!(doc.meta.title, "Chamber Fixture");
+        assert_eq!(doc.meta.initial_tempo_bpm, 128);
+        assert_eq!(doc.parts[0].midi_channel, Some(2));
+        assert_eq!(doc.parts[0].gm_program, Some(40));
+        assert_eq!(doc.parts[0].measures[0].voices.len(), 2);
+        assert_eq!(
+            doc.parts[0].measures[1]
+                .attributes_change
+                .and_then(|a| a.tempo_bpm),
+            Some(96)
+        );
+
+        // Multi-track MIDI export -> import preserves per-track channel & GM program!
+        let mid = export_midi(&doc);
+        let mrt = import_midi(&mid).expect("import multitrack midi");
+        assert_eq!(mrt.parts[0].midi_channel, Some(2));
+        assert_eq!(mrt.parts[0].gm_program, Some(40));
+    }
 }
