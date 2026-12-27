@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Strict Hardened Runtime entitlements for Developer ID notarization.
+         wasmi executes WebAssembly dialect plugins via a pure-Rust interpreter,
+         so high-risk JIT / unsigned-executable-memory exceptions are NOT needed. -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+</dict>
+</plist>
