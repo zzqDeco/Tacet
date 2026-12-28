@@ -704,4 +704,82 @@ mod tests {
         );
         assert_eq!(visual_digest(&inc_restored), baseline_digest);
     }
+
+    #[test]
+    fn underfilled_non_pickup_measure_keeps_beat_one_stable_and_passes_audit() {
+        use tacet_ir::{
+            DiatonicStep, DocumentHistory, EditOrigin, EventKind, NoteData, Pitch, ScoreOp,
+            ScoreTransaction, VoiceEventSpec,
+        };
+        let mut doc = ScoreDocument::sample_blank_lead_sheet();
+        let m0 = doc.parts[0].measures[0].id;
+        let mut hist = DocumentHistory::default();
+
+        // Fill only beat 1 of M1 (1/4 of 4/4), then fill all 4 beats, and assert M1 width stays stable.
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "Beat 1",
+                EditOrigin::DialectBuffer,
+                vec![ScoreOp::PatchMeasureVoice {
+                    measure: m0,
+                    voice_idx: 0,
+                    specs: vec![VoiceEventSpec::simple(
+                        None,
+                        tacet_ir::quarter(),
+                        0,
+                        EventKind::Note(NoteData::new(Pitch::new(DiatonicStep::C, 0, 4))),
+                    )],
+                }],
+            ),
+        )
+        .unwrap();
+        let eng_1beat = engrave_score(&doc, MusicFontTheme::Bravura, 92.0);
+        assert!(audit_engraved_score(&doc, &eng_1beat).is_empty());
+        let w_1beat = eng_1beat.systems[0]
+            .measure_frame(0, 0)
+            .unwrap()
+            .bounds_sp
+            .w;
+
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "4 beats",
+                EditOrigin::DialectBuffer,
+                vec![ScoreOp::PatchMeasureVoice {
+                    measure: m0,
+                    voice_idx: 0,
+                    specs: [
+                        DiatonicStep::C,
+                        DiatonicStep::D,
+                        DiatonicStep::E,
+                        DiatonicStep::F,
+                    ]
+                    .into_iter()
+                    .map(|step| {
+                        VoiceEventSpec::simple(
+                            None,
+                            tacet_ir::quarter(),
+                            0,
+                            EventKind::Note(NoteData::new(Pitch::new(step, 0, 4))),
+                        )
+                    })
+                    .collect(),
+                }],
+            ),
+        )
+        .unwrap();
+        let eng_4beat = engrave_score(&doc, MusicFontTheme::Bravura, 92.0);
+        assert!(audit_engraved_score(&doc, &eng_4beat).is_empty());
+        let w_4beat = eng_4beat.systems[0]
+            .measure_frame(0, 0)
+            .unwrap()
+            .bounds_sp
+            .w;
+        assert!(
+            (w_1beat - w_4beat).abs() < 0.01,
+            "1-beat underfilled bar width ({w_1beat}) should stay aligned with 4-beat bar ({w_4beat})"
+        );
+    }
 }

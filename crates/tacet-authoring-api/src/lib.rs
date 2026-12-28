@@ -1004,4 +1004,89 @@ mod tests {
         assert!(!doc.events[last_m0].has_any_tie());
         assert_eq!(doc.measure_voice_duration(p, 1, 0), Ratio::new(1, 4));
     }
+
+    #[test]
+    fn split_unquoted_barlines_preserves_repeats_and_chords() {
+        assert_eq!(
+            split_unquoted_barlines("c4 d e f | g4 a b c'"),
+            vec!["c4 d e f ", " g4 a b c'"]
+        );
+        assert_eq!(
+            split_unquoted_barlines("|: c4 d e f | g4 a b c' :|"),
+            vec!["|: c4 d e f ", " g4 a b c' :|"]
+        );
+        assert_eq!(
+            split_unquoted_barlines("[C|G] c4 d e f"),
+            vec!["[C|G] c4 d e f"]
+        );
+    }
+
+    #[test]
+    fn placeholder_rest_opens_empty_and_empty_commit_restores_clean_bar_rest() {
+        struct StubDialect;
+        impl TextDialect for StubDialect {
+            fn capabilities(&self) -> DialectCapabilities {
+                DialectCapabilities {
+                    id: Cow::Borrowed("stub"),
+                    display_name: Cow::Borrowed("Stub"),
+                    short_badge: Cow::Borrowed("STUB"),
+                    target_lens: LensMask::PITCH_AND_RHYTHM,
+                    supports_downstream_compensation: false,
+                }
+            }
+            fn project_measure(
+                &self,
+                _ctx: &DialectContext,
+                _measure: &Measure,
+                _doc: &ScoreDocument,
+                _voice_idx: usize,
+            ) -> ProjectedText {
+                ProjectedText {
+                    text: "r1".to_owned(),
+                    token_anchors: Vec::new(),
+                }
+            }
+            fn parse_measure(&self, _ctx: &DialectContext, source: &str) -> DialectParseOutput {
+                let mut out = DialectParseOutput::default();
+                if source.trim() == "c4" {
+                    out.events.push(DraftEvent {
+                        duration: Ratio::new(1, 4),
+                        dots: 0,
+                        kind: EventKind::Note(NoteData::new(Pitch::new(DiatonicStep::C, 0, 4))),
+                        tie_to_next: false,
+                        slur: SlurRole::None,
+                        articulations: None,
+                        ornaments: None,
+                        grace_notes: None,
+                        dynamic: None,
+                        source_span: 0..2,
+                    });
+                    out.span_map.push((0..2, 0));
+                    out.total_duration = Ratio::new(1, 4);
+                }
+                out
+            }
+        }
+
+        let mut doc = ScoreDocument::sample_blank_lead_sheet();
+        let dialect = StubDialect;
+        let mut sess = InlineSessionState::open(&dialect, &doc, 0, 0, 0, true).unwrap();
+        assert!(
+            sess.raw_buffer.is_empty(),
+            "untouched placeholder rest bar must open with empty buffer instead of r1"
+        );
+        assert_eq!(doc.measure_voice_duration(0, 0, 0), Ratio::new(1, 1));
+
+        // Typing a note commits it; clearing back to empty restores a full-measure rest.
+        let (_, _, tx1, _) = sess.apply_user_edit(&dialect, &doc, "c4".to_owned(), 2, true);
+        let mut hist = DocumentHistory::default();
+        hist.apply(&mut doc, tx1.unwrap()).unwrap();
+        assert_eq!(doc.measure_voice_duration(0, 0, 0), Ratio::new(1, 4));
+        assert!(!doc.is_untouched_placeholder_rest_measure(0, 0, 0));
+
+        let (_, _, tx2, _) = sess.apply_user_edit(&dialect, &doc, String::new(), 0, true);
+        hist.apply(&mut doc, tx2.unwrap()).unwrap();
+        assert_eq!(doc.measure_voice_duration(0, 0, 0), Ratio::new(1, 1));
+        assert!(doc.is_untouched_placeholder_rest_measure(0, 0, 0));
+    }
 }

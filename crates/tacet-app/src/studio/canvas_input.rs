@@ -123,7 +123,7 @@ fn resolve_rest_target_in_system(
 }
 
 impl TacetStudio {
-    pub(super) fn handle_canvas_key_down(
+    pub(crate) fn handle_canvas_key_down(
         &mut self,
         ev: &KeyDownEvent,
         window: &mut Window,
@@ -247,7 +247,7 @@ impl TacetStudio {
         }
     }
 
-    pub(super) fn handle_system_hover(
+    pub(crate) fn handle_system_hover(
         &mut self,
         system_idx: usize,
         local_pos: Point<Pixels>,
@@ -411,7 +411,7 @@ impl TacetStudio {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn handle_system_click(
+    pub(crate) fn handle_system_click(
         &mut self,
         system_idx: usize,
         local_pos: Point<Pixels>,
