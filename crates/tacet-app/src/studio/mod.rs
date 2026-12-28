@@ -61,7 +61,7 @@ pub struct TacetStudio {
     pub(crate) palette_input: Entity<InlineTextInput>,
     pub(crate) header_edit: Option<HeaderEditField>,
     pub(crate) clipboard_measures: Vec<ClipboardMeasure>,
-    pub(super) loaded_soundfont_bytes: Option<Vec<u8>>,
+    pub(super) loaded_soundfont_bytes: Option<Arc<Vec<u8>>>,
 
     pub(crate) inline_input: Entity<InlineTextInput>,
     pub(crate) title_input: Entity<InlineTextInput>,
@@ -718,7 +718,7 @@ impl Render for TacetStudio {
             let mut system_blocks = Vec::with_capacity(engraved.systems.len());
             for sys in &engraved.systems {
                 let sys_idx = sys.system_idx;
-                let sys_arc = Arc::new(sys.clone());
+                let sys_arc = Arc::clone(sys);
                 let contains_selected = sys.measure_range.contains(&selected_measure);
                 let active_measure_frame = if contains_selected {
                     sys.measure_frame(selected_part, selected_measure)

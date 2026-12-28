@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::Arc;
 
 use tacet_ir::{Clef, EventId, MeasureId};
 
@@ -285,7 +286,7 @@ pub struct EngravedScore {
     pub composer: String,
     pub font_theme: MusicFontTheme,
     pub viewport_width_sp: f32,
-    pub systems: Vec<EngravedSystem>,
+    pub systems: Vec<Arc<EngravedSystem>>,
     pub total_quarter_beats: f64,
 }
 

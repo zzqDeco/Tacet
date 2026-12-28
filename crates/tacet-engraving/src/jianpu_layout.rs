@@ -1,6 +1,8 @@
 //! Headless resolution-independent Jianpu (numbered notation) engraving engine
 //! and synchronized Five-Line Staff + Jianpu Dual View composition.
 
+use std::sync::Arc;
+
 use num_rational::Ratio;
 use tacet_ir::{
     decompose_duration, decompose_tuplet, duration_to_quarters, EventKind, ScoreDocument,
@@ -84,7 +86,7 @@ pub fn engrave_jianpu_score(
         let end = (m_cursor + bars_per_sys).min(m_count);
         let range = m_cursor..end;
         let sys = build_jianpu_system(doc, sys_idx, range, &measure_starts, usable_w);
-        systems.push(sys);
+        systems.push(Arc::new(sys));
         m_cursor = end;
         sys_idx += 1;
     }
@@ -107,7 +109,8 @@ pub fn engrave_dual_score(
     viewport_width_sp: f32,
 ) -> EngravedScore {
     let mut score = engrave_score_with_mm_rests(doc, font_theme, viewport_width_sp, false);
-    for sys in &mut score.systems {
+    for sys_arc in &mut score.systems {
+        let sys = Arc::make_mut(sys_arc);
         let y_base = sys.height_sp + 2.4;
         let j_height = append_jianpu_strip_for_system(doc, sys, y_base);
         sys.height_sp = y_base + j_height;

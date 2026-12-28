@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::Arc;
+use std::sync::mpsc::{self, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,7 @@ use tacet_ir::ScoreDocument;
 
 use crate::midi::MidiOutputBridge;
 use crate::scheduler::{compile_score_timeline, CompiledTimeline};
+use crate::spsc::{spsc_ring, SpscConsumer, SpscProducer};
 use crate::synth::ActiveSynth;
 use crate::DEFAULT_SAMPLE_RATE;
 
@@ -58,11 +59,17 @@ enum AudioCommand {
         velocity: u8,
         duration_sec: f32,
     },
-    StartTimeline(CompiledTimeline),
+    StartTimeline(Box<CompiledTimeline>),
     Stop,
-    LoadSoundFont(Arc<Vec<u8>>),
-    UseBuiltinPiano,
+    SwapSynth(ActiveSynth),
     Shutdown,
+}
+
+/// Heap-owning audio state retired from the real-time callback and dropped safely off the RT thread.
+#[allow(dead_code)]
+pub(crate) enum RetiredAudioPayload {
+    Synth(ActiveSynth),
+    Timeline(Box<CompiledTimeline>),
 }
 
 #[derive(Default)]
@@ -70,12 +77,21 @@ pub(crate) struct SharedClock {
     playing: AtomicBool,
     beat_bits: AtomicU64,
     pub(crate) metronome: AtomicBool,
+    stream_error: AtomicBool,
 }
 
 impl SharedClock {
     fn set(&self, playing: bool, beat: f64) {
         self.beat_bits.store(beat.to_bits(), Ordering::Relaxed);
         self.playing.store(playing, Ordering::Release);
+    }
+
+    pub(crate) fn mark_stream_error(&self) -> bool {
+        self.stream_error.swap(true, Ordering::Relaxed)
+    }
+
+    pub(crate) fn has_stream_error(&self) -> bool {
+        self.stream_error.load(Ordering::Relaxed)
     }
 
     pub(crate) fn snapshot(&self) -> PlaybackSnapshot {
@@ -128,7 +144,7 @@ impl ClickOsc {
 pub(crate) struct AudioKernel {
     pub(crate) sample_rate: u32,
     pub(crate) synth: ActiveSynth,
-    pub(crate) timeline: Option<CompiledTimeline>,
+    pub(crate) timeline: Option<Box<CompiledTimeline>>,
     next_event_idx: usize,
     next_cc_idx: usize,
     current_beat: f64,
@@ -136,13 +152,16 @@ pub(crate) struct AudioKernel {
     click: ClickOsc,
     #[cfg(test)]
     pub(crate) click_events: Vec<(f64, bool)>,
-    active_note_offs: Vec<(f64, u8, u8)>,
+    /// Fixed-size, zero-allocation scheduled note-off table for timeline playback.
+    active_note_offs: [(f64, u8, u8); 256],
+    active_note_offs_len: usize,
     /// Fixed-size, zero-allocation countdown table for `PreviewNote` auto-release (ensures
     /// `.sf2` SoundFont voices always receive `note_off_ch` after `duration_sec`).
     preview_note_offs: [(u32, u8, u8); 32],
     preview_note_offs_len: usize,
     last_program_per_ch: [u8; 16],
     midi_out_tx: Option<SyncSender<MidiOutMsg>>,
+    retired_tx: Option<SpscProducer<RetiredAudioPayload>>,
     pub(crate) clock: Arc<SharedClock>,
     pub(crate) left_scratch: Vec<f32>,
     pub(crate) right_scratch: Vec<f32>,
@@ -150,13 +169,14 @@ pub(crate) struct AudioKernel {
 
 impl AudioKernel {
     pub(crate) fn new(sample_rate: u32, clock: Arc<SharedClock>) -> Self {
-        Self::new_with_midi_out(sample_rate, clock, None)
+        Self::new_with_channels(sample_rate, clock, None, None)
     }
 
-    pub(crate) fn new_with_midi_out(
+    pub(crate) fn new_with_channels(
         sample_rate: u32,
         clock: Arc<SharedClock>,
         midi_out_tx: Option<SyncSender<MidiOutMsg>>,
+        retired_tx: Option<SpscProducer<RetiredAudioPayload>>,
     ) -> Self {
         Self {
             sample_rate: sample_rate.max(8_000),
@@ -169,11 +189,13 @@ impl AudioKernel {
             click: ClickOsc::default(),
             #[cfg(test)]
             click_events: Vec::new(),
-            active_note_offs: Vec::with_capacity(64),
+            active_note_offs: [(0.0, 0, 0); 256],
+            active_note_offs_len: 0,
             preview_note_offs: [(0, 0, 0); 32],
             preview_note_offs_len: 0,
             last_program_per_ch: [255; 16],
             midi_out_tx,
+            retired_tx,
             clock,
             left_scratch: vec![0.0; 2048],
             right_scratch: vec![0.0; 2048],
@@ -187,10 +209,32 @@ impl AudioKernel {
         }
     }
 
+    #[inline]
+    fn retire_timeline(&mut self, next: Option<Box<CompiledTimeline>>) {
+        let old = std::mem::replace(&mut self.timeline, next);
+        if let Some(old_tl) = old {
+            if let Some(tx) = &self.retired_tx {
+                let _ = tx.try_push(RetiredAudioPayload::Timeline(old_tl));
+            }
+        }
+    }
+
+    #[inline]
+    fn retire_synth(&mut self, next: ActiveSynth) {
+        let old = std::mem::replace(&mut self.synth, next);
+        if let Some(tx) = &self.retired_tx {
+            let _ = tx.try_push(RetiredAudioPayload::Synth(old));
+        }
+    }
+
     pub(crate) fn start_timeline(&mut self, tl: CompiledTimeline) {
+        self.start_timeline_boxed(Box::new(tl));
+    }
+
+    pub(crate) fn start_timeline_boxed(&mut self, tl: Box<CompiledTimeline>) {
         self.synth.all_notes_off();
         self.emit_midi_out(MidiOutMsg::AllNotesOff);
-        self.active_note_offs.clear();
+        self.active_note_offs_len = 0;
         self.preview_note_offs_len = 0;
         self.last_program_per_ch = [255; 16];
         self.current_beat = 0.0;
@@ -200,7 +244,7 @@ impl AudioKernel {
         self.next_event_idx = 0;
         self.next_cc_idx = 0;
         self.clock.set(true, tl.start_beat);
-        self.timeline = Some(tl);
+        self.retire_timeline(Some(tl));
     }
 
     pub(crate) fn trigger_preview_note(
@@ -264,8 +308,8 @@ impl AudioKernel {
         }
     }
 
-    fn drain_commands(&mut self, rx: &Receiver<AudioCommand>) -> bool {
-        while let Ok(cmd) = rx.try_recv() {
+    fn drain_commands(&mut self, rx: &SpscConsumer<AudioCommand>) -> bool {
+        while let Some(cmd) = rx.try_pop() {
             match cmd {
                 AudioCommand::PreviewNote {
                     channel,
@@ -277,11 +321,11 @@ impl AudioKernel {
                     self.trigger_preview_note(channel, program, midi, velocity, duration_sec);
                 }
                 AudioCommand::StartTimeline(tl) => {
-                    self.start_timeline(tl);
+                    self.start_timeline_boxed(tl);
                 }
                 AudioCommand::Stop => {
-                    self.timeline = None;
-                    self.active_note_offs.clear();
+                    self.retire_timeline(None);
+                    self.active_note_offs_len = 0;
                     self.preview_note_offs_len = 0;
                     self.last_click_key = None;
                     self.synth.all_notes_off();
@@ -289,17 +333,8 @@ impl AudioKernel {
                     self.clock
                         .set(false, self.clock.snapshot().current_quarter_beat);
                 }
-                AudioCommand::LoadSoundFont(bytes) => {
-                    if let Ok(sf_synth) =
-                        ActiveSynth::from_soundfont_bytes(&bytes, self.sample_rate)
-                    {
-                        self.synth = sf_synth;
-                        self.preview_note_offs_len = 0;
-                        self.last_program_per_ch = [255; 16];
-                    }
-                }
-                AudioCommand::UseBuiltinPiano => {
-                    self.synth = ActiveSynth::new_builtin(self.sample_rate);
+                AudioCommand::SwapSynth(next_synth) => {
+                    self.retire_synth(next_synth);
                     self.preview_note_offs_len = 0;
                     self.last_program_per_ch = [255; 16];
                 }
@@ -345,9 +380,11 @@ impl AudioKernel {
 
         // Release notes whose duration ended within this block.
         let mut idx = 0;
-        while idx < self.active_note_offs.len() {
+        while idx < self.active_note_offs_len {
             if self.active_note_offs[idx].0 <= next_beat {
-                let (_, ch, midi) = self.active_note_offs.swap_remove(idx);
+                let (_, ch, midi) = self.active_note_offs[idx];
+                self.active_note_offs_len -= 1;
+                self.active_note_offs[idx] = self.active_note_offs[self.active_note_offs_len];
                 self.synth.note_off_ch(ch, midi);
                 self.emit_midi_out(MidiOutMsg::NoteOff { ch, midi });
             } else {
@@ -395,8 +432,26 @@ impl AudioKernel {
                     vel: ev.velocity,
                     auto_off_ms: 0,
                 });
-                self.active_note_offs
-                    .push((ev.start_beat + ev.duration_beats, ch, ev.midi));
+                let end_beat = ev.start_beat + ev.duration_beats;
+                if self.active_note_offs_len < self.active_note_offs.len() {
+                    self.active_note_offs[self.active_note_offs_len] = (end_beat, ch, ev.midi);
+                    self.active_note_offs_len += 1;
+                } else {
+                    // Fixed-capacity table full: evict earliest-ending voice without allocating.
+                    let mut earliest = 0usize;
+                    for i in 1..self.active_note_offs_len {
+                        if self.active_note_offs[i].0 < self.active_note_offs[earliest].0 {
+                            earliest = i;
+                        }
+                    }
+                    let (_, old_ch, old_midi) = self.active_note_offs[earliest];
+                    self.synth.note_off_ch(old_ch, old_midi);
+                    self.emit_midi_out(MidiOutMsg::NoteOff {
+                        ch: old_ch,
+                        midi: old_midi,
+                    });
+                    self.active_note_offs[earliest] = (end_beat, ch, ev.midi);
+                }
                 self.next_event_idx += 1;
             } else {
                 break;
@@ -408,8 +463,8 @@ impl AudioKernel {
         let score_beat = tl.score_beat_for_timeline_beat(next_beat);
         self.current_beat = next_beat;
         if self.current_beat >= tl_end {
-            self.timeline = None;
-            self.active_note_offs.clear();
+            self.retire_timeline(None);
+            self.active_note_offs_len = 0;
             self.last_click_key = None;
             self.synth.all_notes_off();
             self.emit_midi_out(MidiOutMsg::AllNotesOff);
@@ -437,21 +492,28 @@ impl AudioKernel {
 /// Real-time audio playback & note-scrubbing engine with optional lock-free MIDI Output.
 /// Automatically degrades to a headless silent-clock fallback on CI runners without audio devices.
 pub struct AudioEngine {
-    tx: Sender<AudioCommand>,
+    tx: Mutex<SpscProducer<AudioCommand>>,
+    sample_rate: u32,
     midi_out_ctrl: Sender<MidiOutControl>,
-    midi_out_port: std::sync::Mutex<Option<String>>,
+    midi_out_port: Mutex<Option<String>>,
     clock: Arc<SharedClock>,
     _stream: Option<Stream>,
     pub backend_label: String,
 }
 
-fn spawn_midi_out_thread() -> (SyncSender<MidiOutMsg>, Sender<MidiOutControl>) {
+fn spawn_midi_out_thread(
+    retired_rx: SpscConsumer<RetiredAudioPayload>,
+) -> (SyncSender<MidiOutMsg>, Sender<MidiOutControl>) {
     let (ev_tx, ev_rx) = mpsc::sync_channel::<MidiOutMsg>(1024);
     let (ctrl_tx, ctrl_rx) = mpsc::channel::<MidiOutControl>();
     thread::spawn(move || {
         let mut bridge = MidiOutputBridge::new_disconnected();
         let mut pending_note_offs: Vec<(Instant, u8, u8)> = Vec::new();
         loop {
+            // Drain retired synths/timelines safely off the real-time audio callback thread.
+            while let Some(retired) = retired_rx.try_pop() {
+                drop(retired);
+            }
             while let Ok(ctrl) = ctrl_rx.try_recv() {
                 match ctrl {
                     MidiOutControl::Connect(target) => {
@@ -468,6 +530,9 @@ fn spawn_midi_out_thread() -> (SyncSender<MidiOutMsg>, Sender<MidiOutControl>) {
                         }
                     }
                     MidiOutControl::Shutdown => {
+                        while let Some(retired) = retired_rx.try_pop() {
+                            drop(retired);
+                        }
                         bridge.disconnect();
                         return;
                     }
@@ -536,31 +601,53 @@ impl AudioEngine {
 
     fn new_with_hardware_preference(try_hardware: bool) -> Self {
         let clock = Arc::new(SharedClock::default());
-        let (midi_out_tx, midi_out_ctrl) = spawn_midi_out_thread();
+        let (retired_tx, retired_rx) = spsc_ring::<RetiredAudioPayload>(64);
+        let (midi_out_tx, midi_out_ctrl) = spawn_midi_out_thread(retired_rx);
 
         if try_hardware {
-            if let Some((stream, tx, label)) =
-                try_open_cpal_stream(clock.clone(), Some(midi_out_tx.clone()))
+            if let Some((stream, tx, sample_rate, label)) =
+                try_open_cpal_stream(clock.clone(), Some(midi_out_tx.clone()), retired_tx)
             {
                 return Self {
-                    tx,
+                    tx: Mutex::new(tx),
+                    sample_rate,
                     midi_out_ctrl,
-                    midi_out_port: std::sync::Mutex::new(None),
+                    midi_out_port: Mutex::new(None),
                     clock,
                     _stream: Some(stream),
                     backend_label: label,
                 };
             }
+            // Hardware open failed; spin a fresh retirement ring for the headless clock fallback.
+            let (fallback_retired_tx, fallback_retired_rx) = spsc_ring::<RetiredAudioPayload>(64);
+            let (fb_midi_tx, fb_midi_ctrl) = spawn_midi_out_thread(fallback_retired_rx);
+            let _ = midi_out_ctrl.send(MidiOutControl::Shutdown);
+            return Self::spawn_headless_engine(
+                clock,
+                fb_midi_tx,
+                fb_midi_ctrl,
+                fallback_retired_tx,
+            );
         }
 
+        Self::spawn_headless_engine(clock, midi_out_tx, midi_out_ctrl, retired_tx)
+    }
+
+    fn spawn_headless_engine(
+        clock: Arc<SharedClock>,
+        midi_out_tx: SyncSender<MidiOutMsg>,
+        midi_out_ctrl: Sender<MidiOutControl>,
+        retired_tx: SpscProducer<RetiredAudioPayload>,
+    ) -> Self {
         // Graceful headless fallback: lightweight clock thread drives timeline state without panicking.
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = spsc_ring::<AudioCommand>(256);
         let fallback_clock = clock.clone();
         thread::spawn(move || {
-            let mut kernel = AudioKernel::new_with_midi_out(
+            let mut kernel = AudioKernel::new_with_channels(
                 DEFAULT_SAMPLE_RATE,
                 fallback_clock,
                 Some(midi_out_tx),
+                Some(retired_tx),
             );
             let mut last = Instant::now();
             loop {
@@ -578,13 +665,30 @@ impl AudioEngine {
         });
 
         Self {
-            tx,
+            tx: Mutex::new(tx),
+            sample_rate: DEFAULT_SAMPLE_RATE,
             midi_out_ctrl,
-            midi_out_port: std::sync::Mutex::new(None),
+            midi_out_port: Mutex::new(None),
             clock,
             _stream: None,
             backend_label: "Headless Silent Clock".to_owned(),
         }
+    }
+
+    fn send_command(&self, cmd: AudioCommand) {
+        if let Ok(guard) = self.tx.lock() {
+            let _ = guard.try_push(cmd);
+        }
+    }
+
+    /// Returns the active output sample rate in Hz.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Returns `true` if the underlying hardware audio output stream has reported an error.
+    pub fn has_stream_error(&self) -> bool {
+        self.clock.has_stream_error()
     }
 
     /// Connects MIDI Output to a named port, `MidiOutputBridge::VIRTUAL_PORT_KEY`, or `None` (disabled).
@@ -614,7 +718,7 @@ impl AudioEngine {
 
     /// Immediately plays a brief preview tone on the specified MIDI channel and GM program.
     pub fn preview_note_on_channel(&self, midi: u8, channel: u8, program: u8) {
-        let _ = self.tx.send(AudioCommand::PreviewNote {
+        self.send_command(AudioCommand::PreviewNote {
             channel,
             program,
             midi,
@@ -627,26 +731,38 @@ impl AudioEngine {
     pub fn play_score(&self, doc: &ScoreDocument, start_measure_idx: usize) {
         let timeline = compile_score_timeline(doc, start_measure_idx);
         self.clock.set(true, timeline.start_beat);
-        let _ = self.tx.send(AudioCommand::StartTimeline(timeline));
+        self.send_command(AudioCommand::StartTimeline(Box::new(timeline)));
     }
 
     /// Stops active score playback and releases all voices.
     pub fn stop(&self) {
         let beat = self.clock.snapshot().current_quarter_beat;
         self.clock.set(false, beat);
-        let _ = self.tx.send(AudioCommand::Stop);
+        self.send_command(AudioCommand::Stop);
+    }
+
+    /// Parses an `.sf2` SoundFont buffer on the caller thread (never on the real-time audio
+    /// thread) and hot-swaps the active synthesizer atomically via lock-free SPSC handoff.
+    pub fn load_soundfont_checked(&self, sf2_bytes: &[u8]) -> anyhow::Result<()> {
+        let synth = ActiveSynth::from_soundfont_bytes(sf2_bytes, self.sample_rate)?;
+        self.swap_synth(synth);
+        Ok(())
+    }
+
+    /// Hot-swaps an already-constructed `ActiveSynth` onto the audio thread without allocating
+    /// or parsing on the real-time callback thread.
+    pub fn swap_synth(&self, synth: ActiveSynth) {
+        self.send_command(AudioCommand::SwapSynth(synth));
     }
 
     /// Hot-swaps the synthesizer backend to a custom `.sf2` SoundFont buffer via `rustysynth`.
     pub fn load_soundfont(&self, sf2_bytes: Vec<u8>) {
-        let _ = self
-            .tx
-            .send(AudioCommand::LoadSoundFont(Arc::new(sf2_bytes)));
+        let _ = self.load_soundfont_checked(&sf2_bytes);
     }
 
     /// Reverts back to the built-in 24-voice acoustic piano synthesizer.
     pub fn reset_builtin_piano(&self) {
-        let _ = self.tx.send(AudioCommand::UseBuiltinPiano);
+        self.swap_synth(ActiveSynth::new_builtin(self.sample_rate));
     }
 
     /// Enables or disables the zero-allocation woodblock metronome click during playback.
@@ -672,7 +788,7 @@ impl Default for AudioEngine {
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
-        let _ = self.tx.send(AudioCommand::Shutdown);
+        self.send_command(AudioCommand::Shutdown);
         let _ = self.midi_out_ctrl.send(MidiOutControl::Shutdown);
     }
 }
@@ -680,7 +796,8 @@ impl Drop for AudioEngine {
 fn try_open_cpal_stream(
     clock: Arc<SharedClock>,
     midi_out_tx: Option<SyncSender<MidiOutMsg>>,
-) -> Option<(Stream, Sender<AudioCommand>, String)> {
+    retired_tx: SpscProducer<RetiredAudioPayload>,
+) -> Option<(Stream, SpscProducer<AudioCommand>, u32, String)> {
     let host = cpal::default_host();
     let device = host.default_output_device()?;
     let supported = device.default_output_config().ok()?;
@@ -689,10 +806,16 @@ fn try_open_cpal_stream(
     let sample_format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
 
-    let (tx, rx) = mpsc::channel();
-    let mut kernel = AudioKernel::new_with_midi_out(sample_rate, clock, midi_out_tx);
+    let (tx, rx) = spsc_ring::<AudioCommand>(256);
+    let err_clock = clock.clone();
+    let mut kernel =
+        AudioKernel::new_with_channels(sample_rate, clock, midi_out_tx, Some(retired_tx));
 
-    let err_fn = |_err| {};
+    let err_fn = move |err| {
+        if !err_clock.mark_stream_error() {
+            eprintln!("tacet-audio stream error: {err}");
+        }
+    };
     let stream = match sample_format {
         SampleFormat::F32 => device.build_output_stream(
             config,
@@ -780,5 +903,5 @@ fn try_open_cpal_stream(
 
     stream.play().ok()?;
     let label = format!("Built-in Piano ({sample_rate}Hz)");
-    Some((stream, tx, label))
+    Some((stream, tx, sample_rate, label))
 }

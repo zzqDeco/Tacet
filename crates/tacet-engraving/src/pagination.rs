@@ -1,5 +1,7 @@
 //! A4 / US Letter multi-page layout engine for print preview and publication-grade PDF export.
 
+use std::sync::Arc;
+
 use tacet_ir::ScoreDocument;
 
 use crate::jianpu_layout::engrave_score_with_options;
@@ -52,7 +54,7 @@ pub struct EngravedPage {
     pub height_pt: f32,
     pub margin_pt: f32,
     pub pt_per_sp: f32,
-    pub systems: Vec<(f32, EngravedSystem)>,
+    pub systems: Vec<(f32, Arc<EngravedSystem>)>,
 }
 
 /// Engraves and paginates `doc` into discrete A4 / US Letter pages with balanced vertical spacing.
@@ -99,8 +101,8 @@ pub fn paginate_score_with_options(
     let footer_pt = 28.0f32;
     let sys_gap_pt = 16.0f32;
 
-    let mut raw_pages: Vec<Vec<(f32, EngravedSystem)>> = Vec::new();
-    let mut cur_systems: Vec<(f32, EngravedSystem)> = Vec::new();
+    let mut raw_pages: Vec<Vec<(f32, Arc<EngravedSystem>)>> = Vec::new();
+    let mut cur_systems: Vec<(f32, Arc<EngravedSystem>)> = Vec::new();
     let mut cur_y = cfg.margin_pt + first_header_pt;
     let mut page_limit_y = height_pt - cfg.margin_pt - footer_pt;
 

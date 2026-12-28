@@ -4,6 +4,7 @@ pub mod engine;
 pub mod midi;
 pub mod recorder;
 pub mod scheduler;
+pub(crate) mod spsc;
 pub mod synth;
 pub mod wav;
 

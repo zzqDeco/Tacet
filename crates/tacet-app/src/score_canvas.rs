@@ -7,7 +7,8 @@ use gpui::{
     Pixels, Point, SharedString, Style, TextAlign, TextRun, Window,
 };
 use tacet_engraving::{
-    outline_smufl_glyph, DrawPrimitive, EngravedSystem, MusicFontTheme, PathCmdSp, RectSp,
+    with_smufl_unit_outline, DrawPrimitive, EngravedSystem, MusicFontTheme, PathCmdSp, PointSp,
+    RectSp,
 };
 use tacet_ir::EventId;
 
@@ -67,6 +68,41 @@ impl ScoreSystemElement {
                         self.sp_to_point(origin, ctrl1.x, ctrl1.y),
                         self.sp_to_point(origin, ctrl2.x, ctrl2.y),
                     );
+                }
+                PathCmdSp::Close => builder.close(),
+            }
+        }
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+    }
+
+    fn paint_scaled_commands(
+        &self,
+        origin: Point<Pixels>,
+        pos_sp: PointSp,
+        glyph_scale: f32,
+        unit_commands: &[PathCmdSp],
+        color: Hsla,
+        window: &mut Window,
+    ) {
+        let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+            fill_rule: FillRule::NonZero,
+        }));
+        let map = |p: PointSp| {
+            self.sp_to_point(
+                origin,
+                pos_sp.x + p.x * glyph_scale,
+                pos_sp.y + p.y * glyph_scale,
+            )
+        };
+        for cmd in unit_commands {
+            match *cmd {
+                PathCmdSp::MoveTo(p) => builder.move_to(map(p)),
+                PathCmdSp::LineTo(p) => builder.line_to(map(p)),
+                PathCmdSp::CubicTo { ctrl1, ctrl2, to } => {
+                    // Verified gpui 0.3.0 parameter order: (to, control_a, control_b).
+                    builder.cubic_bezier_to(map(to), map(ctrl1), map(ctrl2));
                 }
                 PathCmdSp::Close => builder.close(),
             }
@@ -222,11 +258,16 @@ impl Element for ScoreSystemElement {
                     } else {
                         self.palette.color_for_role(*role)
                     };
-                    if let Some(commands) =
-                        outline_smufl_glyph(self.font_theme, *codepoint, *pos_sp, *glyph_scale)
-                    {
-                        self.paint_commands(origin, &commands, color, window);
-                    }
+                    let _ = with_smufl_unit_outline(self.font_theme, *codepoint, |unit_cmds| {
+                        self.paint_scaled_commands(
+                            origin,
+                            *pos_sp,
+                            *glyph_scale,
+                            unit_cmds,
+                            color,
+                            window,
+                        );
+                    });
                 }
                 DrawPrimitive::TextLabel {
                     pos_sp,

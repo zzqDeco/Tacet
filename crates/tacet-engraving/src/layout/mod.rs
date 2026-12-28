@@ -4,6 +4,7 @@ mod multirest;
 mod sizing;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use num_rational::Ratio;
 use smufl::Glyph;
@@ -134,7 +135,7 @@ pub fn engrave_score_with_mm_rests(
         if collapse_multimeasure_rests && doc.parts.len() == 1 {
             collapse_mm_rests_in_system(doc, &mut sys);
         }
-        systems.push(sys);
+        systems.push(Arc::new(sys));
     }
 
     EngravedScore {
@@ -160,7 +161,7 @@ pub struct IncrementalEngraveCache {
     sized_measures: Vec<MeasureSizing>,
     measure_start_quarters: Vec<f64>,
     system_ranges: Vec<std::ops::Range<usize>>,
-    systems: Vec<EngravedSystem>,
+    systems: Vec<Arc<EngravedSystem>>,
 }
 
 impl IncrementalEngraveCache {
@@ -259,7 +260,7 @@ pub fn engrave_score_incremental(
                     if collapse_multimeasure_rests && part_count == 1 {
                         collapse_mm_rests_in_system(doc, &mut sys);
                     }
-                    cache.systems[sys_idx] = sys;
+                    cache.systems[sys_idx] = Arc::new(sys);
                 }
             }
             cache.measure_digests = new_digests;
@@ -306,7 +307,7 @@ pub fn engrave_score_incremental(
         if collapse_multimeasure_rests && part_count == 1 {
             collapse_mm_rests_in_system(doc, &mut sys);
         }
-        systems.push(sys);
+        systems.push(Arc::new(sys));
     }
 
     cache.font_theme = Some(font_theme);
