@@ -1361,7 +1361,7 @@ impl TacetStudio {
                     self.preview_active_note(pitch.to_midi());
                 }
             }
-            self.refresh_inline_ribbon(window, cx, false);
+            self.sync_ribbon_highlighting_selected_event(false, window, cx);
             cx.notify();
         }
     }
@@ -1597,6 +1597,7 @@ impl TacetStudio {
         part_idx: usize,
         measure_idx: usize,
         event_id: tacet_ir::EventId,
+        forward: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1619,7 +1620,14 @@ impl TacetStudio {
                 .iter()
                 .position(|&d| d == cur_denom)
                 .unwrap_or(0);
-            let next_denom = DURATION_CYCLE_DENOMS[(pos + 1) % DURATION_CYCLE_DENOMS.len()];
+            let next_pos = if forward {
+                (pos + 1) % DURATION_CYCLE_DENOMS.len()
+            } else if pos == 0 {
+                DURATION_CYCLE_DENOMS.len() - 1
+            } else {
+                pos - 1
+            };
+            let next_denom = DURATION_CYCLE_DENOMS[next_pos];
             let new_duration = duration_from_denom_and_dots(next_denom, cur_dots);
             let tx = ScoreTransaction::new(
                 format!("Duration 1/{next_denom}"),
@@ -1648,7 +1656,275 @@ impl TacetStudio {
             if let Some(m) = midi_opt {
                 self.preview_active_note(m);
             }
-            self.sync_inline_from_ir(window, cx);
+            if self.canvas_focus.is_focused(window) {
+                self.sync_ribbon_highlighting_selected_event(false, window, cx);
+            } else {
+                self.sync_inline_from_ir(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn transpose_selection_chromatic(
+        &mut self,
+        semitones: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let has_range = self.active_tab().range_anchor.is_some();
+        let transposed = if has_range {
+            let tab = self.active_tab_mut();
+            let part_idx = tab.selection.part_idx;
+            let voice_idx = tab.selection.voice_idx;
+            let range = tab.selected_measure_range();
+            let mut ops = Vec::new();
+            let mut preview_pitch = None;
+            for m_idx in range {
+                let Some(measure) = tab
+                    .document
+                    .parts
+                    .get(part_idx)
+                    .and_then(|p| p.measures.get(m_idx))
+                else {
+                    continue;
+                };
+                let Some(voice) = measure.voices.get(voice_idx) else {
+                    continue;
+                };
+                let measure_id = measure.id;
+                let key = tab.document.effective_key(part_idx, m_idx);
+                for &ev_id in &voice.events {
+                    let Some(ev) = tab.document.events.get(ev_id) else {
+                        continue;
+                    };
+                    match &ev.kind {
+                        EventKind::Note(note) => {
+                            let new_pitch = note.pitch.transpose_chromatic(semitones, key);
+                            if preview_pitch.is_none() {
+                                preview_pitch = Some(new_pitch);
+                            }
+                            ops.push(ScoreOp::MutatePitch {
+                                measure: measure_id,
+                                event: ev_id,
+                                note_idx: 0,
+                                new_pitch,
+                            });
+                        }
+                        EventKind::Chord(notes) => {
+                            for (note_idx, note) in notes.iter().enumerate() {
+                                let new_pitch = note.pitch.transpose_chromatic(semitones, key);
+                                if preview_pitch.is_none() {
+                                    preview_pitch = Some(new_pitch);
+                                }
+                                ops.push(ScoreOp::MutatePitch {
+                                    measure: measure_id,
+                                    event: ev_id,
+                                    note_idx,
+                                    new_pitch,
+                                });
+                            }
+                        }
+                        EventKind::Rest => {}
+                    }
+                }
+            }
+            if ops.is_empty() {
+                None
+            } else {
+                let tx = ScoreTransaction::new(
+                    "Chromatic transpose range",
+                    EditOrigin::CanvasInteraction,
+                    ops,
+                );
+                if tab.apply_transaction(tx) {
+                    preview_pitch
+                } else {
+                    None
+                }
+            }
+        } else {
+            let Some(ev_id) = self.active_selected_event_id() else {
+                return;
+            };
+            let tab = self.active_tab_mut();
+            let Some(measure) = tab
+                .document
+                .parts
+                .get(tab.selection.part_idx)
+                .and_then(|p| p.measures.get(tab.selection.measure_idx))
+            else {
+                return;
+            };
+            let measure_id = measure.id;
+            let key = tab
+                .document
+                .effective_key(tab.selection.part_idx, tab.selection.measure_idx);
+            let Some(ev) = tab.document.events.get(ev_id) else {
+                return;
+            };
+            let mut ops = Vec::new();
+            let mut preview_pitch = None;
+            match &ev.kind {
+                EventKind::Note(note) => {
+                    let new_pitch = note.pitch.transpose_chromatic(semitones, key);
+                    preview_pitch = Some(new_pitch);
+                    ops.push(ScoreOp::MutatePitch {
+                        measure: measure_id,
+                        event: ev_id,
+                        note_idx: 0,
+                        new_pitch,
+                    });
+                }
+                EventKind::Chord(notes) => {
+                    for (note_idx, note) in notes.iter().enumerate() {
+                        let new_pitch = note.pitch.transpose_chromatic(semitones, key);
+                        if preview_pitch.is_none() {
+                            preview_pitch = Some(new_pitch);
+                        }
+                        ops.push(ScoreOp::MutatePitch {
+                            measure: measure_id,
+                            event: ev_id,
+                            note_idx,
+                            new_pitch,
+                        });
+                    }
+                }
+                EventKind::Rest => return,
+            }
+            let desc = preview_pitch
+                .map(|p| format!("Chromatic transpose -> {p}"))
+                .unwrap_or_else(|| "Chromatic transpose".to_owned());
+            let tx = ScoreTransaction::new(desc, EditOrigin::CanvasInteraction, ops);
+            if tab.apply_transaction(tx) {
+                preview_pitch
+            } else {
+                None
+            }
+        };
+        if let Some(new_pitch) = transposed {
+            self.sync_after_mutation(window);
+            self.preview_active_note(new_pitch.to_midi());
+            if self.canvas_focus.is_focused(window) {
+                self.sync_ribbon_highlighting_selected_event(false, window, cx);
+            } else {
+                self.sync_inline_from_ir(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Converts the selected note (preserving its exact duration) or selected measure range
+    /// into clean rests without altering measure rhythm or ribbon spacing.
+    pub(super) fn clear_selection_to_rest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_range = self.active_tab().range_anchor.is_some();
+        let mutated = if has_range {
+            let range = self.active_tab().selected_measure_range();
+            let tab = self.active_tab_mut();
+            let p_idx = tab.selection.part_idx;
+            let v_idx = tab.selection.voice_idx;
+            let mut ops = Vec::new();
+            for m_idx in range {
+                if let Some(m) = tab
+                    .document
+                    .parts
+                    .get(p_idx)
+                    .and_then(|p| p.measures.get(m_idx))
+                {
+                    let time = tab.document.effective_time(p_idx, m_idx);
+                    ops.push(ScoreOp::PatchMeasureVoice {
+                        measure: m.id,
+                        voice_idx: v_idx,
+                        specs: vec![VoiceEventSpec::simple(
+                            None,
+                            time.measure_duration(),
+                            0,
+                            EventKind::Rest,
+                        )],
+                    });
+                }
+            }
+            if ops.is_empty() {
+                false
+            } else {
+                tab.apply_transaction(ScoreTransaction::new(
+                    "Clear measures to rests",
+                    EditOrigin::CanvasInteraction,
+                    ops,
+                ))
+            }
+        } else {
+            let tab = self.active_tab_mut();
+            let p_idx = tab.selection.part_idx;
+            let m_idx = tab.selection.measure_idx;
+            let v_idx = tab.selection.voice_idx;
+            let Some(target_idx) = tab.selection.event_idx else {
+                return;
+            };
+            let Some(measure) = tab
+                .document
+                .parts
+                .get(p_idx)
+                .and_then(|p| p.measures.get(m_idx))
+            else {
+                return;
+            };
+            let measure_id = measure.id;
+            let Some(voice) = measure.voices.get(v_idx) else {
+                return;
+            };
+            if target_idx >= voice.events.len() {
+                return;
+            }
+            let target_id = voice.events[target_idx];
+            if matches!(
+                tab.document.events.get(target_id).map(|e| &e.kind),
+                Some(EventKind::Rest)
+            ) {
+                return;
+            }
+            let mut specs = Vec::with_capacity(voice.events.len());
+            for (idx, &ev_id) in voice.events.iter().enumerate() {
+                let Some(ev) = tab.document.events.get(ev_id) else {
+                    continue;
+                };
+                if idx == target_idx {
+                    let mut spec =
+                        VoiceEventSpec::simple(Some(ev_id), ev.duration, ev.dots, EventKind::Rest);
+                    spec.tie_to_next = Some(false);
+                    spec.slur = Some(tacet_ir::SlurRole::None);
+                    spec.articulations = Some(ArticulationSet::empty());
+                    spec.ornaments = Some(tacet_ir::OrnamentSet::empty());
+                    spec.grace_notes = Some(Vec::new());
+                    spec.dynamic = Some(None);
+                    specs.push(spec);
+                } else {
+                    specs.push(VoiceEventSpec {
+                        preserve_id: Some(ev_id),
+                        duration: ev.duration,
+                        dots: ev.dots,
+                        kind: ev.kind.clone(),
+                        tie_to_next: Some(ev.tie_to_next),
+                        slur: Some(ev.slur),
+                        articulations: Some(ev.articulations),
+                        ornaments: Some(ev.ornaments),
+                        grace_notes: Some(ev.grace_notes.clone()),
+                        dynamic: Some(ev.dynamic),
+                    });
+                }
+            }
+            tab.apply_transaction(ScoreTransaction::new(
+                "Convert note to rest",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::PatchMeasureVoice {
+                    measure: measure_id,
+                    voice_idx: v_idx,
+                    specs,
+                }],
+            ))
+        };
+        if mutated {
+            self.sync_after_mutation(window);
+            self.sync_ribbon_highlighting_selected_event(false, window, cx);
             cx.notify();
         }
     }
@@ -1806,7 +2082,11 @@ impl TacetStudio {
         if let Some(new_pitch) = transposed {
             self.sync_after_mutation(window);
             self.preview_active_note(new_pitch.to_midi());
-            self.sync_inline_from_ir(window, cx);
+            if self.canvas_focus.is_focused(window) {
+                self.sync_ribbon_highlighting_selected_event(false, window, cx);
+            } else {
+                self.sync_inline_from_ir(window, cx);
+            }
             cx.notify();
         }
     }

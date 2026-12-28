@@ -14,6 +14,17 @@ use tacet_ir::EventId;
 
 use crate::theme::{prefers_serif_latin, ThemePalette};
 
+/// Translucent hover ghost notehead preview shown over rests/staff lines before click-to-insert.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GhostNotePreview {
+    pub system_idx: usize,
+    pub x_sp: f32,
+    pub y_sp: f32,
+    pub staff_top_y_sp: f32,
+    pub staff_pos: i32,
+    pub denom: u32,
+}
+
 /// Custom GPUI Element rendering one `EngravedSystem` at 120 FPS with pixel-snapped staves,
 /// exact OpenType SMuFL `FillRule::NonZero` vector outlines, GPU vector paths, and live cursor halos.
 pub struct ScoreSystemElement {
@@ -25,6 +36,8 @@ pub struct ScoreSystemElement {
     pub selected_measure_frames: Vec<RectSp>,
     pub active_note_id: Option<EventId>,
     pub playback_cursor_sp: Option<RectSp>,
+    pub ghost_note: Option<GhostNotePreview>,
+    pub drag_pitch_badge: Option<(EventId, String)>,
     pub system_bounds_sink: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
 }
 
@@ -323,7 +336,106 @@ impl Element for ScoreSystemElement {
             }
         }
 
-        // 4. Smooth animated playback cursor bar when playing inside this system.
+        // 4. Translucent hover ghost notehead + ledger lines when hovering over a rest/staff slot.
+        if let Some(g) = self.ghost_note {
+            if g.system_idx == self.system.system_idx {
+                let ledger_color = self.palette.accent.opacity(0.32);
+                let ledger_h = 0.12;
+                let ledger_x = g.x_sp - 0.32;
+                let ledger_w = 1.85;
+                if g.staff_pos <= -2 {
+                    let mut pos = -2;
+                    while pos >= g.staff_pos {
+                        let ly = g.staff_top_y_sp + (8 - pos) as f32 * 0.5;
+                        let r = self.sp_to_bounds(
+                            origin,
+                            RectSp::new(ledger_x, ly - ledger_h * 0.5, ledger_w, ledger_h),
+                        );
+                        window.paint_quad(fill(r, ledger_color));
+                        pos -= 2;
+                    }
+                } else if g.staff_pos >= 10 {
+                    let mut pos = 10;
+                    while pos <= g.staff_pos {
+                        let ly = g.staff_top_y_sp + (8 - pos) as f32 * 0.5;
+                        let r = self.sp_to_bounds(
+                            origin,
+                            RectSp::new(ledger_x, ly - ledger_h * 0.5, ledger_w, ledger_h),
+                        );
+                        window.paint_quad(fill(r, ledger_color));
+                        pos += 2;
+                    }
+                }
+                let codepoint = match g.denom {
+                    1 => '\u{E0A2}',
+                    2 => '\u{E0A3}',
+                    _ => '\u{E0A4}',
+                };
+                let _ = with_smufl_unit_outline(self.font_theme, codepoint, |unit_cmds| {
+                    self.paint_scaled_commands(
+                        origin,
+                        PointSp::new(g.x_sp, g.y_sp),
+                        1.0,
+                        unit_cmds,
+                        self.palette.accent.opacity(0.36),
+                        window,
+                    );
+                });
+            }
+        }
+
+        // 5. Floating live pitch pill beside the dragged notehead during vertical drag.
+        if let Some((drag_ev_id, ref badge_text)) = self.drag_pitch_badge {
+            if let Some(note_rect) = self.system.event_bounds(drag_ev_id) {
+                let label: SharedString = badge_text.clone().into();
+                let font_size = px(11.0);
+                let run = TextRun {
+                    len: label.len(),
+                    font: Font {
+                        family: "Menlo".into(),
+                        weight: FontWeight::BOLD,
+                        style: FontStyle::Normal,
+                        ..Default::default()
+                    },
+                    color: self.palette.accent,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = window
+                    .text_system()
+                    .shape_line(label, font_size, &[run], None);
+                let pad_x = px(5.0);
+                let pad_y = px(2.0);
+                let pill_w = shaped.width + pad_x * 2.0;
+                let pill_h = (shaped.ascent + shaped.descent) + pad_y * 2.0;
+                let nb = self.sp_to_bounds(origin, note_rect);
+                let max_x = (bounds.right() - pill_w - px(2.0)).max(bounds.left());
+                let px_x = (nb.right() + px(6.0)).clamp(bounds.left(), max_x);
+                let max_y = (bounds.bottom() - pill_h - px(2.0)).max(bounds.top());
+                let px_y = (nb.top() - px(4.0)).clamp(bounds.top(), max_y);
+                let pill_bounds = Bounds::new(point(px_x, px_y), size(pill_w, pill_h));
+                window.paint_quad(quad(
+                    pill_bounds,
+                    Corners::all(px(4.0)),
+                    self.palette.chrome_bg,
+                    Edges::all(px(1.0)),
+                    self.palette.accent.opacity(0.85),
+                    Default::default(),
+                ));
+                let lh = shaped.ascent + shaped.descent;
+                let _ = shaped.paint(
+                    point(px_x + pad_x, px_y + pad_y),
+                    lh,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
+
+        // 6. Smooth animated playback cursor bar when playing inside this system.
         if let Some(cur_sp) = self.playback_cursor_sp {
             let b = self.sp_to_bounds(origin, cur_sp);
             window.paint_quad(quad(

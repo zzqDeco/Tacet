@@ -933,6 +933,8 @@ impl TacetStudio {
                                 selected_measure_frames: Vec::new(),
                                 active_note_id: None,
                                 playback_cursor_sp: None,
+                                ghost_note: None,
+                                drag_pitch_badge: None,
                                 system_bounds_sink: preview_sink.clone(),
                             })
                     })
