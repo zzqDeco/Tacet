@@ -242,7 +242,7 @@ table = [
     ["Tab Strip", "Work across multiple open scores. Unsaved edits show a ● dot that clears automatically if you undo back to the saved state."],
     ["Engraved Sheet", "Embedded Bravura and Petaluma SMuFL vector fonts. Edit directly by clicking/dragging the score or via keyboard shortcuts."],
     ["Focus Mode (⇧⌘F)", "Hides tabs and footer for pure edge-to-edge sheet music. Press Esc or ⇧⌘F to exit."],
-    ["Source View (⌘/)", "Projects every measure in your active authoring dialect. Click any row to jump back to live engraving."],
+    ["Source View (⌘/)", "Projects every measure in your active dialect. Click any row to edit in place (Tab/Enter advances rows), or double-click to jump back to live engraving."],
     ["File Drawer (⌘B)", "Hidden by default; press ⌘B to browse open tabs, recent files, and starter templates."],
 ]
 
@@ -264,9 +264,10 @@ paragraphs = [
     "Every notehead and measure on the engraved paper responds directly to pointer interactions. Every gesture records an atomic undoable transaction (⌘Z / ⇧⌘Z) and keeps the inline text synchronized.",
 ]
 table = [
-    ["Left-Click Note", "Selects the note, plays a piano preview, and opens the inline input aligned to that note's token."],
-    ["Vertical Drag Note", "Scrubs pitch diatonically step-by-step in the active key with live engraving and audio preview."],
-    ["Right-Click Note", "Cycles base rhythmic duration: Quarter → Eighth → Half → Sixteenth → Whole (preserving dots)."],
+    ["Left-Click Note", "Selects the note on canvas (with instant single-key editing: ↑/↓ diatonic, ⇧↑/⇧↓ chromatic, 1/2/4/8/6 duration, Backspace to rest, Space to play, Enter to edit token in ribbon)."],
+    ["Hover & Click Rest / Staff", "Shows a translucent ghost notehead + ledger lines at the cursor pitch; clicking inserts a note and automatically splits any longer rest."],
+    ["Vertical Drag Note", "Scrubs pitch diatonically in the active key with a live pitch badge; hold ⌥ or ⇧ while dragging for chromatic semitones."],
+    ["Right-Click Note", "Cycles base rhythmic duration forward (Quarter → 8th → Half → 16th → Whole); ⇧ + Right-Click cycles backward."],
     ["Double-Click Note", "Toggles dotted duration (.) on the clicked note."],
     ["⌥ + Left-Click Note", "Toggles a tie (~) to the following note."],
     ["Click Empty Measure", "Focuses that bar and opens its inline measure input."],
@@ -306,8 +307,8 @@ table = [
     ["3{c8 d e} / 5{c16 d e f g}", "Triplets, quintuplets, and arbitrary tuplet groups."],
     ["|: / :| / [1. / [2.", "Repeat barlines and 1st/2nd volta endings (honored in playback & cursor)."],
     ["-. / -> / -- / -^ & \\pp..\\ff", "Staccato, accent, tenuto, marcato articulations and dynamics."],
-    ["| or Tab or Enter", "Jump to next measure; auto-splits & ties overflow, and auto-appends at the end."],
-    ["⇧Tab", "Jump to previous measure."],
+    ["| or Tab or Enter", "Jump to next measure (blank bars open empty so you can type immediately); auto-splits & ties overflow, and pastes `|`-separated bars atomically."],
+    ["← / → / ⇧Tab & ⌃↑ / ⌃↓", "Glide across barlines at buffer edges (empty ⌫ steps back), jump previous bar (⇧Tab), switch staves (⌃↑/⌃↓ or ⌥⌘↑/⌥⌘↓), or audition (⇧Space)."],
 ]
 code_example = """M1: [Am7] r4 e4/4( f# g)   |   M2: [D7] c'2. b8 a
 M3: [Gmaj7] b2 g4 e        |   M4: [Cmaj7] a1"""
@@ -376,7 +377,7 @@ table = [
     [".musicxml / .mxl (MusicXML 4.0)", "Bidirectional import (⌘O) and export including compressed .mxl packages for Finale/Sibelius/MuseScore."],
     [".mid / .midi (Standard MIDI)", "Format 0/1 export and smart binary/triplet quantized import."],
     [".pdf (Paginated Vector A4)", "Export via ⌘P or --export-pdf with Flate-compressed SMuFL vectors, Type1 serif text, and system CJK outlines. Toggle in-app A4 preview with ⌥⌘P."],
-    [".wav & .sf2 (Audio & SoundFont)", "Offline 16-bit stereo WAV export via ⌥⌘E or --export-wav; load custom .sf2 SoundFonts or reset to built-in piano from the Playback menu."],
+    [".wav & .sf2 (Audio & SoundFont)", "Offline 16-bit stereo WAV export via ⌥⌘W or --export-wav; load custom .sf2 SoundFonts or reset to built-in piano from the Playback menu."],
 ]
 code_example = """# Launch with a score file or explicit locale (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
 tacet score.tacet --lang en-US
@@ -405,7 +406,7 @@ table = [
     ["⌘S / ⇧⌘S", "Save / Save As…"],
     ["⌘E / ⇧⌘E", "Export Vector SVG / Export ABC"],
     ["⌘P / ⌥⌘P", "Export Vector PDF / Toggle Paginated A4 Preview"],
-    ["⌥⌘E", "Export 16-bit Stereo WAV"],
+    ["⌥⌘W", "Export 16-bit Stereo WAV"],
     ["⌥⌘R", "Reveal active file in Finder"],
     ["⌘W", "Close active tab"],
     ["⌃Tab / ⇧⌘]", "Next open tab"],
@@ -432,14 +433,16 @@ table = [
     ["⌃⌥↑ / ⌃⌥↓", "Shift key signature +♯ / +♭ around circle of fifths"],
     ["⌃⌥M", "Cycle time signature (4/4, 3/4, 2/4, 6/8, 12/8, 5/4)"],
     ["⌃⌥= / ⌃⌥-", "Increase / decrease tempo by 4 BPM"],
+    ["↑ / ↓ & ⇧↑ / ⇧↓", "On canvas: transpose note diatonically / chromatically (±1 semitone); ⌫ converts note to rest"],
+    ["⌃↑ / ⌃↓ (⌥⌘↑ / ⌥⌘↓)", "Switch active staff part up / down in the same measure"],
     ["← / → & [ / ]", "Navigate notes and measures on canvas"],
-    ["Enter / Esc", "Open inline input / Dismiss modal, ribbon, or Focus Mode"],
+    ["Enter / Esc", "Edit highlighted token in ribbon / Dismiss modal, ribbon, or Focus Mode"],
 ]
 
 [[manual.sections]]
 heading = "Authoring, View, Playback & App"
 table = [
-    ["⌘↵ / Space", "Play / Stop from active measure"],
+    ["⌘↵ / Space / ⇧Space", "Play / Stop from active measure (⇧Space also auditions inside inline input)"],
     ["⇧⌘↵", "Play from Measure 1"],
     ["⌥⌘K", "Toggle woodblock metronome"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "Cycle or jump directly to Lily / Jianpu / Vim"],

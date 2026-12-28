@@ -136,8 +136,8 @@ fn main() -> anyhow::Result<()> {
     if ui_self_test {
         // Hard watchdog prevents CI or local self-tests from hanging indefinitely.
         std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            eprintln!("tacet ui-self-test FAILED: timed out after 30s");
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            eprintln!("tacet ui-self-test FAILED: timed out after 60s");
             std::process::exit(1);
         });
     }

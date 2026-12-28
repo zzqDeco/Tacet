@@ -22,6 +22,7 @@ impl TacetStudio {
     pub(crate) fn new_blank_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.audio.stop();
         self.header_edit = None;
+        self.reset_canvas_transient_state();
         self.status_toast.clear();
         let id = self.next_tab_id;
         self.next_tab_id += 1;
@@ -51,6 +52,7 @@ impl TacetStudio {
         }
         self.audio.stop();
         self.header_edit = None;
+        self.reset_canvas_transient_state();
         self.status_toast.clear();
         let doc = match preset {
             SamplePreset::BlankScore => ScoreDocument::sample_blank_lead_sheet(),
@@ -78,6 +80,7 @@ impl TacetStudio {
     ) {
         self.audio.stop();
         self.header_edit = None;
+        self.reset_canvas_transient_state();
         let doc = match preset {
             SamplePreset::BlankScore => ScoreDocument::sample_blank_lead_sheet(),
             SamplePreset::AutumnLeaves => ScoreDocument::sample_autumn_leaves_etude(),
@@ -103,8 +106,7 @@ impl TacetStudio {
         }
         self.audio.stop();
         self.header_edit = None;
-        self.active_drag = None;
-        self.hover_ghost = None;
+        self.reset_canvas_transient_state();
         self.status_toast.clear();
         self.active_tab_idx = idx;
         let should_focus = !self.source_view_mode
@@ -173,6 +175,7 @@ impl TacetStudio {
         let doc = load_score_from_path(&canonical)?;
         self.audio.stop();
         self.header_edit = None;
+        self.reset_canvas_transient_state();
         self.status_toast.clear();
         let id = self.next_tab_id;
         self.next_tab_id += 1;

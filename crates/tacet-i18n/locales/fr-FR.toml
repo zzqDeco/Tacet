@@ -242,7 +242,7 @@ table = [
     ["Barre d'onglets", "Travaillez sur plusieurs partitions simultanément. Un point ● signale les modifications non enregistrées et disparaît dès que vous annulez jusqu'à l'état enregistré."],
     ["Feuille gravée", "Polices vectorielles SMuFL Bravura et Petaluma intégrées. Toute l'édition se fait directement sur la partition ou au clavier."],
     ["Mode concentration (⇧⌘F)", "Masque les onglets et le pied de page pour écrire sur une page immaculée. Appuyez sur Esc ou ⇧⌘F pour quitter."],
-    ["Vue source (⌘/)", "Projette chaque mesure selon votre dialecte actif. Cliquez une ligne pour revenir à la gravure en direct."],
+    ["Vue source (⌘/)", "Projette chaque mesure selon votre dialecte actif. Cliquez une ligne pour éditer sur place (Tab/Entrée passe à la suivante), double-cliquez pour revenir à la portée."],
     ["Panneau des fichiers (⌘B)", "Masqué par défaut ; appuyez sur ⌘B pour parcourir onglets ouverts, fichiers récents et modèles."],
 ]
 
@@ -264,9 +264,10 @@ paragraphs = [
     "Chaque tête de note et chaque mesure répond directement aux clics, glissements et modificateurs. Chaque geste est atomique dans l'historique d'annulation (⌘Z / ⇧⌘Z) et synchronisé avec la saisie en ligne.",
 ]
 table = [
-    ["Clic gauche sur une note", "Sélectionne la note, joue un aperçu au piano et ouvre la saisie en ligne sur le jeton correspondant."],
-    ["Glisser verticalement", "Transpose diatoniquement note par note dans la tonalité active avec gravure et écoute en direct."],
-    ["Clic droit sur une note", "Fait défiler la durée de base : noire → croche → blanche → double-croche → ronde (point conservé)."],
+    ["Clic gauche sur une note", "Sélectionne la note et surligne son jeton avec édition directe au clavier (↑/↓ diatonique, ⇧↑/⇧↓ chromatique, 1/2/4/8/6 durée, ⌫ silence, Espace lecture, Entrée édition texte)."],
+    ["Survol et clic sur silence / portée", "Affiche une tête fantôme et lignes supplémentaires à la hauteur pointée ; le clic insère la note et découpe le reste du silence."],
+    ["Glisser verticalement", "Transpose diatoniquement avec étiquette de hauteur en direct ; maintenez ⌥ ou ⇧ pour transposer par demi-tons chromatiques."],
+    ["Clic droit sur une note", "Fait défiler la durée de base (noire → croche → blanche → double-croche → ronde) ; ⇧ + clic droit inverse le sens."],
     ["Double-clic sur une note", "Active ou retire le point de prolongation (.)."],
     ["⌥ + clic gauche", "Active ou retire une liaison de prolongation (~) vers la note suivante."],
     ["Clic dans une mesure vide", "Sélectionne la mesure et ouvre sa barre de saisie en ligne."],
@@ -306,8 +307,8 @@ table = [
     ["3{c8 d e} / 5{c16 d e f g}", "Triolets, quintolets et groupes irréguliers."],
     ["|: / :| / [1. / [2.", "Barres de reprise et boîtes 1 / 2 (suivies à la lecture et au curseur)."],
     ["-. / -> / -- / -^ et \\pp..\\ff", "Articulations (staccato, accent, tenuto, marcato) et nuances."],
-    ["| ou Tab ou Entrée", "Passe à la mesure suivante (découpe/lie tout débordement et ajoute une mesure en fin de partition)."],
-    ["⇧Tab", "Revient à la mesure précédente."],
+    ["| ou Tab ou Entrée", "Passe à la mesure suivante (les mesures vierges s'ouvrent vides pour saisir immédiatement) ; colle plusieurs mesures séparées par `|` en une opération atomique."],
+    ["← / → / ⇧Tab et ⌃↑ / ⌃↓", "Traverse les barres de mesure aux extrémités (⌫ vide recule), ⌃↑/⌃↓ (⌥⌘↑/⌥⌘↓) change de portée, ⇧Espace écoute en cours de saisie."],
 ]
 code_example = """M1: [Am7] r4 e4/4( f# g)   |   M2: [D7] c'2. b8 a
 M3: [Gmaj7] b2 g4 e        |   M4: [Cmaj7] a1"""
@@ -376,7 +377,7 @@ table = [
     [".musicxml / .mxl (MusicXML 4.0)", "Import (⌘O) et export bidirectionnels incluant .mxl compressé (compatible Finale/Sibelius/MuseScore)."],
     [".mid / .midi (MIDI standard)", "Export Format 0/1 et import avec quantification binaire/triolet intelligente."],
     [".pdf (A4 vectoriel multipage)", "Export via ⌘P ou --export-pdf (vecteurs SMuFL compressés Flate + contours CJK système). Aperçu A4 via ⌥⌘P."],
-    [".wav et .sf2 (Audio & SoundFont)", "Export WAV stéréo 16 bits via ⌥⌘E ou --export-wav ; chargez un .sf2 ou revenez au piano intégré depuis Lecture."],
+    [".wav et .sf2 (Audio & SoundFont)", "Export WAV stéréo 16 bits via ⌥⌘W ou --export-wav ; chargez un .sf2 ou revenez au piano intégré depuis Lecture."],
 ]
 code_example = """# Ouvrir une partition ou forcer la langue (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
 tacet score.tacet --lang fr-FR
@@ -405,7 +406,7 @@ table = [
     ["⌘S / ⇧⌘S", "Enregistrer / Enregistrer sous…"],
     ["⌘E / ⇧⌘E", "Exporter SVG vectoriel / Exporter ABC"],
     ["⌘P / ⌥⌘P", "Exporter PDF vectoriel / Aperçu paginé A4"],
-    ["⌥⌘E", "Exporter WAV stéréo 16 bits"],
+    ["⌥⌘W", "Exporter WAV stéréo 16 bits"],
     ["⌥⌘R", "Afficher le fichier actif dans le Finder"],
     ["⌘W", "Fermer l'onglet actif"],
     ["⌃Tab / ⇧⌘]", "Onglet suivant"],
@@ -432,14 +433,16 @@ table = [
     ["⌃⌥↑ / ⌃⌥↓", "Décaler l'armure +♯ / +♭ dans le cycle des quintes"],
     ["⌃⌥M", "Changer le chiffrage (4/4, 3/4, 2/4, 6/8, 12/8, 5/4)"],
     ["⌃⌥= / ⌃⌥-", "Augmenter / diminuer le tempo de 4 BPM"],
+    ["↑ / ↓ et ⇧↑ / ⇧↓", "Sur la portée : transposition diatonique / chromatique (±1 demi-ton) ; ⌫ convertit en silence"],
+    ["⌃↑ / ⌃↓ (⌥⌘↑ / ⌥⌘↓)", "Changer de portée active vers le haut / bas dans la même mesure"],
     ["← / → et [ / ]", "Naviguer entre notes et mesures sur la portée"],
-    ["Entrée / Esc", "Ouvrir la saisie / Fermer fenêtre, ruban ou mode concentration"],
+    ["Entrée / Esc", "Éditer le jeton surligné / Fermer fenêtre, ruban ou mode concentration"],
 ]
 
 [[manual.sections]]
 heading = "Saisie, affichage, lecture et application"
 table = [
-    ["⌘↵ / Espace", "Lire / Arrêter depuis la mesure courante"],
+    ["⌘↵ / Espace / ⇧Espace", "Lire / Arrêter depuis la mesure courante (⇧Espace fonctionne aussi dans le ruban)"],
     ["⇧⌘↵", "Lire depuis la mesure 1"],
     ["⌥⌘K", "Activer / désactiver le métronome"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "Alterner ou choisir LilyPond / Jianpu / Vim"],

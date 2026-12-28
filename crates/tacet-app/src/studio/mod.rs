@@ -82,7 +82,7 @@ pub struct TacetStudio {
     pub(super) pending_scroll_to_selection: bool,
     pub(crate) system_origins: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
     pub(crate) last_paper_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
-    pub(super) active_drag: Option<ActiveNoteDrag>,
+    pub(crate) active_drag: Option<ActiveNoteDrag>,
     pub(crate) hover_ghost: Option<GhostNotePreview>,
 
     pub(crate) audio: AudioEngine,
@@ -550,6 +550,13 @@ impl TacetStudio {
         }
     }
 
+    pub(super) fn reset_canvas_transient_state(&mut self) {
+        self.active_drag = None;
+        self.hover_ghost = None;
+        self.pending_scroll_to_selection = false;
+        self.score_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+    }
+
     pub(super) fn next_paste_coalesce_key(&mut self) -> u64 {
         let nonce = self.next_paste_nonce;
         self.next_paste_nonce = self.next_paste_nonce.wrapping_add(1);
@@ -572,6 +579,7 @@ impl TacetStudio {
             return;
         }
         let cur = self.score_scroll_handle.offset();
+        let min_y = -self.score_scroll_handle.max_offset().y.max(px(0.0));
         let sys_bounds = self
             .system_origins
             .lock()
@@ -582,12 +590,12 @@ impl TacetStudio {
             let top_needed = sb.top() - px(28.0);
             if bottom_needed > vp.bottom() {
                 let delta = bottom_needed - vp.bottom();
-                self.score_scroll_handle
-                    .set_offset(point(cur.x, cur.y - delta));
+                let target_y = (cur.y - delta).clamp(min_y, px(0.0));
+                self.score_scroll_handle.set_offset(point(cur.x, target_y));
             } else if top_needed < vp.top() {
                 let delta = vp.top() - top_needed;
-                self.score_scroll_handle
-                    .set_offset(point(cur.x, (cur.y + delta).min(px(0.0))));
+                let target_y = (cur.y + delta).clamp(min_y, px(0.0));
+                self.score_scroll_handle.set_offset(point(cur.x, target_y));
             }
             self.pending_scroll_to_selection = false;
         } else if sys_idx + 1 == engraved.systems.len() && sys_idx > 0 {

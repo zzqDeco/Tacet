@@ -1488,11 +1488,250 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     !studio.read(cx).recorder.is_recording(),
                     "second ToggleMidiRecordAction must exit recording state",
                 );
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 17 midi record error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            // Stage 18: Dual-Workflow UX Overhaul verification
+            // (a) Blank tab opens with empty "" ribbon (no "r1") + atomic multi-measure `|` paste & single Undo
+            // (b) Direct click-on-rest pitched note insertion + canvas focus + ↑ diatonic / ⇧↑ chromatic / ⌫ rest
+            // (c) Live in-place editable Source View (`Cmd+/`)
+            cx.update(|window, cx| {
+                dispatch_studio_action(&studio, &NewTabAction, window, cx);
+                let st = studio.read(cx);
+                let buf = st.inline_input.read(cx).content.to_string();
+                assert_cond(
+                    buf.is_empty(),
+                    format!("new blank tab must open with empty ribbon buffer, got '{buf}'"),
+                );
+                assert_cond(
+                    st.active_tab()
+                        .document
+                        .is_untouched_placeholder_rest_measure(0, 0, 0),
+                    "new blank tab M1 IR must remain a clean full-measure rest",
+                );
+
+                // Multi-measure `|` paste across M1 and M2 (event flushes on cx.update exit)
+                let inline = st.inline_input.clone();
+                inline.update(cx, |inp, cx| {
+                    inp.replace_text_in_range(None, "c4 d e f | g4 a b c'", window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 18a blank & multi-bar paste error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            cx.update(|window, cx| {
+                {
+                    let tab = studio.read(cx).active_tab();
+                    let m1_len = tab.document.parts[0].measures[0].voices[0].events.len();
+                    let m2_len = tab.document.parts[0].measures[1].voices[0].events.len();
+                    assert_cond(
+                        m1_len == 4 && m2_len == 4,
+                        format!(
+                            "multi-measure `|` paste must populate 4 notes in both M1 and M2, got ({m1_len}, {m2_len})"
+                        ),
+                    );
+                }
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+                {
+                    let tab = studio.read(cx).active_tab();
+                    assert_cond(
+                        tab.document.is_untouched_placeholder_rest_measure(0, 0, 0)
+                            && tab.document.is_untouched_placeholder_rest_measure(0, 1, 0),
+                        "single Undo after multi-measure `|` paste must restore both M1 and M2 rests",
+                    );
+                }
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 18a verify & undo error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(70))
+                .await;
+
+            cx.update(|window, cx| {
+                // Hover & click M1 whole rest at top staff line (staff_pos = 8 -> F5) using
+                // system-local coordinates so this never triggers out-of-band Metal draws on
+                // headless CI runners.
+                let vp_w: f32 = window.viewport_size().width.into();
+                let engraved = studio.update(cx, |s, _| s.ensure_engraved(vp_w));
+                let (px_per_sp, ev0) = {
+                    let st = studio.read(cx);
+                    (
+                        st.px_per_sp,
+                        st.active_tab().document.parts[0].measures[0].voices[0].events[0],
+                    )
+                };
+                let frame = engraved.systems[0]
+                    .measure_frame(0, 0)
+                    .unwrap_or_else(|| fail("blank tab M1 measure_frame missing"));
+                let ev_rect = engraved.systems[0]
+                    .event_bounds(ev0)
+                    .unwrap_or_else(|| fail("blank tab M1 rest bounds missing"));
+                let local_rest_pt = point(
+                    px((ev_rect.x + ev_rect.w * 0.5) * px_per_sp),
+                    px(frame.staff_top_y_sp * px_per_sp),
+                );
+                studio.update(cx, |s, cx| {
+                    s.handle_system_hover(0, local_rest_pt, window, cx);
+                });
+                assert_cond(
+                    studio
+                        .read(cx)
+                        .hover_ghost
+                        .is_some_and(|g| g.staff_pos == 8),
+                    "hovering over M1 rest at top staff line must display F5 (staff_pos=8) ghost notehead",
+                );
+                studio.update(cx, |s, cx| {
+                    s.handle_system_click(0, local_rest_pt, 1, false, false, window, cx);
+                    s.active_drag = None;
+                });
+
+                {
+                    let st = studio.read(cx);
+                    assert_cond(
+                        st.canvas_focus.is_focused(window),
+                        "clicking rest to insert note must focus canvas_focus for direct single-key editing",
+                    );
+                    let m0 = &st.active_tab().document.parts[0].measures[0];
+                    assert_cond(
+                        m0.voices[0].events.len() >= 2,
+                        "clicking whole rest with quarter duration must split remaining rest beats",
+                    );
+                    let inserted_pitch = st.active_tab().document.events[m0.voices[0].events[0]]
+                        .kind
+                        .primary_pitch();
+                    assert_cond(
+                        inserted_pitch
+                            == Some(tacet_ir::Pitch::new(tacet_ir::DiatonicStep::F, 0, 5)),
+                        format!("clicking top treble line must insert F5, got {inserted_pitch:?}"),
+                    );
+                }
+
+                // Direct canvas single-key editing on clicked note: Up -> G5, Shift+Up -> G#5, Backspace -> Rest!
+                studio.update(cx, |s, cx| {
+                    s.handle_canvas_key_down(
+                        &KeyDownEvent {
+                            keystroke: Keystroke {
+                                modifiers: Modifiers::default(),
+                                key: "up".to_owned(),
+                                key_char: None,
+                            },
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+                {
+                    let tab = studio.read(cx).active_tab();
+                    let ev_id = tab.document.parts[0].measures[0].voices[0].events[0];
+                    assert_cond(
+                        tab.document.events[ev_id].kind.primary_pitch()
+                            == Some(tacet_ir::Pitch::new(tacet_ir::DiatonicStep::G, 0, 5)),
+                        "Up key on canvas must transpose F5 diatonically to G5",
+                    );
+                }
+                studio.update(cx, |s, cx| {
+                    s.handle_canvas_key_down(
+                        &KeyDownEvent {
+                            keystroke: Keystroke {
+                                modifiers: Modifiers {
+                                    shift: true,
+                                    ..Default::default()
+                                },
+                                key: "up".to_owned(),
+                                key_char: None,
+                            },
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+                {
+                    let tab = studio.read(cx).active_tab();
+                    let ev_id = tab.document.parts[0].measures[0].voices[0].events[0];
+                    assert_cond(
+                        tab.document.events[ev_id].kind.primary_pitch()
+                            == Some(tacet_ir::Pitch::new(tacet_ir::DiatonicStep::G, 1, 5)),
+                        "Shift+Up key on canvas must transpose G5 chromatically to G#5",
+                    );
+                }
+                studio.update(cx, |s, cx| {
+                    s.handle_canvas_key_down(
+                        &KeyDownEvent {
+                            keystroke: Keystroke {
+                                modifiers: Modifiers::default(),
+                                key: "backspace".to_owned(),
+                                key_char: None,
+                            },
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+                {
+                    let tab = studio.read(cx).active_tab();
+                    let ev_id = tab.document.parts[0].measures[0].voices[0].events[0];
+                    assert_cond(
+                        matches!(tab.document.events[ev_id].kind, tacet_ir::EventKind::Rest)
+                            && tab.document.measure_voice_duration(0, 0, 0)
+                                == num_rational::Ratio::new(1, 1),
+                        "Backspace on canvas must turn selected note into equal-duration rest preserving 4/4 rhythm",
+                    );
+                }
+
+                // Live in-place editable Source View (`Cmd+/`)
+                dispatch_studio_action(&studio, &ToggleSourceView, window, cx);
+                assert_cond(
+                    studio.read(cx).source_view_mode && !studio.read(cx).source_editing_active,
+                    "entering Source View should start with canvas_focus and source_editing_active=false",
+                );
+                dispatch_studio_action(&studio, &crate::studio::OpenInlineRibbon, window, cx);
+                assert_cond(
+                    studio.read(cx).source_view_mode && studio.read(cx).source_editing_active,
+                    "Enter in Source View must activate in-place row editing",
+                );
+                let inline = studio.read(cx).inline_input.clone();
+                inline.update(cx, |inp, cx| {
+                    let len = inp.utf16_len();
+                    inp.replace_text_in_range(Some(0..len), "e4 f g a", window, cx);
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 18b canvas & source edit error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            cx.update(|window, cx| {
+                {
+                    let tab = studio.read(cx).active_tab();
+                    assert_cond(
+                        tab.document.parts[0].measures[0].voices[0].events.len() == 4,
+                        "in-place Source View edit must update canonical IR live",
+                    );
+                }
+                dispatch_studio_action(&studio, &ToggleSourceView, window, cx);
+                assert_cond(
+                    !studio.read(cx).source_view_mode && !studio.read(cx).source_editing_active,
+                    "exiting Source View must return cleanly to engraved staff",
+                );
 
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(
-                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D verified",
+                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();

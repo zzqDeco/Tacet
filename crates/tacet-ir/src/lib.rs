@@ -724,4 +724,66 @@ mod tests {
         assert_eq!(chord_doc.content_fingerprint(), fp_before_err);
         assert_eq!(chord_doc.parts[0].name, "Viola");
     }
+
+    #[test]
+    fn from_staff_position_roundtrips_clefs_and_keys_and_chromatic_spelling_is_musical() {
+        let g_maj = KeySignature::new(1); // F#
+        let bb_maj = KeySignature::new(-2); // Bb, Eb
+        let c_maj = KeySignature::new(0);
+
+        for clef in [Clef::Treble, Clef::Bass, Clef::Alto] {
+            for pos in -6..=14 {
+                let p = Pitch::from_staff_position(pos, clef, g_maj);
+                assert_eq!(p.staff_position(clef), pos);
+                assert_eq!(p.alter, g_maj.default_alter_for_step(p.step));
+            }
+        }
+        // Treble space 1 (pos=1) in G major must resolve to F#4; pos=4 in Bb major must be Bb4.
+        assert_eq!(
+            Pitch::from_staff_position(1, Clef::Treble, g_maj),
+            Pitch::new(DiatonicStep::F, 1, 4)
+        );
+        assert_eq!(
+            Pitch::from_staff_position(4, Clef::Treble, bb_maj),
+            Pitch::new(DiatonicStep::B, -1, 4)
+        );
+
+        // Chromatic transposition: ascending uses sharps, descending uses flats in C major.
+        let f4 = Pitch::new(DiatonicStep::F, 0, 4);
+        assert_eq!(
+            f4.transpose_chromatic(1, c_maj),
+            Pitch::new(DiatonicStep::F, 1, 4)
+        );
+        let g4 = Pitch::new(DiatonicStep::G, 0, 4);
+        assert_eq!(
+            g4.transpose_chromatic(-1, c_maj),
+            Pitch::new(DiatonicStep::G, -1, 4)
+        );
+        // In Bb major (flat key), chromatic step up from F4 spells Gb4.
+        assert_eq!(
+            f4.transpose_chromatic(1, bb_maj),
+            Pitch::new(DiatonicStep::G, -1, 4)
+        );
+    }
+
+    #[test]
+    fn untouched_placeholder_rest_measure_detects_clean_vs_annotated_bars() {
+        let mut blank = ScoreDocument::sample_blank_lead_sheet();
+        assert!(blank.is_untouched_placeholder_rest_measure(0, 0, 0));
+        assert!(blank.is_untouched_placeholder_rest_measure(0, 3, 0));
+
+        // Adding a chord symbol or changing to pickup disqualifies placeholder status.
+        blank.parts[0].measures[0].chords.push(AnchoredChordSymbol {
+            beat_offset: Ratio::new(0, 1),
+            text: "Cmaj7".to_owned(),
+        });
+        assert!(!blank.is_untouched_placeholder_rest_measure(0, 0, 0));
+
+        blank.parts[0].measures[1].is_pickup = true;
+        assert!(!blank.is_untouched_placeholder_rest_measure(0, 1, 0));
+
+        // Non-rest score bar is never a placeholder.
+        let ode = ScoreDocument::sample_ode_to_joy();
+        assert!(!ode.is_untouched_placeholder_rest_measure(0, 0, 0));
+    }
 }

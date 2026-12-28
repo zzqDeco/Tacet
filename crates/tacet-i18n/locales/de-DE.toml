@@ -242,7 +242,7 @@ table = [
     ["Tab-Leiste", "Arbeiten Sie parallel an mehreren Partituren. Ungesicherte Änderungen zeigen einen Punkt ●, der automatisch verschwindet, sobald bis zum letzten Speicherstand widerrufen wird."],
     ["Notensatzansicht", "Eingebettete SMuFL-Vektorschriften Bravura und Petaluma. Alle Änderungen erfolgen direkt per Klick/Ziehen im Notenblatt oder über Tastenkürzel."],
     ["Fokusmodus (⇧⌘F)", "Blendet Tabs und Fußzeile aus für ablenkungsfreies Notenschreiben. Mit Esc oder ⇧⌘F beenden."],
-    ["Quellansicht (⌘/)", "Projiziert alle Takte im aktiven Eingabedialekt. Ein Klick auf eine Zeile springt direkt zurück in den Live-Notensatz."],
+    ["Quellansicht (⌘/)", "Projiziert alle Takte im aktiven Dialekt. Einzelklick bearbeitet Zeilen direkt vor Ort (Tab/Enter springt weiter), Doppelklick kehrt zum Notensatz zurück."],
     ["Datei-Seitenleiste (⌘B)", "Standardmäßig ausgeblendet; per ⌘B für offene Tabs, benutzte Dokumente und Vorlagen einblenden."],
 ]
 
@@ -264,9 +264,10 @@ paragraphs = [
     "Jeder Notenkopf und jeder Takt reagiert direkt auf Zeigerinteraktionen. Jede Geste wird atomar im Rückgängig-Verlauf (⌘Z / ⇧⌘Z) protokolliert und bleibt mit der Eingabezeile synchron.",
 ]
 table = [
-    ["Linksklick auf Note", "Wählt die Note aus, spielt eine Klaviervorschau ab und öffnet die Eingabezeile direkt am zugehörigen Token."],
-    ["Vertikal ziehen", "Verschiebt die Tonhöhe diatonisch in der aktiven Tonart mit Live-Stich und Hörvorschau."],
-    ["Rechtsklick auf Note", "Schaltet den Grundnotenwert durch: Viertel → Achtel → Halbe → Sechzehntel → Ganze (Punktierung bleibt erhalten)."],
+    ["Linksklick auf Note", "Wählt die Note aus und markiert ihr Token für direkte Einzeltasten-Bearbeitung (↑/↓ diatonisch, ⇧↑/⇧↓ chromatisch, 1/2/4/8/6 Wert, ⌫ Pause, Leertaste Wiedergabe, Enter Text-Edit)."],
+    ["Schweben & Klick auf Pause / System", "Zeigt einen halbtransparenten Vorschau-Notenkopf samt Hilfslinien; ein Klick setzt die Note und teilt längere Pausen automatisch."],
+    ["Vertikal ziehen", "Transponiert diatonisch mit Live-Tonhöhen-Badge; mit gedrückter ⌥- oder ⇧-Taste chromatisch in Halbtonschritten."],
+    ["Rechtsklick auf Note", "Schaltet den Grundnotenwert vorwärts durch (Viertel → Achtel → Halbe → Sechzehntel → Ganze); ⇧ + Rechtsklick rückwärts."],
     ["Doppelklick auf Note", "Schaltet die Punktierung (.) der Note ein oder aus."],
     ["⌥ + Linksklick", "Schaltet einen Haltebogen (~) zur folgenden Note ein oder aus."],
     ["Klick in leeren Takt", "Fokussiert den Takt und öffnet dessen Inline-Eingabezeile."],
@@ -306,8 +307,8 @@ table = [
     ["3{c8 d e} / 5{c16 d e f g}", "Triolen, Quintolen und beliebige N-olen."],
     ["|: / :| / [1. / [2.", "Wiederholungszeichen und 1./2. Klammer (bei Wiedergabe und Cursor berücksichtigt)."],
     ["-. / -> / -- / -^ & \\pp..\\ff", "Artikulationen (Staccato, Akzent, Tenuto, Marcato) und Dynamik."],
-    ["| oder Tab / Enter", "Springt zum nächsten Takt (teilt/bindet Überhänge automatisch und hängt am Ende neue Takte an)."],
-    ["⇧Tab", "Springt zum vorherigen Takt zurück."],
+    ["| oder Tab / Enter", "Springt zum nächsten Takt (leere Takte öffnen ohne `r1` zum sofortigen Tippen); fügt mit `|` getrennte Mehrtakt-Strings atomar ein."],
+    ["← / → / ⇧Tab & ⌃↑ / ⌃↓", "Fließt an Zeilengrenzen über Taktstriche (leeres ⌫ springt zurück), ⌃↑/⌃↓ (⌥⌘↑/⌥⌘↓) wechselt das System, ⇧Leertaste spielt direkt ab."],
 ]
 code_example = """M1: [Am7] r4 e4/4( f# g)   |   M2: [D7] c'2. b8 a
 M3: [Gmaj7] b2 g4 e        |   M4: [Cmaj7] a1"""
@@ -376,7 +377,7 @@ table = [
     [".musicxml / .mxl (MusicXML 4.0)", "Bidirektionaler Import (⌘O) & Export inkl. komprimiertem .mxl (kompatibel mit Finale/Sibelius/MuseScore)."],
     [".mid / .midi (Standard-MIDI)", "Format-0/1-Export und intelligenter Binär-/Triolen-Quantisierungsimport."],
     [".pdf (Mehrseitiges A4-Vektor-PDF)", "Export via ⌘P oder --export-pdf mit Flate-komprimierten SMuFL-Vektoren und CJK-Systemkonturen. A4-Vorschau via ⌥⌘P."],
-    [".wav & .sf2 (Audio & SoundFont)", "Offline-WAV-Export (16-bit Stereo) via ⌥⌘E oder --export-wav; eigene .sf2-SoundFonts laden oder im Wiedergabe-Menü zurücksetzen."],
+    [".wav & .sf2 (Audio & SoundFont)", "Offline-WAV-Export (16-bit Stereo) via ⌥⌘W oder --export-wav; eigene .sf2-SoundFonts laden oder im Wiedergabe-Menü zurücksetzen."],
 ]
 code_example = """# Partitur öffnen oder Sprache vorgeben (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
 tacet score.tacet --lang de-DE
@@ -405,7 +406,7 @@ table = [
     ["⌘S / ⇧⌘S", "Sichern / Sichern unter…"],
     ["⌘E / ⇧⌘E", "Vektor-SVG exportieren / ABC exportieren"],
     ["⌘P / ⌥⌘P", "Vektor-PDF exportieren / A4-Seitenansicht umschalten"],
-    ["⌥⌘E", "16-bit Stereo-WAV exportieren"],
+    ["⌥⌘W", "16-bit Stereo-WAV exportieren"],
     ["⌥⌘R", "Aktive Datei im Finder anzeigen"],
     ["⌘W", "Aktiven Tab schließen"],
     ["⌃Tab / ⇧⌘]", "Nächster offener Tab"],
@@ -432,14 +433,16 @@ table = [
     ["⌃⌥↑ / ⌃⌥↓", "Tonart im Quintenzirkel +♯ / +♭ verschieben"],
     ["⌃⌥M", "Taktart wechseln (4/4, 3/4, 2/4, 6/8, 12/8, 5/4)"],
     ["⌃⌥= / ⌃⌥-", "Tempo um 4 BPM erhöhen / verringern"],
+    ["↑ / ↓ & ⇧↑ / ⇧↓", "Im Notenblatt: diatonisch / chromatisch (±1 Halbton) transponieren; ⌫ wandelt in Pause um"],
+    ["⌃↑ / ⌃↓ (⌥⌘↑ / ⌥⌘↓)", "Im selben Takt zum oberen / unteren Notensystem wechseln"],
     ["← / → & [ / ]", "Noten und Takte im Notenblatt navigieren"],
-    ["Enter / Esc", "Inline-Eingabe öffnen / Dialog, Eingabezeile oder Fokusmodus schließen"],
+    ["Enter / Esc", "Markiertes Token bearbeiten / Dialog, Eingabezeile oder Fokusmodus schließen"],
 ]
 
 [[manual.sections]]
 heading = "Eingabe, Darstellung, Wiedergabe & App"
 table = [
-    ["⌘↵ / Leertaste", "Ab aktuellem Takt abspielen / stoppen"],
+    ["⌘↵ / Leertaste / ⇧Leertaste", "Ab aktuellem Takt abspielen / stoppen (⇧Leertaste auch in der Eingabezeile)"],
     ["⇧⌘↵", "Ab Takt 1 abspielen"],
     ["⌥⌘K", "Metronom umschalten"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "LilyPond / Jianpu / Vim wechseln oder direkt wählen"],
