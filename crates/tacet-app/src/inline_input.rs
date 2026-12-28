@@ -31,6 +31,7 @@ actions!(
         PrevMeasure,
         DismissRibbon,
         CommitInput,
+        AuditionPlayback,
     ]
 );
 
@@ -41,6 +42,9 @@ pub enum InlineInputEvent {
     CursorMoved { cursor_byte: usize },
     RequestNextMeasure,
     RequestPrevMeasure,
+    RequestStepPrevMeasureTail,
+    RequestStepNextMeasureHead,
+    RequestTogglePlayback,
     RequestDismiss,
     RequestCommit,
 }
@@ -64,6 +68,7 @@ pub fn bind_inline_input_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", PrevMeasure, Some("InlineMeasureInput")),
         KeyBinding::new("escape", DismissRibbon, Some("InlineMeasureInput")),
         KeyBinding::new("enter", CommitInput, Some("InlineMeasureInput")),
+        KeyBinding::new("shift-space", AuditionPlayback, Some("InlineMeasureInput")),
     ]);
 }
 
@@ -135,8 +140,22 @@ impl InlineTextInput {
         cx: &mut Context<Self>,
     ) {
         let clamped = clamp_char_boundary(&text, cursor_byte);
+        self.set_text_and_selection(text, clamped..clamped, window, cx);
+    }
+
+    /// Programmatically sets the buffer and highlights `selection` (clamped to UTF-8 boundaries)
+    /// without firing a recursive `TextEdited` event.
+    pub fn set_text_and_selection(
+        &mut self,
+        text: String,
+        selection: Range<usize>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = clamp_char_boundary(&text, selection.start);
+        let end = clamp_char_boundary(&text, selection.end).max(start);
         self.content = text.into();
-        self.selected_range = clamped..clamped;
+        self.selected_range = start..end;
         self.selection_reversed = false;
         self.marked_range = None;
         if let Some(b) = self.last_bounds {
@@ -231,7 +250,12 @@ impl InlineTextInput {
 
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);
+            let cur = self.cursor_offset();
+            if self.pipe_advances_measure && cur == 0 {
+                cx.emit(InlineInputEvent::RequestStepPrevMeasureTail);
+                return;
+            }
+            self.move_to(self.previous_boundary(cur), window, cx);
         } else {
             self.move_to(self.selected_range.start, window, cx);
         }
@@ -240,6 +264,10 @@ impl InlineTextInput {
 
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
+            if self.pipe_advances_measure && self.selected_range.end == self.content.len() {
+                cx.emit(InlineInputEvent::RequestStepNextMeasureHead);
+                return;
+            }
             self.move_to(self.next_boundary(self.selected_range.end), window, cx);
         } else {
             self.move_to(self.selected_range.end, window, cx);
@@ -290,10 +318,26 @@ impl InlineTextInput {
         cx.emit(InlineInputEvent::RequestCommit);
     }
 
+    fn audition_playback(
+        &mut self,
+        _: &AuditionPlayback,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pipe_advances_measure {
+            cx.emit(InlineInputEvent::RequestTogglePlayback);
+        }
+    }
+
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            let prev = self.previous_boundary(self.cursor_offset());
-            if self.cursor_offset() == prev {
+            let cur = self.cursor_offset();
+            if self.pipe_advances_measure && cur == 0 && self.content.is_empty() {
+                cx.emit(InlineInputEvent::RequestStepPrevMeasureTail);
+                return;
+            }
+            let prev = self.previous_boundary(cur);
+            if cur == prev {
                 return;
             }
             self.select_to(prev, window, cx);
@@ -883,10 +927,15 @@ impl Element for InlineTextElement {
             let sx1 = (bounds.left() + line.x_for_index(s_end) - scroll_x)
                 .clamp(bounds.left(), bounds.right())
                 .max(sx0);
+            let sel_color = if input.focus_handle.is_focused(window) {
+                rgba(0x3B82F638)
+            } else {
+                rgba(0x3B82F624)
+            };
             (
                 Some(fill(
                     Bounds::from_corners(point(sx0, bounds.top()), point(sx1, bounds.bottom())),
-                    rgba(0x3B82F636),
+                    sel_color,
                 )),
                 None,
             )
@@ -973,6 +1022,7 @@ impl Render for InlineTextInput {
             .on_action(cx.listener(Self::prev_measure))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::commit))
+            .on_action(cx.listener(Self::audition_playback))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

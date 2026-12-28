@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{
     canvas, div, point, prelude::*, px, App, Bounds, Context, Entity, FocusHandle, Focusable,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle,
+    Window,
 };
 use tacet_audio::{render_score_to_wav, AudioEngine, MidiInputBridge};
 use tacet_authoring_api::{InlineSessionState, TextDialect};
@@ -51,6 +52,7 @@ pub struct TacetStudio {
     pub(crate) lyrics_mode: bool,
     pub(crate) active_lyric_verse: u8,
     pub(crate) source_view_mode: bool,
+    pub(crate) source_editing_active: bool,
     pub(crate) page_view_mode: bool,
     pub(crate) sidebar_open: bool,
     pub(crate) focus_mode: bool,
@@ -61,6 +63,7 @@ pub struct TacetStudio {
     pub(crate) palette_input: Entity<InlineTextInput>,
     pub(crate) header_edit: Option<HeaderEditField>,
     pub(crate) clipboard_measures: Vec<ClipboardMeasure>,
+    pub(super) next_paste_nonce: u64,
     pub(super) loaded_soundfont_bytes: Option<Arc<Vec<u8>>>,
 
     pub(crate) inline_input: Entity<InlineTextInput>,
@@ -75,6 +78,8 @@ pub struct TacetStudio {
     pub(crate) theme: StudioTheme,
     pub(crate) notation_view: NotationViewMode,
     pub(crate) px_per_sp: f32,
+    pub(crate) score_scroll_handle: ScrollHandle,
+    pub(super) pending_scroll_to_selection: bool,
     pub(crate) system_origins: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
     pub(crate) last_paper_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(super) active_drag: Option<ActiveNoteDrag>,
@@ -179,7 +184,10 @@ impl TacetStudio {
                 InlineInputEvent::RequestDismiss => {
                     this.close_command_palette(window, cx);
                 }
-                InlineInputEvent::CursorMoved { .. } => {}
+                InlineInputEvent::CursorMoved { .. }
+                | InlineInputEvent::RequestStepPrevMeasureTail
+                | InlineInputEvent::RequestStepNextMeasureHead
+                | InlineInputEvent::RequestTogglePlayback => {}
             },
         )
         .detach();
@@ -282,6 +290,7 @@ impl TacetStudio {
             lyrics_mode: false,
             active_lyric_verse: 1,
             source_view_mode: false,
+            source_editing_active: false,
             page_view_mode: false,
             sidebar_open,
             focus_mode: false,
@@ -292,6 +301,7 @@ impl TacetStudio {
             palette_input,
             header_edit: None,
             clipboard_measures: Vec::new(),
+            next_paste_nonce: 1,
             loaded_soundfont_bytes: None,
             inline_input,
             title_input,
@@ -303,6 +313,8 @@ impl TacetStudio {
             persist_prefs: launch.persist_prefs,
             theme,
             px_per_sp: 11.5,
+            score_scroll_handle: ScrollHandle::new(),
+            pending_scroll_to_selection: false,
             system_origins: Arc::new(Mutex::new(HashMap::new())),
             last_paper_bounds: Arc::new(Mutex::new(None)),
             active_drag: None,
@@ -536,11 +548,67 @@ impl TacetStudio {
         }
     }
 
+    pub(super) fn next_paste_coalesce_key(&mut self) -> u64 {
+        let nonce = self.next_paste_nonce;
+        self.next_paste_nonce = self.next_paste_nonce.wrapping_add(1);
+        0x5041_5354_0000_0000 | (nonce & 0xFFFF_FFFF)
+    }
+
+    pub(super) fn scroll_active_system_into_view(&mut self, engraved: &EngravedScore) {
+        if self.source_view_mode || self.page_view_mode {
+            self.pending_scroll_to_selection = false;
+            return;
+        }
+        let measure_idx = self.active_tab().selection.measure_idx;
+        let Some(sys_idx) = engraved.system_index_for_measure(measure_idx) else {
+            self.pending_scroll_to_selection = false;
+            return;
+        };
+        let vp = self.score_scroll_handle.bounds();
+        if vp.size.height <= px(40.0) {
+            self.pending_scroll_to_selection = false;
+            return;
+        }
+        let cur = self.score_scroll_handle.offset();
+        let sys_bounds = self
+            .system_origins
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&sys_idx).copied());
+        if let Some(sb) = sys_bounds {
+            let bottom_needed = sb.bottom() + px(if self.ribbon_open { 68.0 } else { 24.0 });
+            let top_needed = sb.top() - px(28.0);
+            if bottom_needed > vp.bottom() {
+                let delta = bottom_needed - vp.bottom();
+                self.score_scroll_handle
+                    .set_offset(point(cur.x, cur.y - delta));
+            } else if top_needed < vp.top() {
+                let delta = vp.top() - top_needed;
+                self.score_scroll_handle
+                    .set_offset(point(cur.x, (cur.y + delta).min(px(0.0))));
+            }
+            self.pending_scroll_to_selection = false;
+        } else if sys_idx + 1 == engraved.systems.len() && sys_idx > 0 {
+            self.score_scroll_handle.scroll_to_bottom();
+            self.pending_scroll_to_selection = false;
+        }
+    }
+
     pub(super) fn reopen_inline_session(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         focus_input: bool,
+    ) {
+        self.reopen_inline_session_with_cursor(window, cx, focus_input, None);
+    }
+
+    pub(super) fn reopen_inline_session_with_cursor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        focus_input: bool,
+        cursor_override: Option<usize>,
     ) {
         let Some(dialect) = self.active_text_dialect() else {
             self.active_tab_mut().inline_session = None;
@@ -564,12 +632,15 @@ impl TacetStudio {
                 tab.inline_session = None;
                 return;
             };
-            let cursor_pos = tab
-                .selection
-                .event_idx
-                .and_then(|ei| sess.parsed.span_for_event_index(ei))
-                .map(|r| r.start)
-                .unwrap_or(sess.raw_buffer.len());
+            let cursor_pos = match cursor_override {
+                Some(pos) => pos.min(sess.raw_buffer.len()),
+                None => tab
+                    .selection
+                    .event_idx
+                    .and_then(|ei| sess.parsed.span_for_event_index(ei))
+                    .map(|r| r.start)
+                    .unwrap_or(sess.raw_buffer.len()),
+            };
             let raw = sess.raw_buffer.clone();
             tab.inline_cursor_byte = cursor_pos;
             tab.inline_session = Some(sess);
@@ -684,6 +755,9 @@ impl Render for TacetStudio {
         let palette = self.theme.palette();
         let vp_w: f32 = window.viewport_size().width.into();
         let engraved = self.ensure_engraved(vp_w);
+        if self.pending_scroll_to_selection {
+            self.scroll_active_system_into_view(&engraved);
+        }
         let active_event_id = self.active_selected_event_id();
         let playback_cursor = if playback.is_playing {
             engraved.cursor_for_global_quarter_beat(playback.current_quarter_beat)
@@ -834,7 +908,11 @@ impl Render for TacetStudio {
                     && self.ribbon_open
                     && self.authoring_mode != AuthoringMode::VimStep
                 {
-                    block = block.child(self.render_inline_ribbon(cx));
+                    block = block.child(self.render_inline_ribbon(
+                        active_measure_frame,
+                        sys.width_sp,
+                        cx,
+                    ));
                 }
 
                 system_blocks.push(block);
@@ -1679,6 +1757,16 @@ impl Render for TacetStudio {
                 this.set_authoring_mode(AuthoringMode::VimStep, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenInlineRibbon, window, cx| {
+                if this.source_view_mode {
+                    if this.authoring_mode == AuthoringMode::VimStep {
+                        this.authoring_mode = AuthoringMode::LilyRelative;
+                        this.refresh_app_menus(cx);
+                    }
+                    this.source_editing_active = true;
+                    this.reopen_inline_session(window, cx, true);
+                    cx.notify();
+                    return;
+                }
                 if this.authoring_mode == AuthoringMode::VimStep {
                     this.authoring_mode = AuthoringMode::LilyRelative;
                     this.refresh_app_menus(cx);
@@ -1686,6 +1774,12 @@ impl Render for TacetStudio {
                 this.ribbon_open = true;
                 this.reopen_inline_session(window, cx, true);
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrevPartAction, window, cx| {
+                this.step_selected_part(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectNextPartAction, window, cx| {
+                this.step_selected_part(1, window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &SelectPrevMeasureAction, window, cx| {
@@ -1781,6 +1875,7 @@ impl Render for TacetStudio {
                             .flex_1()
                             .h_full()
                             .overflow_scroll()
+                            .track_scroll(&self.score_scroll_handle)
                             .p_6()
                             .on_mouse_down(
                                 MouseButton::Left,

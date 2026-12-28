@@ -40,6 +40,25 @@ impl TacetStudio {
             }
             return;
         }
+        if self.source_view_mode && !self.source_editing_active && self.header_edit.is_none() {
+            match ev.keystroke.key.as_str() {
+                "up" | "k" => {
+                    let tab = self.active_tab_mut();
+                    tab.selection.measure_idx = tab.selection.measure_idx.saturating_sub(1);
+                    tab.selection.event_idx = Some(0);
+                    cx.notify();
+                }
+                "down" | "j" => {
+                    let tab = self.active_tab_mut();
+                    let max_m = tab.document.measure_count().saturating_sub(1);
+                    tab.selection.measure_idx = (tab.selection.measure_idx + 1).min(max_m);
+                    tab.selection.event_idx = Some(0);
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.authoring_mode != AuthoringMode::VimStep || self.header_edit.is_some() {
             return;
         }

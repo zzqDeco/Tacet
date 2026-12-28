@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use gpui::{div, prelude::*, px, Context, MouseButton, Window};
-use tacet_authoring_api::DialectContext;
-use tacet_engraving::{paginate_score_with_view, PageLayoutConfig};
+use gpui::{div, prelude::*, px, Context, MouseButton, MouseDownEvent, Window};
+use tacet_authoring_api::{DiagnosticSeverity, DialectContext};
+use tacet_engraving::{paginate_score_with_view, PageLayoutConfig, RectSp};
 use tacet_i18n::bundle;
 
 use crate::score_canvas::ScoreSystemElement;
@@ -533,8 +533,14 @@ impl TacetStudio {
             .child(div().flex().flex_col().gap_0p5().children(template_rows))
     }
 
-    /// Buttonless, guideless single-line inline measure input beneath the active system.
-    pub(super) fn render_inline_ribbon(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Buttonless, guideless fixed-height single-line inline measure input anchored directly
+    /// beneath the active measure frame so typing never bounces vertical system layout.
+    pub(super) fn render_inline_ribbon(
+        &self,
+        active_measure_frame: Option<RectSp>,
+        sys_width_sp: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let palette = self.theme.palette();
         let b = bundle(self.locale);
         let tab = self.active_tab();
@@ -542,7 +548,7 @@ impl TacetStudio {
             .document
             .effective_time(tab.selection.part_idx, tab.selection.measure_idx);
 
-        let (beat_text, beat_color, diag_info) = if self.lyrics_mode {
+        let (beat_text, beat_color, err_text) = if self.lyrics_mode {
             let (syllables, notes) = tab
                 .document
                 .parts
@@ -583,14 +589,18 @@ impl TacetStudio {
             };
             let color = if exact {
                 palette.ok_fg
-            } else {
+            } else if filled > expected {
                 palette.warn_fg
+            } else {
+                palette.text_muted
             };
-            let diag = sess.parsed.diagnostics.first().map(|d| {
-                let is_err = d.severity == tacet_authoring_api::DiagnosticSeverity::Error;
-                (b.format_diagnostic(&d.kind), is_err)
-            });
-            (txt, color, diag)
+            let err = sess
+                .parsed
+                .diagnostics
+                .iter()
+                .find(|d| d.severity == DiagnosticSeverity::Error)
+                .map(|d| b.format_diagnostic(&d.kind));
+            (txt, color, err)
         } else {
             (String::new(), palette.text_muted, None)
         };
@@ -616,9 +626,18 @@ impl TacetStudio {
             }
         };
 
-        let mut ribbon = div()
+        let sys_w_px = (sys_width_sp * self.px_per_sp).max(320.0);
+        let (left_px, ribbon_w_px) = if let Some(frame) = active_measure_frame {
+            let w = (frame.w * self.px_per_sp).max(340.0).min(sys_w_px);
+            let x = (frame.x * self.px_per_sp).clamp(0.0, (sys_w_px - w).max(0.0));
+            (x, w)
+        } else {
+            (0.0, sys_w_px)
+        };
+
+        let ribbon = div()
             .id("inline-measure-ribbon")
-            .w_full()
+            .w(px(ribbon_w_px))
             .mt_1()
             .mb_3()
             .px_2p5()
@@ -627,10 +646,15 @@ impl TacetStudio {
             .shadow_xs()
             .bg(palette.chrome_bg)
             .border_1()
-            .border_color(palette.ribbon_border.opacity(0.55))
+            .border_color(if err_text.is_some() {
+                palette.err_fg.opacity(0.65)
+            } else {
+                palette.ribbon_border.opacity(0.55)
+            })
             .flex()
-            .flex_col()
-            .gap_1()
+            .flex_row()
+            .items_center()
+            .gap_2()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| {
@@ -639,48 +663,36 @@ impl TacetStudio {
             )
             .child(
                 div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .px_1p5()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(palette.text_muted)
-                            .whitespace_nowrap()
-                            .child(left_tag),
-                    )
-                    .child(self.inline_input.clone())
-                    .child(
-                        div()
-                            .px_1p5()
-                            .font_family("Menlo")
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(beat_color)
-                            .whitespace_nowrap()
-                            .child(beat_text),
-                    ),
+                    .px_1p5()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(palette.text_muted)
+                    .whitespace_nowrap()
+                    .child(left_tag),
+            )
+            .child(self.inline_input.clone())
+            .when_some(err_text, |el, msg| {
+                el.child(
+                    div()
+                        .max_w(px(180.0))
+                        .truncate()
+                        .text_xs()
+                        .text_color(palette.err_fg)
+                        .child(msg),
+                )
+            })
+            .child(
+                div()
+                    .px_1p5()
+                    .font_family("Menlo")
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(beat_color)
+                    .whitespace_nowrap()
+                    .child(beat_text),
             );
 
-        if let Some((diag_text, is_err)) = diag_info {
-            ribbon = ribbon.child(
-                div()
-                    .text_xs()
-                    .text_color(if is_err {
-                        palette.err_fg
-                    } else {
-                        palette.warn_fg
-                    })
-                    .px_1p5()
-                    .child(diag_text),
-            );
-        }
-        ribbon
+        div().w(px(sys_w_px)).pl(px(left_px)).child(ribbon)
     }
 
     pub(super) fn render_projected_source_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -717,6 +729,55 @@ impl TacetStudio {
                 let projected = dialect.project_measure(&ctx, measure, &tab.document, 0);
                 let is_selected =
                     tab.selection.part_idx == p_idx && tab.selection.measure_idx == m_idx;
+                let is_editing_here = is_selected && self.source_editing_active;
+
+                let row_content = if is_editing_here {
+                    let time = tab.document.effective_time(p_idx, m_idx);
+                    let (beat_text, beat_color) = if let Some(sess) = &tab.inline_session {
+                        let (filled, expected, exact) = sess.beat_meter(time);
+                        let txt = if exact {
+                            format!("{filled:.0}/{expected:.0}")
+                        } else {
+                            format!("{filled:.1}/{expected:.0}")
+                        };
+                        let col = if exact {
+                            palette.ok_fg
+                        } else if filled > expected {
+                            palette.warn_fg
+                        } else {
+                            palette.text_muted
+                        };
+                        (txt, col)
+                    } else {
+                        (String::new(), palette.text_muted)
+                    };
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(self.inline_input.clone())
+                        .child(
+                            div()
+                                .px_1()
+                                .font_family("Menlo")
+                                .text_xs()
+                                .text_color(beat_color)
+                                .whitespace_nowrap()
+                                .child(beat_text),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .font_family("Menlo")
+                        .text_color(palette.text_primary)
+                        .child(projected.text)
+                        .into_any_element()
+                };
 
                 rows.push(
                     div()
@@ -743,7 +804,7 @@ impl TacetStudio {
                         .items_center()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
                                 {
                                     let t = this.active_tab_mut();
@@ -751,10 +812,21 @@ impl TacetStudio {
                                     t.selection.measure_idx = m_idx;
                                     t.selection.event_idx = Some(0);
                                 }
-                                this.source_view_mode = false;
-                                this.ribbon_open = true;
-                                this.refresh_app_menus(cx);
-                                this.reopen_inline_session(window, cx, true);
+                                if ev.click_count >= 2 {
+                                    this.source_view_mode = false;
+                                    this.source_editing_active = false;
+                                    this.ribbon_open = true;
+                                    this.refresh_app_menus(cx);
+                                    this.reopen_inline_session(window, cx, true);
+                                } else {
+                                    if this.authoring_mode == AuthoringMode::VimStep {
+                                        this.authoring_mode = AuthoringMode::LilyRelative;
+                                        this.refresh_app_menus(cx);
+                                    }
+                                    this.source_editing_active = true;
+                                    this.lyrics_mode = false;
+                                    this.reopen_inline_session(window, cx, true);
+                                }
                                 cx.notify();
                             }),
                         )
@@ -766,14 +838,7 @@ impl TacetStudio {
                                 .font_family("Menlo")
                                 .child(format!("M{:02} |", measure.number)),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_sm()
-                                .font_family("Menlo")
-                                .text_color(palette.text_primary)
-                                .child(projected.text),
-                        )
+                        .child(row_content)
                         .into_any_element(),
                 );
             }
@@ -943,6 +1008,7 @@ impl TacetStudio {
 
     pub(super) fn toggle_source_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.source_view_mode = !self.source_view_mode;
+        self.source_editing_active = false;
         if self.source_view_mode {
             window.focus(&self.canvas_focus, cx);
         } else if self.ribbon_open && self.authoring_mode != AuthoringMode::VimStep {

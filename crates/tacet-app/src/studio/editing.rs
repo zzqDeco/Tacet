@@ -1,5 +1,8 @@
 use gpui::{Context, Window};
-use tacet_authoring_api::{build_overflow_split_transaction, ModalInputController};
+use tacet_authoring_api::{
+    build_measure_patch_transaction_with_time, build_overflow_split_transaction,
+    split_unquoted_barlines, DialectContext, ModalInputController,
+};
 use tacet_ir::{
     decompose_duration, duration_from_denom_and_dots, ArticulationSet, Clef, DynamicMark,
     EditOrigin, EventKind, KeySignature, LyricToken, ScoreMetadata, ScoreOp, ScoreTransaction,
@@ -180,7 +183,11 @@ impl TacetStudio {
                 };
                 self.start_header_edit(prev, window, cx);
             }
-            InlineInputEvent::TextEdited { .. } | InlineInputEvent::CursorMoved { .. } => {}
+            InlineInputEvent::TextEdited { .. }
+            | InlineInputEvent::CursorMoved { .. }
+            | InlineInputEvent::RequestStepPrevMeasureTail
+            | InlineInputEvent::RequestStepNextMeasureHead
+            | InlineInputEvent::RequestTogglePlayback => {}
         }
     }
 
@@ -197,13 +204,27 @@ impl TacetStudio {
         if self.lyrics_mode {
             match event {
                 InlineInputEvent::TextEdited { text, .. } => {
-                    self.apply_lyrics_edit(&text, window, cx);
+                    let segments = split_unquoted_barlines(&text);
+                    if segments.len() > 1 {
+                        self.apply_multi_measure_lyrics_paste(&segments, window, cx);
+                    } else {
+                        self.apply_lyrics_edit(&text, window, cx);
+                    }
                 }
                 InlineInputEvent::RequestNextMeasure | InlineInputEvent::RequestCommit => {
                     self.advance_to_next_measure(false, window, cx);
                 }
                 InlineInputEvent::RequestPrevMeasure => {
                     self.step_to_prev_measure(window, cx);
+                }
+                InlineInputEvent::RequestStepPrevMeasureTail => {
+                    self.step_to_prev_measure_tail(window, cx);
+                }
+                InlineInputEvent::RequestStepNextMeasureHead => {
+                    self.step_to_next_measure_head(window, cx);
+                }
+                InlineInputEvent::RequestTogglePlayback => {
+                    self.toggle_playback(window, cx);
                 }
                 InlineInputEvent::RequestDismiss => {
                     self.lyrics_mode = false;
@@ -217,6 +238,11 @@ impl TacetStudio {
         }
         match event {
             InlineInputEvent::TextEdited { text, cursor_byte } => {
+                let segments = split_unquoted_barlines(&text);
+                if segments.len() > 1 {
+                    self.apply_multi_measure_dialect_paste(&segments, window, cx);
+                    return;
+                }
                 let Some(dialect) = self.active_text_dialect() else {
                     return;
                 };
@@ -284,9 +310,342 @@ impl TacetStudio {
             InlineInputEvent::RequestPrevMeasure => {
                 self.step_to_prev_measure(window, cx);
             }
+            InlineInputEvent::RequestStepPrevMeasureTail => {
+                self.step_to_prev_measure_tail(window, cx);
+            }
+            InlineInputEvent::RequestStepNextMeasureHead => {
+                self.step_to_next_measure_head(window, cx);
+            }
+            InlineInputEvent::RequestTogglePlayback => {
+                self.toggle_playback(window, cx);
+            }
             InlineInputEvent::RequestDismiss => {
                 self.dismiss_top_overlay(window, cx);
             }
+        }
+    }
+
+    fn apply_multi_measure_dialect_paste(
+        &mut self,
+        segments: &[&str],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialect) = self.active_text_dialect() else {
+            return;
+        };
+        let comp = self.downstream_compensation;
+        let trailing_barline = segments
+            .last()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(false);
+        let active_segments: Vec<&str> = if trailing_barline {
+            segments[..segments.len().saturating_sub(1)].to_vec()
+        } else {
+            segments.to_vec()
+        };
+        if active_segments.is_empty() {
+            self.advance_to_next_measure(true, window, cx);
+            return;
+        }
+
+        let coalesce_key = self.next_paste_coalesce_key();
+        let mut mutated = false;
+        let mut last_preview_midi = None;
+        let final_m_idx = {
+            let tab = self.active_tab_mut();
+            tab.break_history_coalescing();
+            let part_idx = tab.selection.part_idx;
+            let voice_idx = tab.selection.voice_idx;
+            let start_m = tab.selection.measure_idx;
+            let needed = start_m + active_segments.len() + usize::from(trailing_barline);
+            while tab.document.measure_count() < needed {
+                if tab.apply_transaction_coalesced(
+                    ScoreTransaction::new(
+                        "Paste multi-measure dialect text",
+                        EditOrigin::DialectBuffer,
+                        vec![ScoreOp::AppendEmptyMeasure],
+                    ),
+                    Some(coalesce_key),
+                ) {
+                    mutated = true;
+                } else {
+                    break;
+                }
+            }
+            for (i, seg) in active_segments.iter().enumerate() {
+                let m_idx = start_m + i;
+                let ctx =
+                    DialectContext::from_document(&tab.document, part_idx, m_idx, voice_idx, comp);
+                let parsed = dialect.parse_measure(&ctx, seg.trim());
+                if let Some(midi) = parsed
+                    .events
+                    .iter()
+                    .rev()
+                    .find_map(|e| e.kind.primary_pitch().map(|p| p.to_midi()))
+                {
+                    last_preview_midi = Some(midi);
+                }
+                let tx_opt = tab
+                    .document
+                    .parts
+                    .get(part_idx)
+                    .and_then(|p| p.measures.get(m_idx))
+                    .map(|m| {
+                        build_measure_patch_transaction_with_time(
+                            dialect.capabilities(),
+                            m,
+                            voice_idx,
+                            &parsed,
+                            ctx.active_time,
+                        )
+                    });
+                if let Some(tx) = tx_opt {
+                    if tab.apply_transaction_coalesced(tx, Some(coalesce_key)) {
+                        mutated = true;
+                    }
+                }
+            }
+            tab.break_history_coalescing();
+            let target = if trailing_barline {
+                start_m + active_segments.len()
+            } else {
+                start_m + active_segments.len().saturating_sub(1)
+            };
+            let clamped = target.min(tab.document.measure_count().saturating_sub(1));
+            tab.selection.measure_idx = clamped;
+            tab.selection.event_idx = Some(0);
+            clamped
+        };
+        let _ = final_m_idx;
+        if mutated {
+            self.sync_after_mutation(window);
+        }
+        if let Some(midi) = last_preview_midi {
+            self.preview_active_note(midi);
+        }
+        self.pending_scroll_to_selection = true;
+        self.reopen_inline_session_with_cursor(window, cx, true, Some(usize::MAX));
+        cx.notify();
+    }
+
+    fn apply_multi_measure_lyrics_paste(
+        &mut self,
+        segments: &[&str],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trailing_barline = segments
+            .last()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(false);
+        let active_segments: Vec<&str> = if trailing_barline {
+            segments[..segments.len().saturating_sub(1)].to_vec()
+        } else {
+            segments.to_vec()
+        };
+        if active_segments.is_empty() {
+            self.advance_to_next_measure(false, window, cx);
+            return;
+        }
+        let active_v = self.active_lyric_verse.max(1);
+        let coalesce_key = self.next_paste_coalesce_key();
+        let mut mutated = false;
+        {
+            let tab = self.active_tab_mut();
+            tab.break_history_coalescing();
+            let part_idx = tab.selection.part_idx;
+            let start_m = tab.selection.measure_idx;
+            for (i, seg) in active_segments.iter().enumerate() {
+                let m_idx = start_m + i;
+                let Some(measure) = tab
+                    .document
+                    .parts
+                    .get(part_idx)
+                    .and_then(|p| p.measures.get(m_idx))
+                else {
+                    break;
+                };
+                let measure_id = measure.id;
+                let tokens: Vec<String> = if seg.contains(char::is_whitespace) {
+                    seg.split_whitespace().map(str::to_owned).collect()
+                } else if seg.chars().any(|c| (c as u32) >= 0x2E80) {
+                    seg.chars().map(|c| c.to_string()).collect()
+                } else if seg.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![seg.trim().to_owned()]
+                };
+                let pitched_indices: Vec<usize> = measure
+                    .voices
+                    .first()
+                    .map(|v| {
+                        v.events
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(ei, id)| {
+                                tab.document
+                                    .events
+                                    .get(*id)
+                                    .and_then(|e| e.kind.primary_pitch().map(|_| ei))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut lyrics = Vec::new();
+                for (slot, tok) in tokens.into_iter().enumerate() {
+                    if tok == "_" {
+                        continue;
+                    }
+                    if let Some(&event_index) = pitched_indices.get(slot) {
+                        let hyphenated = tok.ends_with('-');
+                        let clean = tok.trim_end_matches('-').to_owned();
+                        if !clean.is_empty() {
+                            lyrics.push(LyricToken::new(event_index, clean, hyphenated, active_v));
+                        }
+                    }
+                }
+                if tab.apply_transaction_coalesced(
+                    ScoreTransaction::new(
+                        format!("Paste lyrics (V{active_v})"),
+                        EditOrigin::DialectBuffer,
+                        vec![ScoreOp::SetVerseLyrics {
+                            measure: measure_id,
+                            verse: active_v,
+                            lyrics,
+                        }],
+                    ),
+                    Some(coalesce_key),
+                ) {
+                    mutated = true;
+                }
+            }
+            tab.break_history_coalescing();
+            let target = if trailing_barline {
+                start_m + active_segments.len()
+            } else {
+                start_m + active_segments.len().saturating_sub(1)
+            };
+            tab.selection.measure_idx = target.min(tab.document.measure_count().saturating_sub(1));
+            tab.selection.event_idx = Some(0);
+        }
+        if mutated {
+            self.sync_after_mutation(window);
+        }
+        self.pending_scroll_to_selection = true;
+        self.open_lyrics_for_current_measure(window, cx, true);
+        cx.notify();
+    }
+
+    pub(super) fn step_to_prev_measure_tail(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut overflow_mutated = false;
+        if !self.lyrics_mode && self.authoring_mode != AuthoringMode::VimStep {
+            overflow_mutated = self.auto_split_overflowing_measure();
+        }
+        let moved = {
+            let tab = self.active_tab_mut();
+            if tab.selection.measure_idx > 0 {
+                tab.selection.measure_idx -= 1;
+                let ev_len = tab
+                    .document
+                    .parts
+                    .get(tab.selection.part_idx)
+                    .and_then(|p| p.measures.get(tab.selection.measure_idx))
+                    .and_then(|m| m.voices.get(tab.selection.voice_idx))
+                    .map(|v| v.events.len())
+                    .unwrap_or(1);
+                tab.selection.event_idx = Some(ev_len.saturating_sub(1));
+                true
+            } else {
+                false
+            }
+        };
+        if overflow_mutated {
+            self.sync_after_mutation(window);
+        }
+        if moved {
+            self.pending_scroll_to_selection = true;
+            if self.lyrics_mode {
+                self.open_lyrics_for_current_measure(window, cx, true);
+            } else {
+                self.reopen_inline_session_with_cursor(window, cx, true, Some(usize::MAX));
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn step_to_next_measure_head(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut overflow_mutated = false;
+        if !self.lyrics_mode && self.authoring_mode != AuthoringMode::VimStep {
+            overflow_mutated = self.auto_split_overflowing_measure();
+        }
+        let moved = {
+            let tab = self.active_tab_mut();
+            let max_m = tab.document.measure_count().saturating_sub(1);
+            if tab.selection.measure_idx < max_m {
+                tab.selection.measure_idx += 1;
+                tab.selection.event_idx = Some(0);
+                true
+            } else {
+                false
+            }
+        };
+        if overflow_mutated {
+            self.sync_after_mutation(window);
+        }
+        if moved {
+            self.pending_scroll_to_selection = true;
+            if self.lyrics_mode {
+                self.open_lyrics_for_current_measure(window, cx, true);
+            } else {
+                self.reopen_inline_session_with_cursor(window, cx, true, Some(0));
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn step_selected_part(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let inline_was_focused = self.inline_input.read(cx).focus_handle.is_focused(window);
+        let moved = {
+            let tab = self.active_tab_mut();
+            let part_count = tab.document.parts.len();
+            if part_count <= 1 {
+                false
+            } else {
+                let next = (tab.selection.part_idx as isize + delta)
+                    .clamp(0, (part_count - 1) as isize) as usize;
+                if next != tab.selection.part_idx {
+                    tab.selection.part_idx = next;
+                    tab.selection.event_idx = Some(0);
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if moved {
+            self.pending_scroll_to_selection = true;
+            let should_focus = inline_was_focused
+                || (self.source_view_mode && self.source_editing_active)
+                || (self.ribbon_open
+                    && !self.source_view_mode
+                    && self.authoring_mode != AuthoringMode::VimStep
+                    && !self.canvas_focus.is_focused(window));
+            self.refresh_inline_ribbon(window, cx, should_focus);
+            cx.notify();
         }
     }
 
@@ -324,9 +683,11 @@ impl TacetStudio {
         if appended || overflow_mutated {
             self.sync_after_mutation(window);
         }
-        let should_focus = self.ribbon_open
-            && !self.source_view_mode
-            && self.authoring_mode != AuthoringMode::VimStep;
+        self.pending_scroll_to_selection = true;
+        let should_focus = (self.source_view_mode && self.source_editing_active)
+            || (self.ribbon_open
+                && !self.source_view_mode
+                && self.authoring_mode != AuthoringMode::VimStep);
         if self.lyrics_mode {
             self.open_lyrics_for_current_measure(window, cx, should_focus);
         } else {
@@ -835,70 +1196,85 @@ impl TacetStudio {
             return;
         }
         let clip = self.clipboard_measures.clone();
-        let tab = self.active_tab_mut();
-        let p_idx = tab.selection.part_idx;
-        let v_idx = tab.selection.voice_idx;
-        let start_m = tab.selection.measure_idx;
-        let mut ops = Vec::new();
-        let needed = start_m + clip.len();
-        while tab.document.measure_count() < needed {
-            let _ = tab.apply_transaction(ScoreTransaction::new(
-                "Append measure for paste",
-                EditOrigin::CanvasInteraction,
-                vec![ScoreOp::AppendEmptyMeasure],
-            ));
-        }
-        for (i, cm) in clip.into_iter().enumerate() {
-            let m_idx = start_m + i;
-            if let Some(m_id) = tab
-                .document
-                .parts
-                .get(p_idx)
-                .and_then(|p| p.measures.get(m_idx))
-                .map(|m| m.id)
-            {
-                let specs = cm
-                    .events
-                    .into_iter()
-                    .map(|e| VoiceEventSpec {
-                        preserve_id: None,
-                        duration: e.duration,
-                        dots: e.dots,
-                        kind: e.kind,
-                        tie_to_next: Some(e.tie_to_next),
-                        slur: Some(e.slur),
-                        articulations: Some(e.articulations),
-                        ornaments: Some(e.ornaments),
-                        grace_notes: Some(e.grace_notes),
-                        dynamic: Some(e.dynamic),
-                    })
-                    .collect();
-                ops.push(ScoreOp::PatchMeasureVoice {
-                    measure: m_id,
-                    voice_idx: v_idx,
-                    specs,
-                });
-                ops.push(ScoreOp::SetChordSymbols {
-                    measure: m_id,
-                    chords: cm.chords,
-                });
-                ops.push(ScoreOp::SetLyrics {
-                    measure: m_id,
-                    lyrics: cm.lyrics,
-                });
-                ops.push(ScoreOp::SetMeasureRepeat {
-                    measure: m_id,
-                    repeat: cm.repeat,
-                });
-            }
-        }
-        if !ops.is_empty()
-            && tab.apply_transaction(ScoreTransaction::new(
-                "Paste measures",
-                EditOrigin::CanvasInteraction,
-                ops,
-            ))
+        let coalesce_key = self.next_paste_coalesce_key();
+        let mut mutated = false;
         {
+            let tab = self.active_tab_mut();
+            tab.break_history_coalescing();
+            let p_idx = tab.selection.part_idx;
+            let v_idx = tab.selection.voice_idx;
+            let start_m = tab.selection.measure_idx;
+            let mut ops = Vec::new();
+            let needed = start_m + clip.len();
+            while tab.document.measure_count() < needed {
+                if tab.apply_transaction_coalesced(
+                    ScoreTransaction::new(
+                        "Append measure for paste",
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::AppendEmptyMeasure],
+                    ),
+                    Some(coalesce_key),
+                ) {
+                    mutated = true;
+                } else {
+                    break;
+                }
+            }
+            for (i, cm) in clip.into_iter().enumerate() {
+                let m_idx = start_m + i;
+                if let Some(m_id) = tab
+                    .document
+                    .parts
+                    .get(p_idx)
+                    .and_then(|p| p.measures.get(m_idx))
+                    .map(|m| m.id)
+                {
+                    let specs = cm
+                        .events
+                        .into_iter()
+                        .map(|e| VoiceEventSpec {
+                            preserve_id: None,
+                            duration: e.duration,
+                            dots: e.dots,
+                            kind: e.kind,
+                            tie_to_next: Some(e.tie_to_next),
+                            slur: Some(e.slur),
+                            articulations: Some(e.articulations),
+                            ornaments: Some(e.ornaments),
+                            grace_notes: Some(e.grace_notes),
+                            dynamic: Some(e.dynamic),
+                        })
+                        .collect();
+                    ops.push(ScoreOp::PatchMeasureVoice {
+                        measure: m_id,
+                        voice_idx: v_idx,
+                        specs,
+                    });
+                    ops.push(ScoreOp::SetChordSymbols {
+                        measure: m_id,
+                        chords: cm.chords,
+                    });
+                    ops.push(ScoreOp::SetLyrics {
+                        measure: m_id,
+                        lyrics: cm.lyrics,
+                    });
+                    ops.push(ScoreOp::SetMeasureRepeat {
+                        measure: m_id,
+                        repeat: cm.repeat,
+                    });
+                }
+            }
+            if !ops.is_empty()
+                && tab.apply_transaction_coalesced(
+                    ScoreTransaction::new("Paste measures", EditOrigin::CanvasInteraction, ops),
+                    Some(coalesce_key),
+                )
+            {
+                mutated = true;
+            }
+            tab.break_history_coalescing();
+        }
+        if mutated {
             self.sync_after_mutation(window);
             self.sync_inline_from_ir(window, cx);
             cx.notify();
@@ -917,9 +1293,11 @@ impl TacetStudio {
             }
         };
         if moved {
-            let should_focus = self.ribbon_open
-                && !self.source_view_mode
-                && self.authoring_mode != AuthoringMode::VimStep;
+            self.pending_scroll_to_selection = true;
+            let should_focus = (self.source_view_mode && self.source_editing_active)
+                || (self.ribbon_open
+                    && !self.source_view_mode
+                    && self.authoring_mode != AuthoringMode::VimStep);
             self.refresh_inline_ribbon(window, cx, should_focus);
             cx.notify();
         }
@@ -971,6 +1349,7 @@ impl TacetStudio {
             }
         };
         if changed {
+            self.pending_scroll_to_selection = true;
             if let Some(ev_id) = self.active_selected_event_id() {
                 if let Some(pitch) = self
                     .active_tab()
@@ -1006,12 +1385,17 @@ impl TacetStudio {
                 window.focus(&self.canvas_focus, cx);
             }
         } else if self.source_view_mode {
-            self.source_view_mode = false;
-            self.refresh_app_menus(cx);
-            if self.ribbon_open && self.authoring_mode != AuthoringMode::VimStep {
-                self.refresh_inline_ribbon(window, cx, true);
-            } else {
+            if self.source_editing_active {
+                self.source_editing_active = false;
                 window.focus(&self.canvas_focus, cx);
+            } else {
+                self.source_view_mode = false;
+                self.refresh_app_menus(cx);
+                if self.ribbon_open && self.authoring_mode != AuthoringMode::VimStep {
+                    self.refresh_inline_ribbon(window, cx, true);
+                } else {
+                    window.focus(&self.canvas_focus, cx);
+                }
             }
         } else if self.lyrics_mode {
             self.lyrics_mode = false;
