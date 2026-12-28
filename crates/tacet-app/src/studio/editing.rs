@@ -1,9 +1,9 @@
 use gpui::{Context, Window};
-use tacet_authoring_api::ModalInputController;
+use tacet_authoring_api::{build_overflow_split_transaction, ModalInputController};
 use tacet_ir::{
-    decompose_duration, duration_from_denom_and_dots, split_duration_into_standard_atoms,
-    ArticulationSet, Clef, DynamicMark, EditOrigin, EventKind, KeySignature, LyricToken,
-    ScoreMetadata, ScoreOp, ScoreTransaction, TimeSignature, TimedEvent, VoiceEventSpec,
+    decompose_duration, duration_from_denom_and_dots, ArticulationSet, Clef, DynamicMark,
+    EditOrigin, EventKind, KeySignature, LyricToken, ScoreMetadata, ScoreOp, ScoreTransaction,
+    TimeSignature, TimedEvent, VoiceEventSpec,
 };
 
 use crate::inline_input::InlineInputEvent;
@@ -95,12 +95,9 @@ impl TacetStudio {
             EditOrigin::CanvasInteraction,
             vec![ScoreOp::SetMetadata(new_meta)],
         );
-        let applied = {
-            let tab = self.active_tab_mut();
-            tab.history.apply(&mut tab.document, tx).is_ok()
-        };
+        let applied = self.active_tab_mut().apply_transaction(tx);
         if applied {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.sync_inline_from_ir(window, cx);
             cx.notify();
         }
@@ -241,7 +238,12 @@ impl TacetStudio {
                         }
                         let mut mutated = false;
                         if let Some(tx) = tx_opt {
-                            if tab.history.apply(&mut tab.document, tx).is_ok() {
+                            let coalesce_key = Some(
+                                ((sess.part_idx as u64) << 32)
+                                    | ((sess.measure_idx as u64) << 8)
+                                    | (sess.voice_idx as u64),
+                            );
+                            if tab.apply_transaction_coalesced(tx, coalesce_key) {
                                 mutated = true;
                             }
                         }
@@ -258,7 +260,7 @@ impl TacetStudio {
                         });
                     }
                     if mutated {
-                        self.bump_doc_revision(window);
+                        self.sync_after_mutation(window);
                     }
                     if let Some(midi) = preview_midi {
                         self.preview_active_note(midi);
@@ -308,17 +310,11 @@ impl TacetStudio {
                 tab.selection.measure_idx += 1;
                 tab.selection.event_idx = Some(0);
             } else if auto_append
-                && tab
-                    .history
-                    .apply(
-                        &mut tab.document,
-                        ScoreTransaction::new(
-                            "Append measure",
-                            EditOrigin::DialectBuffer,
-                            vec![ScoreOp::AppendEmptyMeasure],
-                        ),
-                    )
-                    .is_ok()
+                && tab.apply_transaction(ScoreTransaction::new(
+                    "Append measure",
+                    EditOrigin::DialectBuffer,
+                    vec![ScoreOp::AppendEmptyMeasure],
+                ))
             {
                 appended = true;
                 tab.selection.measure_idx = tab.document.measure_count().saturating_sub(1);
@@ -326,7 +322,7 @@ impl TacetStudio {
             }
         }
         if appended || overflow_mutated {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
         }
         let should_focus = self.ribbon_open
             && !self.source_view_mode
@@ -340,145 +336,18 @@ impl TacetStudio {
     }
 
     /// Splits any duration overflowing the active measure's time signature across the barline,
-    /// tying the carried-over remainder into the start of the next measure automatically.
+    /// tying the carried-over remainder into the start of the next measure atomically.
     fn auto_split_overflowing_measure(&mut self) -> bool {
         let tab = self.active_tab_mut();
-        let p_idx = tab.selection.part_idx;
-        let m_idx = tab.selection.measure_idx;
-        let v_idx = tab.selection.voice_idx;
-        let time = tab.document.effective_time(p_idx, m_idx);
-        let target_dur = time.measure_duration();
-        let total = tab.document.measure_voice_duration(p_idx, m_idx, v_idx);
-        if total <= target_dur {
-            return false;
-        }
-        let Some(m_cur) = tab
-            .document
-            .parts
-            .get(p_idx)
-            .and_then(|p| p.measures.get(m_idx))
-        else {
+        let Some(tx) = build_overflow_split_transaction(
+            &tab.document,
+            tab.selection.part_idx,
+            tab.selection.measure_idx,
+            tab.selection.voice_idx,
+        ) else {
             return false;
         };
-        let Some(voice) = m_cur.voices.get(v_idx) else {
-            return false;
-        };
-        let m_cur_id = m_cur.id;
-        let mut cursor = num_rational::Ratio::new(0, 1);
-        let mut keep_specs = Vec::new();
-        let mut carry_specs = Vec::new();
-
-        for &ev_id in &voice.events {
-            let Some(ev) = tab.document.events.get(ev_id).cloned() else {
-                continue;
-            };
-            if cursor >= target_dur {
-                carry_specs.push(VoiceEventSpec {
-                    preserve_id: None,
-                    duration: ev.duration,
-                    dots: ev.dots,
-                    kind: ev.kind,
-                    tie_to_next: Some(ev.tie_to_next),
-                    slur: Some(ev.slur),
-                    articulations: Some(ev.articulations),
-                    ornaments: Some(ev.ornaments),
-                    grace_notes: Some(ev.grace_notes),
-                    dynamic: Some(ev.dynamic),
-                });
-            } else if cursor + ev.duration <= target_dur {
-                keep_specs.push(VoiceEventSpec {
-                    preserve_id: Some(ev_id),
-                    duration: ev.duration,
-                    dots: ev.dots,
-                    kind: ev.kind,
-                    tie_to_next: Some(ev.tie_to_next),
-                    slur: Some(ev.slur),
-                    articulations: Some(ev.articulations),
-                    ornaments: Some(ev.ornaments),
-                    grace_notes: Some(ev.grace_notes),
-                    dynamic: Some(ev.dynamic),
-                });
-            } else {
-                // Split straddling note/rest right on the barline!
-                let fit = target_dur - cursor;
-                let spill = ev.duration - fit;
-                let is_pitched = ev.kind.primary_pitch().is_some();
-                let fit_atoms = split_duration_into_standard_atoms(fit);
-                for (i, (atom, dots)) in fit_atoms.iter().enumerate() {
-                    let is_last = i + 1 == fit_atoms.len();
-                    keep_specs.push(VoiceEventSpec {
-                        preserve_id: (i == 0).then_some(ev_id),
-                        duration: *atom,
-                        dots: *dots,
-                        kind: ev.kind.clone(),
-                        tie_to_next: Some(is_pitched && (!is_last || true)),
-                        slur: Some(ev.slur),
-                        articulations: Some(ev.articulations),
-                        ornaments: Some(ev.ornaments),
-                        grace_notes: Some(ev.grace_notes.clone()),
-                        dynamic: Some(ev.dynamic),
-                    });
-                }
-                let spill_atoms = split_duration_into_standard_atoms(spill);
-                for (i, (atom, dots)) in spill_atoms.iter().enumerate() {
-                    let is_last = i + 1 == spill_atoms.len();
-                    carry_specs.push(VoiceEventSpec {
-                        preserve_id: None,
-                        duration: *atom,
-                        dots: *dots,
-                        kind: ev.kind.clone(),
-                        tie_to_next: Some(if is_last { ev.tie_to_next } else { is_pitched }),
-                        slur: Some(ev.slur),
-                        articulations: None,
-                        ornaments: None,
-                        grace_notes: None,
-                        dynamic: None,
-                    });
-                }
-            }
-            cursor += ev.duration;
-        }
-
-        if carry_specs.is_empty() {
-            return false;
-        }
-
-        let mut ops = vec![ScoreOp::PatchMeasureVoice {
-            measure: m_cur_id,
-            voice_idx: v_idx,
-            specs: keep_specs,
-        }];
-        if m_idx + 1 >= tab.document.measure_count() {
-            let tx_append = ScoreTransaction::new(
-                "Auto-append overflow measure",
-                EditOrigin::DialectBuffer,
-                vec![ScoreOp::AppendEmptyMeasure],
-            );
-            let _ = tab.history.apply(&mut tab.document, tx_append);
-        }
-        if let Some(m_next_id) = tab
-            .document
-            .parts
-            .get(p_idx)
-            .and_then(|p| p.measures.get(m_idx + 1))
-            .map(|m| m.id)
-        {
-            ops.push(ScoreOp::PatchMeasureVoice {
-                measure: m_next_id,
-                voice_idx: v_idx,
-                specs: carry_specs,
-            });
-        }
-        tab.history
-            .apply(
-                &mut tab.document,
-                ScoreTransaction::new(
-                    "Auto-split & tie across barline",
-                    EditOrigin::DialectBuffer,
-                    ops,
-                ),
-            )
-            .is_ok()
+        tab.apply_transaction(tx)
     }
 
     // -------------------------------------------------------------------------
@@ -492,6 +361,7 @@ impl TacetStudio {
         focus_input: bool,
     ) {
         let active_v = self.active_lyric_verse.max(1);
+        self.active_tab_mut().break_history_coalescing();
         let text = {
             let tab = self.active_tab();
             let Some(measure) = tab
@@ -586,23 +456,27 @@ impl TacetStudio {
                     }
                 }
             }
-            tab.history
-                .apply(
-                    &mut tab.document,
-                    ScoreTransaction::new(
-                        format!("Edit lyrics (V{active_v})"),
-                        EditOrigin::DialectBuffer,
-                        vec![ScoreOp::SetVerseLyrics {
-                            measure: measure_id,
-                            verse: active_v,
-                            lyrics,
-                        }],
-                    ),
-                )
-                .is_ok()
+            let coalesce_key = Some(
+                (1u64 << 63)
+                    | ((tab.selection.part_idx as u64) << 32)
+                    | ((tab.selection.measure_idx as u64) << 8)
+                    | (active_v as u64),
+            );
+            tab.apply_transaction_coalesced(
+                ScoreTransaction::new(
+                    format!("Edit lyrics (V{active_v})"),
+                    EditOrigin::DialectBuffer,
+                    vec![ScoreOp::SetVerseLyrics {
+                        measure: measure_id,
+                        verse: active_v,
+                        lyrics,
+                    }],
+                ),
+                coalesce_key,
+            )
         };
         if applied {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             cx.notify();
         }
     }
@@ -627,23 +501,18 @@ impl TacetStudio {
             else {
                 return;
             };
-            tab.history
-                .apply(
-                    &mut tab.document,
-                    ScoreTransaction::new(
-                        "Toggle articulation",
-                        EditOrigin::CanvasInteraction,
-                        vec![ScoreOp::ToggleArticulation {
-                            measure: m_id,
-                            event: ev_id,
-                            flag,
-                        }],
-                    ),
-                )
-                .is_ok()
+            tab.apply_transaction(ScoreTransaction::new(
+                "Toggle articulation",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::ToggleArticulation {
+                    measure: m_id,
+                    event: ev_id,
+                    flag,
+                }],
+            ))
         };
         if applied {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.sync_active_ribbon_from_ir(window, cx);
             cx.notify();
         }
@@ -680,23 +549,18 @@ impl TacetStudio {
             let cur = tab.document.events.get(ev_id).and_then(|e| e.dynamic);
             let pos = cycle.iter().position(|&d| d == cur).unwrap_or(0);
             let next_dyn = cycle[(pos + 1) % cycle.len()];
-            tab.history
-                .apply(
-                    &mut tab.document,
-                    ScoreTransaction::new(
-                        "Cycle dynamic",
-                        EditOrigin::CanvasInteraction,
-                        vec![ScoreOp::SetDynamic {
-                            measure: m_id,
-                            event: ev_id,
-                            dynamic: next_dyn,
-                        }],
-                    ),
-                )
-                .is_ok()
+            tab.apply_transaction(ScoreTransaction::new(
+                "Cycle dynamic",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::SetDynamic {
+                    measure: m_id,
+                    event: ev_id,
+                    dynamic: next_dyn,
+                }],
+            ))
         };
         if applied {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.sync_active_ribbon_from_ir(window, cx);
             cx.notify();
         }
@@ -730,22 +594,17 @@ impl TacetStudio {
                     next.end = false;
                 }
             }
-            tab.history
-                .apply(
-                    &mut tab.document,
-                    ScoreTransaction::new(
-                        "Cycle repeat",
-                        EditOrigin::CanvasInteraction,
-                        vec![ScoreOp::SetMeasureRepeat {
-                            measure: m_id,
-                            repeat: next,
-                        }],
-                    ),
-                )
-                .is_ok()
+            tab.apply_transaction(ScoreTransaction::new(
+                "Cycle repeat",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::SetMeasureRepeat {
+                    measure: m_id,
+                    repeat: next,
+                }],
+            ))
         };
         if applied {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.sync_inline_from_ir(window, cx);
             cx.notify();
         }
@@ -774,22 +633,17 @@ impl TacetStudio {
             } else {
                 Some(volta)
             };
-            tab.history
-                .apply(
-                    &mut tab.document,
-                    ScoreTransaction::new(
-                        format!("Toggle volta {volta}"),
-                        EditOrigin::CanvasInteraction,
-                        vec![ScoreOp::SetMeasureRepeat {
-                            measure: m_id,
-                            repeat: next,
-                        }],
-                    ),
-                )
-                .is_ok()
+            tab.apply_transaction(ScoreTransaction::new(
+                format!("Toggle volta {volta}"),
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::SetMeasureRepeat {
+                    measure: m_id,
+                    repeat: next,
+                }],
+            ))
         };
         if applied {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.sync_inline_from_ir(window, cx);
             cx.notify();
         }
@@ -812,22 +666,17 @@ impl TacetStudio {
             } else {
                 part.initial_clef.prev()
             };
-            tab.history
-                .apply(
-                    &mut tab.document,
-                    ScoreTransaction::new(
-                        "Cycle clef",
-                        EditOrigin::CanvasInteraction,
-                        vec![ScoreOp::SetPartClef {
-                            part_idx,
-                            clef: next_clef,
-                        }],
-                    ),
-                )
-                .is_ok()
+            tab.apply_transaction(ScoreTransaction::new(
+                "Cycle clef",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::SetPartClef {
+                    part_idx,
+                    clef: next_clef,
+                }],
+            ))
         };
         if applied {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.sync_inline_from_ir(window, cx);
             cx.notify();
         }
@@ -847,23 +696,18 @@ impl TacetStudio {
             } else {
                 format!("Staff {next_num}")
             };
-            tab.history
-                .apply(
-                    &mut tab.document,
-                    ScoreTransaction::new(
-                        "Add staff",
-                        EditOrigin::CanvasInteraction,
-                        vec![ScoreOp::AddPart {
-                            id: format!("p{next_num}"),
-                            name,
-                            clef,
-                        }],
-                    ),
-                )
-                .is_ok()
+            tab.apply_transaction(ScoreTransaction::new(
+                "Add staff",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::AddPart {
+                    id: format!("p{next_num}"),
+                    name,
+                    clef,
+                }],
+            ))
         };
         if applied {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             cx.notify();
         }
     }
@@ -875,18 +719,11 @@ impl TacetStudio {
         let applied = {
             let tab = self.active_tab_mut();
             let last_idx = tab.document.parts.len() - 1;
-            if tab
-                .history
-                .apply(
-                    &mut tab.document,
-                    ScoreTransaction::new(
-                        "Remove staff",
-                        EditOrigin::CanvasInteraction,
-                        vec![ScoreOp::RemovePart { part_idx: last_idx }],
-                    ),
-                )
-                .is_ok()
-            {
+            if tab.apply_transaction(ScoreTransaction::new(
+                "Remove staff",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::RemovePart { part_idx: last_idx }],
+            )) {
                 if tab.selection.part_idx >= tab.document.parts.len() {
                     tab.selection.part_idx = tab.document.parts.len() - 1;
                 }
@@ -896,7 +733,7 @@ impl TacetStudio {
             }
         };
         if applied {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.refresh_inline_ribbon(window, cx, self.ribbon_open);
             cx.notify();
         }
@@ -980,15 +817,13 @@ impl TacetStudio {
                 }
             }
             if !ops.is_empty()
-                && tab
-                    .history
-                    .apply(
-                        &mut tab.document,
-                        ScoreTransaction::new("Cut measures", EditOrigin::CanvasInteraction, ops),
-                    )
-                    .is_ok()
+                && tab.apply_transaction(ScoreTransaction::new(
+                    "Cut measures",
+                    EditOrigin::CanvasInteraction,
+                    ops,
+                ))
             {
-                self.bump_doc_revision(window);
+                self.sync_after_mutation(window);
                 self.sync_inline_from_ir(window, cx);
             }
         }
@@ -1007,14 +842,11 @@ impl TacetStudio {
         let mut ops = Vec::new();
         let needed = start_m + clip.len();
         while tab.document.measure_count() < needed {
-            let _ = tab.history.apply(
-                &mut tab.document,
-                ScoreTransaction::new(
-                    "Append measure for paste",
-                    EditOrigin::CanvasInteraction,
-                    vec![ScoreOp::AppendEmptyMeasure],
-                ),
-            );
+            let _ = tab.apply_transaction(ScoreTransaction::new(
+                "Append measure for paste",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::AppendEmptyMeasure],
+            ));
         }
         for (i, cm) in clip.into_iter().enumerate() {
             let m_idx = start_m + i;
@@ -1061,15 +893,13 @@ impl TacetStudio {
             }
         }
         if !ops.is_empty()
-            && tab
-                .history
-                .apply(
-                    &mut tab.document,
-                    ScoreTransaction::new("Paste measures", EditOrigin::CanvasInteraction, ops),
-                )
-                .is_ok()
+            && tab.apply_transaction(ScoreTransaction::new(
+                "Paste measures",
+                EditOrigin::CanvasInteraction,
+                ops,
+            ))
         {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.sync_inline_from_ir(window, cx);
             cx.notify();
         }
@@ -1205,21 +1035,15 @@ impl TacetStudio {
     }
 
     pub(crate) fn append_measure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let applied = {
-            let tab = self.active_tab_mut();
-            tab.history
-                .apply(
-                    &mut tab.document,
-                    ScoreTransaction::new(
-                        "Append measure",
-                        EditOrigin::CanvasInteraction,
-                        vec![ScoreOp::AppendEmptyMeasure],
-                    ),
-                )
-                .is_ok()
-        };
+        let applied = self
+            .active_tab_mut()
+            .apply_transaction(ScoreTransaction::new(
+                "Append measure",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::AppendEmptyMeasure],
+            ));
         if applied {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             cx.notify();
         }
     }
@@ -1230,18 +1054,11 @@ impl TacetStudio {
         }
         let applied = {
             let tab = self.active_tab_mut();
-            if tab
-                .history
-                .apply(
-                    &mut tab.document,
-                    ScoreTransaction::new(
-                        "Delete last measure",
-                        EditOrigin::CanvasInteraction,
-                        vec![ScoreOp::DeleteLastMeasure],
-                    ),
-                )
-                .is_ok()
-            {
+            if tab.apply_transaction(ScoreTransaction::new(
+                "Delete last measure",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::DeleteLastMeasure],
+            )) {
                 let max_idx = tab.document.measure_count().saturating_sub(1);
                 if tab.selection.measure_idx > max_idx {
                     tab.selection.measure_idx = max_idx;
@@ -1253,7 +1070,7 @@ impl TacetStudio {
             }
         };
         if applied {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             if self.authoring_mode != AuthoringMode::VimStep {
                 self.refresh_inline_ribbon(window, cx, self.ribbon_open && !self.source_view_mode);
             }
@@ -1262,26 +1079,20 @@ impl TacetStudio {
     }
 
     pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let undone = {
-            let tab = self.active_tab_mut();
-            tab.history.undo(&mut tab.document).is_some()
-        };
+        let undone = self.active_tab_mut().undo_transaction().is_some();
         if undone {
             self.clamp_active_selection();
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.sync_active_ribbon_from_ir(window, cx);
             cx.notify();
         }
     }
 
     pub(super) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let redone = {
-            let tab = self.active_tab_mut();
-            tab.history.redo(&mut tab.document).is_some()
-        };
+        let redone = self.active_tab_mut().redo_transaction().is_some();
         if redone {
             self.clamp_active_selection();
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.sync_active_ribbon_from_ir(window, cx);
             cx.notify();
         }
@@ -1326,7 +1137,7 @@ impl TacetStudio {
                     event: event_id,
                 }],
             );
-            if tab.history.apply(&mut tab.document, tx).is_ok() {
+            if tab.apply_transaction(tx) {
                 Some(
                     tab.document
                         .events
@@ -1339,7 +1150,7 @@ impl TacetStudio {
             }
         };
         if let Some(midi_opt) = applied_midi {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             if let Some(m) = midi_opt {
                 self.preview_active_note(m);
             }
@@ -1375,7 +1186,7 @@ impl TacetStudio {
                     event: event_id,
                 }],
             );
-            if tab.history.apply(&mut tab.document, tx).is_ok() {
+            if tab.apply_transaction(tx) {
                 Some(
                     tab.document
                         .events
@@ -1388,7 +1199,7 @@ impl TacetStudio {
             }
         };
         if let Some(midi_opt) = applied_midi {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             if let Some(m) = midi_opt {
                 self.preview_active_note(m);
             }
@@ -1436,7 +1247,7 @@ impl TacetStudio {
                     dots: cur_dots,
                 }],
             );
-            if tab.history.apply(&mut tab.document, tx).is_ok() {
+            if tab.apply_transaction(tx) {
                 Some(
                     tab.document
                         .events
@@ -1449,7 +1260,7 @@ impl TacetStudio {
             }
         };
         if let Some(midi_opt) = applied_midi {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             if let Some(m) = midi_opt {
                 self.preview_active_note(m);
             }
@@ -1535,7 +1346,7 @@ impl TacetStudio {
             } else {
                 let tx =
                     ScoreTransaction::new("Transpose range", EditOrigin::CanvasInteraction, ops);
-                if tab.history.apply(&mut tab.document, tx).is_ok() {
+                if tab.apply_transaction(tx) {
                     preview_pitch
                 } else {
                     None
@@ -1602,14 +1413,14 @@ impl TacetStudio {
                 .map(|p| format!("Transpose -> {p}"))
                 .unwrap_or_else(|| "Transpose".to_owned());
             let tx = ScoreTransaction::new(desc, EditOrigin::CanvasInteraction, ops);
-            if tab.history.apply(&mut tab.document, tx).is_ok() {
+            if tab.apply_transaction(tx) {
                 preview_pitch
             } else {
                 None
             }
         };
         if let Some(new_pitch) = transposed {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.preview_active_note(new_pitch.to_midi());
             self.sync_inline_from_ir(window, cx);
             cx.notify();
@@ -1680,13 +1491,13 @@ impl TacetStudio {
                 &tab.document,
             );
             if let Some(tx) = outcome.transaction {
-                if tab.history.apply(&mut tab.document, tx).is_ok() {
+                if tab.apply_transaction(tx) {
                     mutated = true;
                 }
             }
         }
         if mutated {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.sync_inline_from_ir(window, cx);
         }
         cx.notify();

@@ -65,6 +65,12 @@ pub enum ScoreOp {
         voice_idx: usize,
         specs: Vec<VoiceEventSpec>,
     },
+    PatchMeasureVoiceAt {
+        part_idx: usize,
+        measure_idx: usize,
+        voice_idx: usize,
+        specs: Vec<VoiceEventSpec>,
+    },
     MutatePitch {
         measure: MeasureId,
         event: EventId,
@@ -228,6 +234,7 @@ struct HistoryEntry {
     before: ScoreDocument,
     after: ScoreDocument,
     dirty: DirtySummary,
+    coalesce_key: Option<u64>,
 }
 
 /// Bounded lossless Undo/Redo history stack preserving exact `EventId`/`MeasureId` keys.
@@ -274,14 +281,31 @@ impl DocumentHistory {
         self.redo_stack.clear();
     }
 
+    /// Prevents subsequent coalesced edits from merging into the current top Undo entry.
+    pub fn break_coalescing(&mut self) {
+        if let Some(top) = self.undo_stack.last_mut() {
+            top.coalesce_key = None;
+        }
+    }
+
     /// Applies `tx` atomically to `doc`; if any operation fails, `doc` remains untouched.
     pub fn apply(
         &mut self,
         doc: &mut ScoreDocument,
         tx: ScoreTransaction,
     ) -> Result<DirtySummary, IrError> {
+        self.apply_coalesced(doc, tx, None)
+    }
+
+    /// Applies `tx` atomically to `doc`, optionally coalescing consecutive edits that share the
+    /// same `coalesce_key` (e.g., keystrokes typed inside a single measure ribbon) into one Undo step.
+    pub fn apply_coalesced(
+        &mut self,
+        doc: &mut ScoreDocument,
+        tx: ScoreTransaction,
+        coalesce_key: Option<u64>,
+    ) -> Result<DirtySummary, IrError> {
         let before = doc.clone();
-        let mut working = doc.clone();
         let mut dirty = DirtySummary {
             dirty_measure_indices: BTreeSet::new(),
             structure_changed: false,
@@ -289,15 +313,34 @@ impl DocumentHistory {
         };
 
         for op in tx.ops {
-            apply_single_op(&mut working, op, &mut dirty)?;
+            if let Err(err) = apply_single_op(doc, op, &mut dirty) {
+                *doc = before;
+                return Err(err);
+            }
         }
 
-        *doc = working.clone();
+        let after = doc.clone();
+        if let Some(key) = coalesce_key {
+            if let Some(top) = self.undo_stack.last_mut() {
+                if top.coalesce_key == Some(key) {
+                    top.label = tx.label;
+                    top.after = after;
+                    top.dirty
+                        .dirty_measure_indices
+                        .extend(dirty.dirty_measure_indices.iter().copied());
+                    top.dirty.structure_changed |= dirty.structure_changed;
+                    self.redo_stack.clear();
+                    return Ok(dirty);
+                }
+            }
+        }
+
         self.undo_stack.push(HistoryEntry {
             label: tx.label,
             before,
-            after: working,
+            after,
             dirty: dirty.clone(),
+            coalesce_key,
         });
         if self.undo_stack.len() > self.max_entries {
             self.undo_stack.remove(0);
@@ -325,6 +368,88 @@ impl DocumentHistory {
     }
 }
 
+fn patch_measure_voice_at_indices(
+    doc: &mut ScoreDocument,
+    p_idx: usize,
+    m_idx: usize,
+    voice_idx: usize,
+    specs: Vec<VoiceEventSpec>,
+    dirty: &mut DirtySummary,
+) {
+    dirty.dirty_measure_indices.insert(m_idx);
+
+    let old_ids: Vec<EventId> = doc.parts[p_idx].measures[m_idx]
+        .voices
+        .get(voice_idx)
+        .map(|v| v.events.clone())
+        .unwrap_or_default();
+
+    let mut new_ids = Vec::with_capacity(specs.len());
+    let mut retained = BTreeSet::new();
+
+    for spec in specs {
+        if let Some(existing_id) = spec.preserve_id {
+            if old_ids.contains(&existing_id) && !retained.contains(&existing_id) {
+                if let Some(ev) = doc.events.get_mut(existing_id) {
+                    ev.duration = spec.duration;
+                    ev.dots = spec.dots;
+                    ev.kind = spec.kind;
+                    if let Some(tie) = spec.tie_to_next {
+                        ev.set_all_ties(tie);
+                    }
+                    if let Some(slur) = spec.slur {
+                        ev.slur = slur;
+                    }
+                    if let Some(art) = spec.articulations {
+                        ev.articulations = art;
+                    }
+                    if let Some(orn) = spec.ornaments {
+                        ev.ornaments = orn;
+                    }
+                    if let Some(gr) = spec.grace_notes {
+                        ev.grace_notes = gr;
+                    }
+                    if let Some(dyn_mark) = spec.dynamic {
+                        ev.dynamic = dyn_mark;
+                    }
+                    retained.insert(existing_id);
+                    new_ids.push(existing_id);
+                    continue;
+                }
+            }
+        }
+        let mut created = TimedEvent {
+            duration: spec.duration,
+            dots: spec.dots,
+            kind: spec.kind,
+            articulations: spec.articulations.unwrap_or_default(),
+            ornaments: spec.ornaments.unwrap_or_default(),
+            grace_notes: spec.grace_notes.unwrap_or_default(),
+            dynamic: spec.dynamic.flatten(),
+            tie_to_next: false,
+            slur: spec.slur.unwrap_or_default(),
+        };
+        if let Some(tie) = spec.tie_to_next {
+            created.set_all_ties(tie);
+        }
+        let new_id = doc.events.insert(created);
+        new_ids.push(new_id);
+    }
+
+    // Clean up unreferenced old events from this voice.
+    for old_id in old_ids {
+        if !retained.contains(&old_id) {
+            doc.events.remove(old_id);
+        }
+    }
+
+    let m = &mut doc.parts[p_idx].measures[m_idx];
+    while m.voices.len() <= voice_idx {
+        m.voices.push(Voice::default());
+    }
+    m.voices[voice_idx].events = new_ids;
+}
+
 fn apply_single_op(
     doc: &mut ScoreDocument,
     op: ScoreOp,
@@ -339,78 +464,21 @@ fn apply_single_op(
             let (p_idx, m_idx) = doc
                 .locate_measure(measure)
                 .ok_or(IrError::MeasureNotFound)?;
-            dirty.dirty_measure_indices.insert(m_idx);
-
-            let old_ids: Vec<EventId> = doc.parts[p_idx].measures[m_idx]
-                .voices
-                .get(voice_idx)
-                .map(|v| v.events.clone())
-                .unwrap_or_default();
-
-            let mut new_ids = Vec::with_capacity(specs.len());
-            let mut retained = BTreeSet::new();
-
-            for spec in specs {
-                if let Some(existing_id) = spec.preserve_id {
-                    if old_ids.contains(&existing_id) && !retained.contains(&existing_id) {
-                        if let Some(ev) = doc.events.get_mut(existing_id) {
-                            ev.duration = spec.duration;
-                            ev.dots = spec.dots;
-                            ev.kind = spec.kind;
-                            if let Some(tie) = spec.tie_to_next {
-                                ev.set_all_ties(tie);
-                            }
-                            if let Some(slur) = spec.slur {
-                                ev.slur = slur;
-                            }
-                            if let Some(art) = spec.articulations {
-                                ev.articulations = art;
-                            }
-                            if let Some(orn) = spec.ornaments {
-                                ev.ornaments = orn;
-                            }
-                            if let Some(gr) = spec.grace_notes {
-                                ev.grace_notes = gr;
-                            }
-                            if let Some(dyn_mark) = spec.dynamic {
-                                ev.dynamic = dyn_mark;
-                            }
-                            retained.insert(existing_id);
-                            new_ids.push(existing_id);
-                            continue;
-                        }
-                    }
-                }
-                let mut created = TimedEvent {
-                    duration: spec.duration,
-                    dots: spec.dots,
-                    kind: spec.kind,
-                    articulations: spec.articulations.unwrap_or_default(),
-                    ornaments: spec.ornaments.unwrap_or_default(),
-                    grace_notes: spec.grace_notes.unwrap_or_default(),
-                    dynamic: spec.dynamic.flatten(),
-                    tie_to_next: false,
-                    slur: spec.slur.unwrap_or_default(),
-                };
-                if let Some(tie) = spec.tie_to_next {
-                    created.set_all_ties(tie);
-                }
-                let new_id = doc.events.insert(created);
-                new_ids.push(new_id);
+            patch_measure_voice_at_indices(doc, p_idx, m_idx, voice_idx, specs, dirty);
+        }
+        ScoreOp::PatchMeasureVoiceAt {
+            part_idx,
+            measure_idx,
+            voice_idx,
+            specs,
+        } => {
+            if part_idx >= doc.parts.len() {
+                return Err(IrError::PartOutOfBounds(part_idx));
             }
-
-            // Clean up unreferenced old events from this voice.
-            for old_id in old_ids {
-                if !retained.contains(&old_id) {
-                    doc.events.remove(old_id);
-                }
+            if measure_idx >= doc.parts[part_idx].measures.len() {
+                return Err(IrError::MeasureNotFound);
             }
-
-            let m = &mut doc.parts[p_idx].measures[m_idx];
-            while m.voices.len() <= voice_idx {
-                m.voices.push(Voice::default());
-            }
-            m.voices[voice_idx].events = new_ids;
+            patch_measure_voice_at_indices(doc, part_idx, measure_idx, voice_idx, specs, dirty);
         }
         ScoreOp::MutatePitch {
             measure,
@@ -933,7 +1001,9 @@ fn apply_single_op(
                 return Err(IrError::PartOutOfBounds(part_idx));
             }
             let removed = doc.parts.remove(part_idx);
+            let mut removed_ids = Vec::new();
             for m in removed.measures {
+                removed_ids.push(m.id);
                 for voice in m.voices {
                     for ev_id in voice.events {
                         doc.events.remove(ev_id);
@@ -941,6 +1011,19 @@ fn apply_single_op(
                 }
                 doc.measure_slots.remove(m.id);
             }
+            doc.spanners.retain_mut(|sp| {
+                if sp.part_idx == part_idx
+                    || removed_ids.contains(&sp.start_measure)
+                    || removed_ids.contains(&sp.end_measure)
+                {
+                    false
+                } else {
+                    if sp.part_idx > part_idx {
+                        sp.part_idx -= 1;
+                    }
+                    true
+                }
+            });
             dirty.structure_changed = true;
         }
         ScoreOp::SetMetadata(meta) => {
@@ -973,8 +1056,10 @@ fn apply_single_op(
             if doc.measure_count() <= 1 {
                 return Ok(());
             }
+            let mut removed_ids = Vec::new();
             for part in &mut doc.parts {
                 if let Some(m) = part.measures.pop() {
+                    removed_ids.push(m.id);
                     for voice in m.voices {
                         for ev_id in voice.events {
                             doc.events.remove(ev_id);
@@ -983,6 +1068,9 @@ fn apply_single_op(
                     doc.measure_slots.remove(m.id);
                 }
             }
+            doc.spanners.retain(|sp| {
+                !removed_ids.contains(&sp.start_measure) && !removed_ids.contains(&sp.end_measure)
+            });
             dirty.structure_changed = true;
         }
     }

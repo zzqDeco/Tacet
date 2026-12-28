@@ -1,3 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use bitflags::bitflags;
 use serde::{Deserialize, Serialize};
 use slotmap::{new_key_type, SlotMap};
@@ -896,5 +899,156 @@ impl ScoreDocument {
             .filter_map(|id| self.events.get(*id))
             .map(|e| e.duration)
             .sum()
+    }
+
+    /// Computes a deterministic, zero-allocation content fingerprint over all logical musical
+    /// data in the score (excluding transient `SlotMap` generational keys).
+    pub fn content_fingerprint(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.meta.title.hash(&mut h);
+        self.meta.composer.hash(&mut h);
+        self.meta.initial_key.fifths.hash(&mut h);
+        self.meta.initial_time.num.hash(&mut h);
+        self.meta.initial_time.den.hash(&mut h);
+        self.meta.initial_tempo_bpm.hash(&mut h);
+
+        self.parts.len().hash(&mut h);
+        for part in &self.parts {
+            part.id.hash(&mut h);
+            part.name.hash(&mut h);
+            part.initial_clef.hash(&mut h);
+            part.midi_channel.hash(&mut h);
+            part.gm_program.hash(&mut h);
+            part.muted.hash(&mut h);
+            part.solo.hash(&mut h);
+            part.measures.len().hash(&mut h);
+            for m in &part.measures {
+                hash_measure_structure(m, &mut h);
+                hash_measure_content(m, &self.events, &mut h);
+            }
+        }
+
+        self.hash_spanners(&mut h);
+        h.finish()
+    }
+
+    /// Computes a zero-allocation digest of layout-affecting structural score state
+    /// (global key/time, part count/names/clefs, per-measure attributes/repeats/nav/rehearsal/pickup,
+    /// and cross-measure spanners). Used by incremental engraving caches to detect global invalidation.
+    pub fn structural_layout_digest(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.meta.initial_key.fifths.hash(&mut h);
+        self.meta.initial_time.num.hash(&mut h);
+        self.meta.initial_time.den.hash(&mut h);
+        self.meta.initial_tempo_bpm.hash(&mut h);
+        self.parts.len().hash(&mut h);
+        for part in &self.parts {
+            part.name.hash(&mut h);
+            part.initial_clef.hash(&mut h);
+            part.measures.len().hash(&mut h);
+            for m in &part.measures {
+                hash_measure_structure(m, &mut h);
+            }
+        }
+        self.hash_spanners(&mut h);
+        h.finish()
+    }
+
+    /// Computes a zero-allocation digest of the musical contents (notes, chords, lyrics) at
+    /// column `m_idx` across all parts. Used by incremental engraving caches to detect dirty bars.
+    pub fn measure_content_digest(&self, m_idx: usize) -> u64 {
+        let mut h = DefaultHasher::new();
+        for part in &self.parts {
+            if let Some(m) = part.measures.get(m_idx) {
+                true.hash(&mut h);
+                hash_measure_content(m, &self.events, &mut h);
+            } else {
+                false.hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
+    fn hash_spanners(&self, h: &mut impl Hasher) {
+        self.spanners.len().hash(h);
+        for sp in &self.spanners {
+            sp.kind.hash(h);
+            sp.part_idx.hash(h);
+            self.locate_measure(sp.start_measure)
+                .map(|(_, i)| i)
+                .hash(h);
+            sp.start_beat.numer().hash(h);
+            sp.start_beat.denom().hash(h);
+            self.locate_measure(sp.end_measure).map(|(_, i)| i).hash(h);
+            sp.end_beat.numer().hash(h);
+            sp.end_beat.denom().hash(h);
+            sp.written_ottava.hash(h);
+        }
+    }
+}
+
+fn hash_measure_structure(m: &Measure, h: &mut impl Hasher) {
+    m.number.hash(h);
+    m.is_pickup.hash(h);
+    if let Some(attrs) = m.attributes_change {
+        true.hash(h);
+        attrs.clef.hash(h);
+        attrs.key.map(|k| k.fifths).hash(h);
+        attrs.time.map(|t| (t.num, t.den)).hash(h);
+        attrs.tempo_bpm.hash(h);
+    } else {
+        false.hash(h);
+    }
+    m.repeat.start.hash(h);
+    m.repeat.end.hash(h);
+    m.repeat.volta.hash(h);
+    m.navigation.hash(h);
+    m.rehearsal_mark.hash(h);
+}
+
+fn hash_measure_content(m: &Measure, events: &SlotMap<EventId, TimedEvent>, h: &mut impl Hasher) {
+    m.chords.len().hash(h);
+    for ch in &m.chords {
+        ch.beat_offset.numer().hash(h);
+        ch.beat_offset.denom().hash(h);
+        ch.text.hash(h);
+    }
+    m.lyrics.len().hash(h);
+    for lyr in &m.lyrics {
+        lyr.event_index.hash(h);
+        lyr.text.hash(h);
+        lyr.hyphenated.hash(h);
+        lyr.verse.hash(h);
+    }
+    m.voices.len().hash(h);
+    for voice in &m.voices {
+        voice.events.len().hash(h);
+        for &eid in &voice.events {
+            if let Some(ev) = events.get(eid) {
+                true.hash(h);
+                ev.duration.numer().hash(h);
+                ev.duration.denom().hash(h);
+                ev.dots.hash(h);
+                match &ev.kind {
+                    EventKind::Rest => 0u8.hash(h),
+                    EventKind::Note(n) => {
+                        1u8.hash(h);
+                        n.hash(h);
+                    }
+                    EventKind::Chord(notes) => {
+                        2u8.hash(h);
+                        notes.hash(h);
+                    }
+                }
+                ev.articulations.bits().hash(h);
+                ev.ornaments.bits().hash(h);
+                ev.grace_notes.hash(h);
+                ev.dynamic.hash(h);
+                ev.tie_to_next.hash(h);
+                ev.slur.hash(h);
+            } else {
+                false.hash(h);
+            }
+        }
     }
 }

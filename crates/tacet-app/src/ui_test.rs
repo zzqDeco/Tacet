@@ -13,7 +13,7 @@ use gpui::{
     MouseDownEvent, MouseUpEvent, PlatformInput, Window,
 };
 
-use tacet_engraving::audit_engraved_score;
+use tacet_engraving::{audit_engraved_score, engrave_score, visual_digest};
 use tacet_i18n::{bundle, Locale};
 
 use crate::inline_input::{Copy, Paste, SelectAll};
@@ -299,21 +299,61 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 let _ = (input_bounds, initial_m1_pitch, note_click_pt);
             }
 
-            // 3. Test live dialect editing + `|` barline advance in InlineTextInput.
-            cx.update(|window, cx| {
-                let inline = studio.read(cx).inline_input.clone();
-                inline.update(cx, |inp, cx| {
-                    let full_len = inp.utf16_len();
-                    inp.replace_text_in_range(Some(0..full_len), "c4 d8 e f# g2", window, cx);
-                });
-                window.refresh();
-            })
-            .unwrap_or_else(|e| fail(format!("inline edit error: {e}")));
+            // 3. Test live dialect editing + `|` barline advance in InlineTextInput, and assert
+            //    the incremental engraving cache updates `visual_digest` live on edit and Undo.
+            let pre_edit_digest = cx
+                .update(|window, cx| {
+                    let vp_w: f32 = window.viewport_size().width.into();
+                    let pre_engraved = studio.update(cx, |s, _| s.ensure_engraved(vp_w));
+                    let pre_digest = visual_digest(&pre_engraved);
+                    let inline = studio.read(cx).inline_input.clone();
+                    inline.update(cx, |inp, cx| {
+                        let full_len = inp.utf16_len();
+                        inp.replace_text_in_range(Some(0..full_len), "c4 d8 e f# g2", window, cx);
+                    });
+                    window.refresh();
+                    pre_digest
+                })
+                .unwrap_or_else(|e| fail(format!("inline edit error: {e}")));
             cx.background_executor()
                 .timer(Duration::from_millis(60))
                 .await;
 
             cx.update(|window, cx| {
+                let vp_w: f32 = window.viewport_size().width.into();
+                let post_engraved = studio.update(cx, |s, _| s.ensure_engraved(vp_w));
+                let post_digest = visual_digest(&post_engraved);
+                let fresh_full = {
+                    let st = studio.read(cx);
+                    engrave_score(
+                        &st.active_tab().document,
+                        st.theme.music_font_theme(),
+                        post_engraved.viewport_width_sp,
+                    )
+                };
+                assert_cond(
+                    post_digest != pre_edit_digest,
+                    "incremental engraving visual_digest must update immediately after inline typing",
+                );
+                assert_cond(
+                    post_digest == visual_digest(&fresh_full),
+                    "incremental engraving visual_digest after inline typing must match fresh full engrave",
+                );
+
+                // Verify Undo restores the exact pre-edit visual digest, then Redo restores the edited bar.
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+                let undone_engraved = studio.update(cx, |s, _| s.ensure_engraved(vp_w));
+                assert_cond(
+                    visual_digest(&undone_engraved) == pre_edit_digest,
+                    "Undo after inline typing must restore exact pre-edit visual_digest",
+                );
+                dispatch_studio_action(&studio, &RedoAction, window, cx);
+                let redone_engraved = studio.update(cx, |s, _| s.ensure_engraved(vp_w));
+                assert_cond(
+                    visual_digest(&redone_engraved) == post_digest,
+                    "Redo after inline typing must restore exact post-edit visual_digest",
+                );
+
                 let ev_count = studio.read(cx).active_tab().document.parts[0].measures[0].voices[0]
                     .events
                     .len();
