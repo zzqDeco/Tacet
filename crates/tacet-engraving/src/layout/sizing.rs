@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use num_rational::Ratio;
-use tacet_ir::{DiatonicStep, MusicalDuration, OrnamentSet, ScoreDocument};
+use tacet_ir::{
+    split_duration_into_standard_atoms, DiatonicStep, MusicalDuration, OrnamentSet, ScoreDocument,
+};
 
 use crate::fonts::{smufl_glyph_bbox, EngravingMetrics};
 use crate::types::{DrawPrimitive, MusicFontTheme, PathCmdSp, RectSp};
@@ -86,6 +88,7 @@ pub(super) fn size_measure(
     let mut slot_min_widths: BTreeMap<MusicalDuration, f32> = BTreeMap::new();
     let mut slot_left_pads: BTreeMap<MusicalDuration, f32> = BTreeMap::new();
     let mut any_events = false;
+    let mut max_voice_end = Ratio::new(0, 1);
 
     for (p_idx, part) in doc.parts.iter().enumerate() {
         let Some(measure) = part.measures.get(m_idx) else {
@@ -177,6 +180,9 @@ pub(super) fn size_measure(
                 }
                 offset += ev.duration;
             }
+            if offset > max_voice_end {
+                max_voice_end = offset;
+            }
         }
 
         // Reserve horizontal space for chord symbols so consecutive chords on close beats never overlap.
@@ -186,6 +192,44 @@ pub(super) fn size_measure(
                 if cw > *slot_w {
                     *slot_w = cw;
                 }
+            }
+        }
+    }
+
+    // Reserve phantom beat-grid widths for underfilled non-pickup bars so mid-typing notes
+    // stay anchored to their musical beat positions without bouncing barlines left and right.
+    let is_pickup = doc
+        .parts
+        .first()
+        .and_then(|p| p.measures.get(m_idx))
+        .is_some_and(|m| m.is_pickup);
+    let eff_time = doc.effective_time(0, m_idx);
+    let target_dur = eff_time.measure_duration();
+    if any_events && !is_pickup && max_voice_end > Ratio::new(0, 1) && max_voice_end < target_dur {
+        let beat_unit = Ratio::new(1, eff_time.den.max(1) as u32);
+        let mut phantom_off = max_voice_end;
+        let rem = target_dur - max_voice_end;
+        for (atom, _dots) in split_duration_into_standard_atoms(rem) {
+            if atom > beat_unit && (atom / beat_unit).denom() == &1 {
+                let mut left = atom;
+                while left >= beat_unit {
+                    slot_min_widths
+                        .entry(phantom_off)
+                        .or_insert_with(|| spring_width_for_duration(beat_unit));
+                    phantom_off += beat_unit;
+                    left -= beat_unit;
+                }
+                if left > Ratio::new(0, 1) {
+                    slot_min_widths
+                        .entry(phantom_off)
+                        .or_insert_with(|| spring_width_for_duration(left));
+                    phantom_off += left;
+                }
+            } else {
+                slot_min_widths
+                    .entry(phantom_off)
+                    .or_insert_with(|| spring_width_for_duration(atom));
+                phantom_off += atom;
             }
         }
     }

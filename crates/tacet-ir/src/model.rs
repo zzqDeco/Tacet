@@ -901,6 +901,53 @@ impl ScoreDocument {
             .sum()
     }
 
+    /// Returns `true` when `(part_idx, measure_idx, voice_idx)` is an untouched placeholder
+    /// full-measure rest with no measure-level annotations or event modifiers.
+    pub fn is_untouched_placeholder_rest_measure(
+        &self,
+        part_idx: usize,
+        measure_idx: usize,
+        voice_idx: usize,
+    ) -> bool {
+        let Some(measure) = self
+            .parts
+            .get(part_idx)
+            .and_then(|p| p.measures.get(measure_idx))
+        else {
+            return false;
+        };
+        if measure.is_pickup
+            || !measure.chords.is_empty()
+            || !measure.lyrics.is_empty()
+            || !measure.navigation.is_empty()
+            || measure.rehearsal_mark.is_some()
+            || measure.attributes_change.is_some()
+            || !measure.repeat.is_empty()
+        {
+            return false;
+        }
+        let Some(voice) = measure.voices.get(voice_idx) else {
+            return false;
+        };
+        if voice.events.len() != 1 {
+            return false;
+        }
+        let Some(ev) = self.events.get(voice.events[0]) else {
+            return false;
+        };
+        matches!(ev.kind, EventKind::Rest)
+            && ev.duration
+                == self
+                    .effective_time(part_idx, measure_idx)
+                    .measure_duration()
+            && !ev.tie_to_next
+            && ev.slur == SlurRole::None
+            && ev.articulations.is_empty()
+            && ev.ornaments.is_empty()
+            && ev.grace_notes.is_empty()
+            && ev.dynamic.is_none()
+    }
+
     /// Computes a deterministic, zero-allocation content fingerprint over all logical musical
     /// data in the score (excluding transient `SlotMap` generational keys).
     pub fn content_fingerprint(&self) -> u64 {

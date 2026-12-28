@@ -374,13 +374,39 @@ pub fn build_measure_patch_transaction(
     voice_idx: usize,
     parsed: &DialectParseOutput,
 ) -> ScoreTransaction {
+    build_measure_patch_transaction_with_time(
+        caps,
+        measure,
+        voice_idx,
+        parsed,
+        TimeSignature::default(),
+    )
+}
+
+/// Same as `build_measure_patch_transaction`, additionally supplying `active_time` so clearing
+/// voice 0 to an empty buffer restores a clean full-measure rest instead of a 0-event voice.
+pub fn build_measure_patch_transaction_with_time(
+    caps: DialectCapabilities,
+    measure: &Measure,
+    voice_idx: usize,
+    parsed: &DialectParseOutput,
+    active_time: TimeSignature,
+) -> ScoreTransaction {
     let existing_ids: Vec<EventId> = measure
         .voices
         .get(voice_idx)
         .map(|v| v.events.clone())
         .unwrap_or_default();
 
-    let mut specs = Vec::with_capacity(parsed.events.len());
+    let mut specs = Vec::with_capacity(parsed.events.len().max(1));
+    if parsed.events.is_empty() && voice_idx == 0 {
+        specs.push(VoiceEventSpec::simple(
+            existing_ids.first().copied(),
+            active_time.measure_duration(),
+            0,
+            EventKind::Rest,
+        ));
+    }
     for (idx, draft) in parsed.events.iter().enumerate() {
         let preserve_id = existing_ids.get(idx).copied();
         let mut spec =
@@ -465,6 +491,34 @@ pub fn build_measure_patch_transaction(
     )
 }
 
+/// Splits `source` on standalone `|` barline separators while preserving repeat tokens (`|:`, `:|`)
+/// and `[...]` chord brackets intact.
+pub fn split_unquoted_barlines(source: &str) -> Vec<&str> {
+    let bytes = source.as_bytes();
+    let mut parts = Vec::new();
+    let mut seg_start = 0usize;
+    let mut in_brackets = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'[' => in_brackets = true,
+            b']' => in_brackets = false,
+            b'|' if !in_brackets => {
+                let prev = i.checked_sub(1).and_then(|p| bytes.get(p).copied());
+                let next = bytes.get(i + 1).copied();
+                if prev != Some(b':') && next != Some(b':') {
+                    parts.push(&source[seg_start..i]);
+                    seg_start = i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(&source[seg_start..]);
+    parts
+}
+
 /// Manages buffer ownership for the active Zero-Layout-Shift inline measure ribbon.
 /// While focused and typing, the dialect owns `raw_buffer` and streams parsed output upward
 /// without ever clobbering the user's cursor with `IR -> Text` round-tripping.
@@ -497,14 +551,21 @@ impl InlineSessionState {
             voice_idx,
             downstream_compensation,
         );
-        let projected = dialect.project_measure(&ctx, measure, doc, voice_idx);
-        let parsed = dialect.parse_measure(&ctx, &projected.text);
+        let (raw_buffer, parsed) =
+            if doc.is_untouched_placeholder_rest_measure(part_idx, measure_idx, voice_idx) {
+                let parsed = dialect.parse_measure(&ctx, "");
+                (String::new(), parsed)
+            } else {
+                let projected = dialect.project_measure(&ctx, measure, doc, voice_idx);
+                let parsed = dialect.parse_measure(&ctx, &projected.text);
+                (projected.text, parsed)
+            };
         Some(Self {
             part_idx,
             measure_id: measure.id,
             measure_idx,
             voice_idx,
-            raw_buffer: projected.text,
+            raw_buffer,
             parsed,
             compensation_applied_count: 0,
         })
@@ -574,11 +635,12 @@ impl InlineSessionState {
             .get(self.part_idx)
             .and_then(|p| p.measures.get(self.measure_idx))
             .map(|m| {
-                build_measure_patch_transaction(
+                build_measure_patch_transaction_with_time(
                     dialect.capabilities(),
                     m,
                     self.voice_idx,
                     &self.parsed,
+                    ctx.active_time,
                 )
             });
 
@@ -604,9 +666,18 @@ impl InlineSessionState {
                 self.voice_idx,
                 downstream_compensation,
             );
-            let projected = dialect.project_measure(&ctx, measure, doc, self.voice_idx);
-            self.parsed = dialect.parse_measure(&ctx, &projected.text);
-            self.raw_buffer = projected.text;
+            if doc.is_untouched_placeholder_rest_measure(
+                self.part_idx,
+                self.measure_idx,
+                self.voice_idx,
+            ) {
+                self.parsed = dialect.parse_measure(&ctx, "");
+                self.raw_buffer.clear();
+            } else {
+                let projected = dialect.project_measure(&ctx, measure, doc, self.voice_idx);
+                self.parsed = dialect.parse_measure(&ctx, &projected.text);
+                self.raw_buffer = projected.text;
+            }
         }
     }
 
