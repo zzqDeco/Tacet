@@ -556,4 +556,149 @@ mod tests {
         assert_eq!(visual_digest(&p_a), visual_digest(&p_b));
         assert!(audit_engraved_score(&extracted, &p_a).is_empty());
     }
+
+    #[test]
+    fn incremental_engrave_self_validates_empty_dirty_set_and_structural_changes() {
+        use std::collections::HashSet;
+        use tacet_ir::{
+            Clef, DiatonicStep, DocumentHistory, EditOrigin, KeySignature, MeasureAttributes,
+            Pitch, ScoreOp, ScoreSpanner, ScoreTransaction, SpannerKind,
+        };
+
+        let mut doc = ScoreDocument::sample_autumn_leaves_etude();
+        let mut cache = IncrementalEngraveCache::default();
+        let empty = HashSet::new();
+
+        let baseline = engrave_score_incremental(
+            &doc,
+            MusicFontTheme::Bravura,
+            92.0,
+            false,
+            &empty,
+            &mut cache,
+        );
+        let baseline_digest = visual_digest(&baseline);
+        let mut history = DocumentHistory::default();
+
+        // 1. Mutate a note pitch and call incremental engrave with an EMPTY dirty set:
+        //    must STILL re-engrave the changed system and match a fresh full engrave!
+        let m0_id = doc.parts[0].measures[0].id;
+        let ev1 = doc.parts[0].measures[0].voices[0].events[1];
+        history
+            .apply(
+                &mut doc,
+                ScoreTransaction::new(
+                    "Mutate M1 pitch",
+                    EditOrigin::CanvasInteraction,
+                    vec![ScoreOp::MutatePitch {
+                        measure: m0_id,
+                        event: ev1,
+                        note_idx: 0,
+                        new_pitch: Pitch::new(DiatonicStep::B, 0, 4),
+                    }],
+                ),
+            )
+            .unwrap();
+
+        let inc_after_note = engrave_score_incremental(
+            &doc,
+            MusicFontTheme::Bravura,
+            92.0,
+            false,
+            &empty,
+            &mut cache,
+        );
+        let full_after_note = engrave_score(&doc, MusicFontTheme::Bravura, 92.0);
+        assert_ne!(visual_digest(&inc_after_note), baseline_digest);
+        assert_eq!(
+            visual_digest(&inc_after_note),
+            visual_digest(&full_after_note)
+        );
+
+        // 2. Structural change: SetMetadata (initial key signature) cascades to all systems.
+        let mut next_meta = doc.meta.clone();
+        next_meta.initial_key = KeySignature::new(-3);
+        history
+            .apply(
+                &mut doc,
+                ScoreTransaction::new(
+                    "Change key",
+                    EditOrigin::CanvasInteraction,
+                    vec![ScoreOp::SetMetadata(next_meta)],
+                ),
+            )
+            .unwrap();
+        let inc_after_key = engrave_score_incremental(
+            &doc,
+            MusicFontTheme::Bravura,
+            92.0,
+            false,
+            &empty,
+            &mut cache,
+        );
+        let full_after_key = engrave_score(&doc, MusicFontTheme::Bravura, 92.0);
+        assert_eq!(
+            visual_digest(&inc_after_key),
+            visual_digest(&full_after_key)
+        );
+
+        // 3. Structural change: mid-score clef attribute change + spanner addition.
+        let m2_id = doc.parts[0].measures[2].id;
+        let m4_id = doc.parts[0].measures[4].id;
+        history
+            .apply(
+                &mut doc,
+                ScoreTransaction::new(
+                    "Mid-score clef & hairpin",
+                    EditOrigin::CanvasInteraction,
+                    vec![
+                        ScoreOp::SetMeasureAttributes {
+                            measure: m2_id,
+                            attributes: Some(MeasureAttributes {
+                                clef: Some(Clef::Bass),
+                                ..Default::default()
+                            }),
+                        },
+                        ScoreOp::AddSpanner(ScoreSpanner {
+                            id: 0,
+                            kind: SpannerKind::HairpinCrescendo,
+                            part_idx: 0,
+                            start_measure: m2_id,
+                            start_beat: num_rational::Ratio::new(0, 1),
+                            end_measure: m4_id,
+                            end_beat: num_rational::Ratio::new(1, 1),
+                            written_ottava: false,
+                        }),
+                    ],
+                ),
+            )
+            .unwrap();
+        let inc_after_struct = engrave_score_incremental(
+            &doc,
+            MusicFontTheme::Bravura,
+            92.0,
+            false,
+            &empty,
+            &mut cache,
+        );
+        let full_after_struct = engrave_score(&doc, MusicFontTheme::Bravura, 92.0);
+        assert_eq!(
+            visual_digest(&inc_after_struct),
+            visual_digest(&full_after_struct)
+        );
+
+        // 4. Undo all the way back to baseline must match exact original visual_digest.
+        history.undo(&mut doc).unwrap();
+        history.undo(&mut doc).unwrap();
+        history.undo(&mut doc).unwrap();
+        let inc_restored = engrave_score_incremental(
+            &doc,
+            MusicFontTheme::Bravura,
+            92.0,
+            false,
+            &empty,
+            &mut cache,
+        );
+        assert_eq!(visual_digest(&inc_restored), baseline_digest);
+    }
 }

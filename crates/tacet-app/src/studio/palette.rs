@@ -480,17 +480,11 @@ impl TacetStudio {
                         end_beat: end_ts.measure_duration(),
                         written_ottava: written,
                     };
-                    mutated = tab
-                        .history
-                        .apply(
-                            &mut tab.document,
-                            ScoreTransaction::new(
-                                format!("Add {}", kind.as_str()),
-                                EditOrigin::CanvasInteraction,
-                                vec![ScoreOp::AddSpanner(sp)],
-                            ),
-                        )
-                        .is_ok();
+                    mutated = tab.apply_transaction(ScoreTransaction::new(
+                        format!("Add {}", kind.as_str()),
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::AddSpanner(sp)],
+                    ));
                 }
             }
             "spanner_clear" => {
@@ -514,17 +508,11 @@ impl TacetStudio {
                         })
                         .cloned()
                         .collect();
-                    mutated = tab
-                        .history
-                        .apply(
-                            &mut tab.document,
-                            ScoreTransaction::new(
-                                "Clear spanners",
-                                EditOrigin::CanvasInteraction,
-                                vec![ScoreOp::SetSpanners(keep)],
-                            ),
-                        )
-                        .is_ok();
+                    mutated = tab.apply_transaction(ScoreTransaction::new(
+                        "Clear spanners",
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::SetSpanners(keep)],
+                    ));
                 }
             }
             "orn_trill" | "orn_mordent" | "orn_turn" | "orn_arpeggio" | "orn_tremolo"
@@ -546,21 +534,15 @@ impl TacetStudio {
                         .and_then(|p| p.measures.get(tab.selection.measure_idx))
                         .map(|m| m.id)
                     {
-                        mutated = tab
-                            .history
-                            .apply(
-                                &mut tab.document,
-                                ScoreTransaction::new(
-                                    "Toggle ornament",
-                                    EditOrigin::CanvasInteraction,
-                                    vec![ScoreOp::ToggleOrnament {
-                                        measure: m_id,
-                                        event: ev_id,
-                                        flag,
-                                    }],
-                                ),
-                            )
-                            .is_ok();
+                        mutated = tab.apply_transaction(ScoreTransaction::new(
+                            "Toggle ornament",
+                            EditOrigin::CanvasInteraction,
+                            vec![ScoreOp::ToggleOrnament {
+                                measure: m_id,
+                                event: ev_id,
+                                flag,
+                            }],
+                        ));
                     }
                 }
             }
@@ -592,21 +574,15 @@ impl TacetStudio {
                         } else {
                             Vec::new()
                         };
-                        mutated = tab
-                            .history
-                            .apply(
-                                &mut tab.document,
-                                ScoreTransaction::new(
-                                    "Toggle grace note",
-                                    EditOrigin::CanvasInteraction,
-                                    vec![ScoreOp::SetGraceNotes {
-                                        measure: m_id,
-                                        event: ev_id,
-                                        grace_notes: next_graces,
-                                    }],
-                                ),
-                            )
-                            .is_ok();
+                        mutated = tab.apply_transaction(ScoreTransaction::new(
+                            "Toggle grace note",
+                            EditOrigin::CanvasInteraction,
+                            vec![ScoreOp::SetGraceNotes {
+                                measure: m_id,
+                                event: ev_id,
+                                grace_notes: next_graces,
+                            }],
+                        ));
                     }
                 }
             }
@@ -620,20 +596,14 @@ impl TacetStudio {
                 {
                     let m_id = m.id;
                     let next = !m.is_pickup;
-                    mutated = tab
-                        .history
-                        .apply(
-                            &mut tab.document,
-                            ScoreTransaction::new(
-                                "Toggle pickup",
-                                EditOrigin::CanvasInteraction,
-                                vec![ScoreOp::SetMeasurePickup {
-                                    measure: m_id,
-                                    is_pickup: next,
-                                }],
-                            ),
-                        )
-                        .is_ok();
+                    mutated = tab.apply_transaction(ScoreTransaction::new(
+                        "Toggle pickup",
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::SetMeasurePickup {
+                            measure: m_id,
+                            is_pickup: next,
+                        }],
+                    ));
                 }
             }
             "nav_segno" | "nav_coda" | "nav_fine" | "nav_dc_fine" | "nav_ds_coda"
@@ -654,20 +624,14 @@ impl TacetStudio {
                     .and_then(|p| p.measures.get(tab.selection.measure_idx))
                     .map(|m| m.id)
                 {
-                    mutated = tab
-                        .history
-                        .apply(
-                            &mut tab.document,
-                            ScoreTransaction::new(
-                                format!("Toggle {}", mark.display_label()),
-                                EditOrigin::CanvasInteraction,
-                                vec![ScoreOp::ToggleMeasureNavigation {
-                                    measure: m_id,
-                                    mark,
-                                }],
-                            ),
-                        )
-                        .is_ok();
+                    mutated = tab.apply_transaction(ScoreTransaction::new(
+                        format!("Toggle {}", mark.display_label()),
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::ToggleMeasureNavigation {
+                            measure: m_id,
+                            mark,
+                        }],
+                    ));
                 }
             }
             "transpose_up_1" | "transpose_down_1" | "transpose_up_2" | "transpose_down_2"
@@ -699,23 +663,17 @@ impl TacetStudio {
                         (signed, Some(target))
                     }
                 };
-                mutated = tab
-                    .history
-                    .apply(
-                        &mut tab.document,
-                        ScoreTransaction::new(
-                            "Smart transpose",
-                            EditOrigin::CanvasInteraction,
-                            vec![ScoreOp::TransposeRange {
-                                start_measure: 0,
-                                end_measure_exclusive: m_count,
-                                semitones: semi,
-                                target_key: tk,
-                                update_key_signature: true,
-                            }],
-                        ),
-                    )
-                    .is_ok();
+                mutated = tab.apply_transaction(ScoreTransaction::new(
+                    "Smart transpose",
+                    EditOrigin::CanvasInteraction,
+                    vec![ScoreOp::TransposeRange {
+                        start_measure: 0,
+                        end_measure_exclusive: m_count,
+                        semitones: semi,
+                        target_key: tk,
+                        update_key_signature: true,
+                    }],
+                ));
             }
             "mid_clef_treble" | "mid_clef_bass" | "mid_clef_alto" => {
                 let clef = match cmd_id {
@@ -733,20 +691,14 @@ impl TacetStudio {
                     let m_id = m.id;
                     let mut attrs = m.attributes_change.unwrap_or_default();
                     attrs.clef = Some(clef);
-                    mutated = tab
-                        .history
-                        .apply(
-                            &mut tab.document,
-                            ScoreTransaction::new(
-                                "Set mid-score clef",
-                                EditOrigin::CanvasInteraction,
-                                vec![ScoreOp::SetMeasureAttributes {
-                                    measure: m_id,
-                                    attributes: Some(attrs),
-                                }],
-                            ),
-                        )
-                        .is_ok();
+                    mutated = tab.apply_transaction(ScoreTransaction::new(
+                        "Set mid-score clef",
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::SetMeasureAttributes {
+                            measure: m_id,
+                            attributes: Some(attrs),
+                        }],
+                    ));
                 }
             }
             "mid_time_3_4" | "mid_time_6_8" | "mid_time_4_4" => {
@@ -765,51 +717,33 @@ impl TacetStudio {
                     let m_id = m.id;
                     let mut attrs = m.attributes_change.unwrap_or_default();
                     attrs.time = Some(ts);
-                    mutated = tab
-                        .history
-                        .apply(
-                            &mut tab.document,
-                            ScoreTransaction::new(
-                                "Set mid-score meter",
-                                EditOrigin::CanvasInteraction,
-                                vec![ScoreOp::SetMeasureAttributes {
-                                    measure: m_id,
-                                    attributes: Some(attrs),
-                                }],
-                            ),
-                        )
-                        .is_ok();
+                    mutated = tab.apply_transaction(ScoreTransaction::new(
+                        "Set mid-score meter",
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::SetMeasureAttributes {
+                            measure: m_id,
+                            attributes: Some(attrs),
+                        }],
+                    ));
                 }
             }
             "measure_insert_here" => {
                 let tab = self.active_tab_mut();
                 let at = tab.selection.measure_idx;
-                mutated = tab
-                    .history
-                    .apply(
-                        &mut tab.document,
-                        ScoreTransaction::new(
-                            "Insert measure",
-                            EditOrigin::CanvasInteraction,
-                            vec![ScoreOp::InsertMeasureAt(at)],
-                        ),
-                    )
-                    .is_ok();
+                mutated = tab.apply_transaction(ScoreTransaction::new(
+                    "Insert measure",
+                    EditOrigin::CanvasInteraction,
+                    vec![ScoreOp::InsertMeasureAt(at)],
+                ));
             }
             "measure_delete_here" => {
                 let tab = self.active_tab_mut();
                 let at = tab.selection.measure_idx;
-                mutated = tab
-                    .history
-                    .apply(
-                        &mut tab.document,
-                        ScoreTransaction::new(
-                            "Delete current measure",
-                            EditOrigin::CanvasInteraction,
-                            vec![ScoreOp::DeleteMeasureAt(at)],
-                        ),
-                    )
-                    .is_ok();
+                mutated = tab.apply_transaction(ScoreTransaction::new(
+                    "Delete current measure",
+                    EditOrigin::CanvasInteraction,
+                    vec![ScoreOp::DeleteMeasureAt(at)],
+                ));
                 if mutated {
                     self.clamp_active_selection();
                 }
@@ -837,20 +771,14 @@ impl TacetStudio {
                 let m_id = tab.document.parts[tab.selection.part_idx].measures
                     [tab.selection.measure_idx]
                     .id;
-                mutated = tab
-                    .history
-                    .apply(
-                        &mut tab.document,
-                        ScoreTransaction::new(
-                            "Set rehearsal mark",
-                            EditOrigin::CanvasInteraction,
-                            vec![ScoreOp::SetRehearsalMark {
-                                measure: m_id,
-                                mark,
-                            }],
-                        ),
-                    )
-                    .is_ok();
+                mutated = tab.apply_transaction(ScoreTransaction::new(
+                    "Set rehearsal mark",
+                    EditOrigin::CanvasInteraction,
+                    vec![ScoreOp::SetRehearsalMark {
+                        measure: m_id,
+                        mark,
+                    }],
+                ));
             }
             "part_view_full" => {
                 self.active_tab_mut().focused_part_idx = None;
@@ -919,9 +847,8 @@ impl TacetStudio {
                     );
                     if let Some(tx) = tx_opt {
                         let tab = &mut self.tabs[idx];
-                        if let Ok(dirty) = tab.history.apply(&mut tab.document, tx) {
-                            tab.dirty_measures.extend(dirty.dirty_measure_indices);
-                            self.bump_doc_revision(window);
+                        if tab.apply_transaction(tx) {
+                            self.sync_after_mutation(window);
                             self.sync_active_ribbon_from_ir(window, cx);
                         }
                     }
@@ -956,21 +883,15 @@ impl TacetStudio {
                     .parts
                     .get(part_idx)
                     .and_then(|p| p.midi_channel);
-                mutated = tab
-                    .history
-                    .apply(
-                        &mut tab.document,
-                        ScoreTransaction::new(
-                            "Set part GM instrument",
-                            EditOrigin::CanvasInteraction,
-                            vec![ScoreOp::SetPartInstrument {
-                                part_idx,
-                                midi_channel: existing_ch,
-                                gm_program: Some(prog),
-                            }],
-                        ),
-                    )
-                    .is_ok();
+                mutated = tab.apply_transaction(ScoreTransaction::new(
+                    "Set part GM instrument",
+                    EditOrigin::CanvasInteraction,
+                    vec![ScoreOp::SetPartInstrument {
+                        part_idx,
+                        midi_channel: existing_ch,
+                        gm_program: Some(prog),
+                    }],
+                ));
             }
             "refresh_midi" => {
                 let target = self.midi.preferred_port.clone();
@@ -984,7 +905,7 @@ impl TacetStudio {
         }
 
         if mutated {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             self.sync_active_ribbon_from_ir(window, cx);
         }
         window.focus(&self.canvas_focus, cx);

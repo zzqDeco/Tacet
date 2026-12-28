@@ -378,15 +378,14 @@ impl TacetStudio {
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
+                                cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    let tab = this.active_tab_mut();
-                                    if let Some(p) = tab.document.parts.get(p_idx) {
-                                        let m = !p.muted;
-                                        let s = p.solo;
-                                        let _ = tab.history.apply(
-                                            &mut tab.document,
-                                            tacet_ir::ScoreTransaction::new(
+                                    let applied = {
+                                        let tab = this.active_tab_mut();
+                                        if let Some(p) = tab.document.parts.get(p_idx) {
+                                            let m = !p.muted;
+                                            let s = p.solo;
+                                            tab.apply_transaction(tacet_ir::ScoreTransaction::new(
                                                 "Toggle mute",
                                                 tacet_ir::EditOrigin::CanvasInteraction,
                                                 vec![tacet_ir::ScoreOp::SetPartMixer {
@@ -394,8 +393,13 @@ impl TacetStudio {
                                                     muted: m,
                                                     solo: s,
                                                 }],
-                                            ),
-                                        );
+                                            ))
+                                        } else {
+                                            false
+                                        }
+                                    };
+                                    if applied {
+                                        this.sync_after_mutation(window);
                                     }
                                     cx.notify();
                                 }),
@@ -421,15 +425,14 @@ impl TacetStudio {
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
+                                cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    let tab = this.active_tab_mut();
-                                    if let Some(p) = tab.document.parts.get(p_idx) {
-                                        let m = p.muted;
-                                        let s = !p.solo;
-                                        let _ = tab.history.apply(
-                                            &mut tab.document,
-                                            tacet_ir::ScoreTransaction::new(
+                                    let applied = {
+                                        let tab = this.active_tab_mut();
+                                        if let Some(p) = tab.document.parts.get(p_idx) {
+                                            let m = p.muted;
+                                            let s = !p.solo;
+                                            tab.apply_transaction(tacet_ir::ScoreTransaction::new(
                                                 "Toggle solo",
                                                 tacet_ir::EditOrigin::CanvasInteraction,
                                                 vec![tacet_ir::ScoreOp::SetPartMixer {
@@ -437,8 +440,13 @@ impl TacetStudio {
                                                     muted: m,
                                                     solo: s,
                                                 }],
-                                            ),
-                                        );
+                                            ))
+                                        } else {
+                                            false
+                                        }
+                                    };
+                                    if applied {
+                                        this.sync_after_mutation(window);
                                     }
                                     cx.notify();
                                 }),

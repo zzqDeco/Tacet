@@ -284,17 +284,30 @@ impl AuthoringMode {
         }
     }
 
-    pub fn localized_label(&self, locale: Locale, registry: &DialectRegistry) -> String {
+    pub fn localized_dialect_label(
+        dialect_id: &str,
+        locale: Locale,
+        registry: &DialectRegistry,
+    ) -> String {
         let m = &bundle(locale).modes;
-        match self {
-            Self::LilyRelative => m.lily.clone(),
-            Self::JianpuMovableDo => m.jianpu.clone(),
-            Self::VimStep => m.vim.clone(),
-            Self::ExternalWasm(id) if id == "fixed-do-wasm" => m.fixed_do_wasm.clone(),
-            Self::ExternalWasm(id) => registry
-                .get_text_dialect(id)
+        match dialect_id {
+            "lily-relative" => m.lily.clone(),
+            "jianpu-movable-do" => m.jianpu.clone(),
+            "fixed-do-wasm" => m.fixed_do_wasm.clone(),
+            other => registry
+                .get_text_dialect(other)
                 .map(|d| d.capabilities().display_name.into_owned())
-                .unwrap_or_else(|| id.clone()),
+                .unwrap_or_else(|| other.to_owned()),
+        }
+    }
+
+    pub fn localized_label(&self, locale: Locale, registry: &DialectRegistry) -> String {
+        match self {
+            Self::VimStep => bundle(locale).modes.vim.clone(),
+            _ => self
+                .dialect_id()
+                .map(|id| Self::localized_dialect_label(id, locale, registry))
+                .unwrap_or_default(),
         }
     }
 

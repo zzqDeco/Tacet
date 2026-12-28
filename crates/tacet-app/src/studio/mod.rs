@@ -392,6 +392,10 @@ impl TacetStudio {
         self.sync_window_title(window);
     }
 
+    pub(super) fn sync_after_mutation(&mut self, window: &mut Window) {
+        self.sync_window_title(window);
+    }
+
     pub(crate) fn ensure_engraved(&mut self, viewport_w_px: f32) -> Arc<EngravedScore> {
         let sidebar_px = if self.sidebar_open && !self.focus_mode {
             224.0
@@ -547,6 +551,7 @@ impl TacetStudio {
 
         let (raw, cursor_pos) = {
             let tab = self.active_tab_mut();
+            tab.break_history_coalescing();
             let session = InlineSessionState::open(
                 dialect.as_ref(),
                 &tab.document,
@@ -1469,9 +1474,8 @@ impl Render for TacetStudio {
                     );
                     if let Some(tx) = tx_opt {
                         let tab = &mut this.tabs[idx];
-                        if let Ok(dirty) = tab.history.apply(&mut tab.document, tx) {
-                            tab.dirty_measures.extend(dirty.dirty_measure_indices);
-                            this.bump_doc_revision(window);
+                        if tab.apply_transaction(tx) {
+                            this.sync_after_mutation(window);
                             this.sync_active_ribbon_from_ir(window, cx);
                         }
                     }

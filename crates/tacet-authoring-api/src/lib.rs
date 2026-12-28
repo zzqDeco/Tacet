@@ -6,10 +6,10 @@ use std::ops::Range;
 use bitflags::bitflags;
 use num_rational::Ratio;
 use tacet_ir::{
-    duration_to_quarters, AnchoredChordSymbol, ArticulationSet, Clef, DynamicMark, EditOrigin,
-    EventId, EventKind, GraceNote, KeySignature, Measure, MeasureAttributes, MeasureId,
-    MeasureRepeat, MusicalDuration, NavigationMark, OrnamentSet, Pitch, ScoreDocument, ScoreOp,
-    ScoreTransaction, SlurRole, TimeSignature, VoiceEventSpec,
+    duration_to_quarters, split_duration_into_standard_atoms, AnchoredChordSymbol, ArticulationSet,
+    Clef, DynamicMark, EditOrigin, EventId, EventKind, GraceNote, KeySignature, Measure,
+    MeasureAttributes, MeasureId, MeasureRepeat, MusicalDuration, NavigationMark, OrnamentSet,
+    Pitch, ScoreDocument, ScoreOp, ScoreTransaction, SlurRole, TimeSignature, VoiceEventSpec,
 };
 use thiserror::Error;
 
@@ -652,4 +652,285 @@ pub fn compute_meter_diagnostic_with_pickup(
         DiagnosticSeverity::Warning,
         kind,
     ))
+}
+
+/// Builds a single atomic `ScoreTransaction` that splits any duration overflowing
+/// `(part_idx, measure_idx, voice_idx)` across the barline, tying pitched remainders into
+/// `measure_idx + 1` and appending a new measure inside the same transaction when at the end of
+/// the score so Undo reverts both the split and any appended bar in one step.
+pub fn build_overflow_split_transaction(
+    doc: &ScoreDocument,
+    part_idx: usize,
+    measure_idx: usize,
+    voice_idx: usize,
+) -> Option<ScoreTransaction> {
+    let time = doc.effective_time(part_idx, measure_idx);
+    let target_dur = time.measure_duration();
+    let total = doc.measure_voice_duration(part_idx, measure_idx, voice_idx);
+    if total <= target_dur {
+        return None;
+    }
+
+    let m_cur = doc.parts.get(part_idx)?.measures.get(measure_idx)?;
+    let voice = m_cur.voices.get(voice_idx)?;
+    let m_cur_id = m_cur.id;
+
+    let mut cursor = Ratio::new(0, 1);
+    let mut keep_specs = Vec::new();
+    let mut carry_specs = Vec::new();
+
+    for &ev_id in &voice.events {
+        let Some(ev) = doc.events.get(ev_id).cloned() else {
+            continue;
+        };
+        if cursor >= target_dur {
+            carry_specs.push(VoiceEventSpec {
+                preserve_id: None,
+                duration: ev.duration,
+                dots: ev.dots,
+                kind: ev.kind,
+                tie_to_next: Some(ev.tie_to_next),
+                slur: Some(ev.slur),
+                articulations: Some(ev.articulations),
+                ornaments: Some(ev.ornaments),
+                grace_notes: Some(ev.grace_notes),
+                dynamic: Some(ev.dynamic),
+            });
+        } else if cursor + ev.duration <= target_dur {
+            keep_specs.push(VoiceEventSpec {
+                preserve_id: Some(ev_id),
+                duration: ev.duration,
+                dots: ev.dots,
+                kind: ev.kind,
+                tie_to_next: Some(ev.tie_to_next),
+                slur: Some(ev.slur),
+                articulations: Some(ev.articulations),
+                ornaments: Some(ev.ornaments),
+                grace_notes: Some(ev.grace_notes),
+                dynamic: Some(ev.dynamic),
+            });
+        } else {
+            // Split straddling note or rest cleanly right on the barline.
+            let fit = target_dur - cursor;
+            let spill = ev.duration - fit;
+            let is_pitched = ev.kind.primary_pitch().is_some();
+            let fit_atoms = split_duration_into_standard_atoms(fit);
+            for (i, (atom, dots)) in fit_atoms.iter().enumerate() {
+                keep_specs.push(VoiceEventSpec {
+                    preserve_id: (i == 0).then_some(ev_id),
+                    duration: *atom,
+                    dots: *dots,
+                    kind: ev.kind.clone(),
+                    tie_to_next: Some(is_pitched),
+                    slur: Some(ev.slur),
+                    articulations: Some(ev.articulations),
+                    ornaments: Some(ev.ornaments),
+                    grace_notes: Some(ev.grace_notes.clone()),
+                    dynamic: Some(ev.dynamic),
+                });
+            }
+            let spill_atoms = split_duration_into_standard_atoms(spill);
+            for (i, (atom, dots)) in spill_atoms.iter().enumerate() {
+                let is_last = i + 1 == spill_atoms.len();
+                carry_specs.push(VoiceEventSpec {
+                    preserve_id: None,
+                    duration: *atom,
+                    dots: *dots,
+                    kind: ev.kind.clone(),
+                    tie_to_next: Some(if is_last { ev.tie_to_next } else { is_pitched }),
+                    slur: Some(ev.slur),
+                    articulations: None,
+                    ornaments: None,
+                    grace_notes: None,
+                    dynamic: None,
+                });
+            }
+        }
+        cursor += ev.duration;
+    }
+
+    if carry_specs.is_empty() {
+        return None;
+    }
+
+    let mut ops = vec![ScoreOp::PatchMeasureVoice {
+        measure: m_cur_id,
+        voice_idx,
+        specs: keep_specs,
+    }];
+    if measure_idx + 1 >= doc.measure_count() {
+        ops.push(ScoreOp::AppendEmptyMeasure);
+    }
+    ops.push(ScoreOp::PatchMeasureVoiceAt {
+        part_idx,
+        measure_idx: measure_idx + 1,
+        voice_idx,
+        specs: carry_specs,
+    });
+
+    Some(ScoreTransaction::new(
+        "Auto-split & tie across barline",
+        EditOrigin::DialectBuffer,
+        ops,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tacet_ir::{
+        DiatonicStep, DocumentHistory, LyricToken, NoteData, ScoreMetadata, TimedEvent,
+    };
+
+    #[test]
+    fn lens_mask_non_destructive_merge_preserves_unprojected_metadata_and_voice_two() {
+        let mut doc = ScoreDocument::new(ScoreMetadata::default());
+        let p = doc.add_part("p1", "Lead", Clef::Treble);
+        let m_id = doc.alloc_measure(p);
+        let mut ev0 = TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 4), 4, 0);
+        ev0.articulations = ArticulationSet::STACCATO | ArticulationSet::ACCENT;
+        ev0.ornaments = OrnamentSet::TRILL;
+        ev0.grace_notes = vec![GraceNote::acciaccatura(Pitch::new(DiatonicStep::D, 0, 4))];
+        ev0.dynamic = Some(DynamicMark::MF);
+        let id0 = doc.push_event(p, 0, 0, ev0);
+        let v2_id = doc.push_event(
+            p,
+            0,
+            1,
+            TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 3), 2, 0),
+        );
+        doc.parts[p].measures[0].chords.push(AnchoredChordSymbol {
+            beat_offset: Ratio::new(0, 1),
+            text: "Cmaj7".to_owned(),
+        });
+        doc.parts[p].measures[0]
+            .lyrics
+            .push(LyricToken::new(0, "La", false, 1));
+
+        // Pitch-and-rhythm-only dialect (unprojected articulations, ornaments, dynamics, chords, lyrics).
+        let caps = DialectCapabilities {
+            id: Cow::Borrowed("pitch-only"),
+            display_name: Cow::Borrowed("Pitch Only"),
+            short_badge: Cow::Borrowed("PITCH"),
+            target_lens: LensMask::PITCH_AND_RHYTHM,
+            supports_downstream_compensation: false,
+        };
+        let parsed = DialectParseOutput {
+            events: vec![DraftEvent {
+                duration: Ratio::new(1, 4),
+                dots: 0,
+                kind: EventKind::Note(NoteData::new(Pitch::new(DiatonicStep::G, 0, 4))),
+                tie_to_next: false,
+                slur: SlurRole::None,
+                articulations: None,
+                ornaments: None,
+                grace_notes: None,
+                dynamic: None,
+                source_span: 0..2,
+            }],
+            chords: Some(Vec::new()), // Must be ignored because CHORD_SYMBOLS is not in target_lens!
+            ..Default::default()
+        };
+
+        let tx = build_measure_patch_transaction(caps, &doc.parts[p].measures[0], 0, &parsed);
+        let mut history = DocumentHistory::default();
+        history.apply(&mut doc, tx).unwrap();
+
+        assert_eq!(doc.parts[p].measures[0].id, m_id);
+        assert_eq!(doc.parts[p].measures[0].voices[0].events, vec![id0]);
+        let patched = &doc.events[id0];
+        assert_eq!(
+            patched.kind.primary_pitch(),
+            Some(Pitch::new(DiatonicStep::G, 0, 4))
+        );
+        assert_eq!(
+            patched.articulations,
+            ArticulationSet::STACCATO | ArticulationSet::ACCENT
+        );
+        assert_eq!(patched.ornaments, OrnamentSet::TRILL);
+        assert_eq!(patched.grace_notes.len(), 1);
+        assert_eq!(patched.dynamic, Some(DynamicMark::MF));
+        assert_eq!(doc.parts[p].measures[0].chords.len(), 1);
+        assert_eq!(doc.parts[p].measures[0].lyrics.len(), 1);
+        assert_eq!(doc.parts[p].measures[0].voices[1].events, vec![v2_id]);
+    }
+
+    #[test]
+    fn overflow_split_ties_straddling_note_appends_bar_and_reverts_in_single_undo() {
+        let mut doc = ScoreDocument::new(ScoreMetadata::default());
+        let p = doc.add_part("p1", "Lead", Clef::Treble);
+        doc.alloc_measure(p);
+        // 4/4 bar filled with 3 quarters + a half note = 5 beats (straddles barline at beat 4!).
+        doc.push_event(
+            p,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 4), 4, 0),
+        );
+        doc.push_event(
+            p,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::D, 0, 4), 4, 0),
+        );
+        doc.push_event(
+            p,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 4), 4, 0),
+        );
+        doc.push_event(
+            p,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::F, 0, 4), 2, 0),
+        );
+        assert_eq!(doc.measure_count(), 1);
+
+        let tx = build_overflow_split_transaction(&doc, p, 0, 0).expect("overflow split tx");
+        let mut history = DocumentHistory::default();
+        history.apply(&mut doc, tx).unwrap();
+
+        assert_eq!(doc.measure_count(), 2);
+        assert_eq!(doc.measure_voice_duration(p, 0, 0), Ratio::new(1, 1));
+        assert_eq!(doc.measure_voice_duration(p, 1, 0), Ratio::new(1, 4));
+        let last_m0 = *doc.parts[p].measures[0].voices[0].events.last().unwrap();
+        assert!(doc.events[last_m0].has_any_tie());
+        let first_m1 = doc.parts[p].measures[1].voices[0].events[0];
+        assert_eq!(
+            doc.events[first_m1].kind.primary_pitch(),
+            Some(Pitch::new(DiatonicStep::F, 0, 4))
+        );
+        assert!(!doc.events[first_m1].has_any_tie());
+
+        // Single Undo must revert BOTH the tie split and the auto-appended measure 2!
+        assert_eq!(history.undo_len(), 1);
+        history.undo(&mut doc).unwrap();
+        assert_eq!(doc.measure_count(), 1);
+        assert_eq!(doc.measure_voice_duration(p, 0, 0), Ratio::new(5, 4));
+    }
+
+    #[test]
+    fn overflow_split_does_not_tie_straddling_rest() {
+        let mut doc = ScoreDocument::new(ScoreMetadata::default());
+        let p = doc.add_part("p1", "Lead", Clef::Treble);
+        doc.alloc_measure(p);
+        doc.push_event(
+            p,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 4), 2, 0),
+        );
+        doc.push_event(p, 0, 0, TimedEvent::rest(2, 1)); // dotted half rest -> 5 beats total
+
+        let tx = build_overflow_split_transaction(&doc, p, 0, 0).expect("rest overflow tx");
+        let mut history = DocumentHistory::default();
+        history.apply(&mut doc, tx).unwrap();
+
+        assert_eq!(doc.measure_count(), 2);
+        assert_eq!(doc.measure_voice_duration(p, 0, 0), Ratio::new(1, 1));
+        let last_m0 = *doc.parts[p].measures[0].voices[0].events.last().unwrap();
+        assert!(!doc.events[last_m0].has_any_tie());
+        assert_eq!(doc.measure_voice_duration(p, 1, 0), Ratio::new(1, 4));
+    }
 }

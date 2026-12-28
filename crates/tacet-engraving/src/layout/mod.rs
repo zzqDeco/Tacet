@@ -155,10 +155,19 @@ pub struct IncrementalEngraveCache {
     collapse_mm_rests: bool,
     measure_count: usize,
     part_count: usize,
+    structural_digest: u64,
+    measure_digests: Vec<u64>,
     sized_measures: Vec<MeasureSizing>,
     measure_start_quarters: Vec<f64>,
     system_ranges: Vec<std::ops::Range<usize>>,
     systems: Vec<EngravedSystem>,
+}
+
+impl IncrementalEngraveCache {
+    /// Clears all cached systems so the next incremental engrave performs a fresh full build.
+    pub fn invalidate(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// Incrementally re-engraves only systems affected by `dirty_measures` when system breaking is stable;
@@ -175,40 +184,66 @@ pub fn engrave_score_incremental(
     let q_width = (usable_width * 2.0).round() as i32;
     let measure_count = doc.measure_count();
     let part_count = doc.parts.len();
+    let cur_structural = doc.structural_layout_digest();
 
     let can_reuse = cache.font_theme == Some(font_theme)
         && cache.quantized_width_sp == q_width
         && cache.collapse_mm_rests == collapse_multimeasure_rests
         && cache.measure_count == measure_count
         && cache.part_count == part_count
+        && cache.structural_digest == cur_structural
+        && cache.measure_digests.len() == measure_count
         && cache.sized_measures.len() == measure_count
         && cache.systems.len() == cache.system_ranges.len()
         && measure_count > 0
         && part_count > 0;
 
-    if can_reuse && dirty_measures.is_empty() {
-        return EngravedScore {
-            title: doc.meta.title.clone(),
-            composer: doc.meta.composer.clone(),
-            font_theme,
-            viewport_width_sp: usable_width,
-            systems: cache.systems.clone(),
-            total_quarter_beats: *cache.measure_start_quarters.last().unwrap_or(&0.0),
-        };
-    }
-
     let metrics = EngravingMetrics::from_theme(font_theme);
 
     if can_reuse {
-        for &m_idx in dirty_measures {
-            if m_idx < measure_count {
-                cache.sized_measures[m_idx] = size_measure(doc, &metrics, m_idx);
+        let new_digests: Vec<u64> = (0..measure_count)
+            .map(|m_idx| doc.measure_content_digest(m_idx))
+            .collect();
+        let mut effective_dirty: HashSet<usize> = dirty_measures
+            .iter()
+            .copied()
+            .filter(|&m| m < measure_count)
+            .collect();
+        for m_idx in 0..measure_count {
+            if new_digests[m_idx] != cache.measure_digests[m_idx] {
+                effective_dirty.insert(m_idx);
             }
+        }
+
+        if effective_dirty.is_empty() {
+            return EngravedScore {
+                title: doc.meta.title.clone(),
+                composer: doc.meta.composer.clone(),
+                font_theme,
+                viewport_width_sp: usable_width,
+                systems: cache.systems.clone(),
+                total_quarter_beats: *cache.measure_start_quarters.last().unwrap_or(&0.0),
+            };
+        }
+
+        for &m_idx in &effective_dirty {
+            cache.sized_measures[m_idx] = size_measure(doc, &metrics, m_idx);
         }
         let new_ranges = break_into_systems(doc, &cache.sized_measures, usable_width);
         if new_ranges == cache.system_ranges {
+            // Also mark immediate neighbor measures so cross-barline ties/slurs crossing a
+            // system break update both systems deterministically.
+            let mut sys_dirty = effective_dirty.clone();
+            for &m_idx in &effective_dirty {
+                if m_idx > 0 {
+                    sys_dirty.insert(m_idx - 1);
+                }
+                if m_idx + 1 < measure_count {
+                    sys_dirty.insert(m_idx + 1);
+                }
+            }
             for (sys_idx, range) in new_ranges.iter().enumerate() {
-                let is_dirty = dirty_measures.iter().any(|m| range.contains(m));
+                let is_dirty = sys_dirty.iter().any(|m| range.contains(m));
                 if is_dirty {
                     let mut sys = build_system(
                         doc,
@@ -227,6 +262,7 @@ pub fn engrave_score_incremental(
                     cache.systems[sys_idx] = sys;
                 }
             }
+            cache.measure_digests = new_digests;
             return EngravedScore {
                 title: doc.meta.title.clone(),
                 composer: doc.meta.composer.clone(),
@@ -249,6 +285,9 @@ pub fn engrave_score_incremental(
 
     let sized_measures: Vec<MeasureSizing> = (0..measure_count)
         .map(|m_idx| size_measure(doc, &metrics, m_idx))
+        .collect();
+    let measure_digests: Vec<u64> = (0..measure_count)
+        .map(|m_idx| doc.measure_content_digest(m_idx))
         .collect();
     let system_ranges = break_into_systems(doc, &sized_measures, usable_width);
     let mut systems = Vec::with_capacity(system_ranges.len());
@@ -275,6 +314,8 @@ pub fn engrave_score_incremental(
     cache.collapse_mm_rests = collapse_multimeasure_rests;
     cache.measure_count = measure_count;
     cache.part_count = part_count;
+    cache.structural_digest = cur_structural;
+    cache.measure_digests = measure_digests;
     cache.sized_measures = sized_measures;
     cache.measure_start_quarters = measure_start_quarters;
     cache.system_ranges = system_ranges;

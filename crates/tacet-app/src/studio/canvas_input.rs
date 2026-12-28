@@ -58,7 +58,7 @@ impl TacetStudio {
             let mut mutated = false;
             if outcome.handled {
                 if let Some(tx) = outcome.transaction {
-                    if tab.history.apply(&mut tab.document, tx).is_ok() {
+                    if tab.apply_transaction(tx) {
                         mutated = true;
                     }
                 }
@@ -67,7 +67,7 @@ impl TacetStudio {
         };
         if handled {
             if mutated {
-                self.bump_doc_revision(window);
+                self.sync_after_mutation(window);
             }
             if let Some(midi) = preview_midi {
                 self.preview_active_note(midi);
@@ -361,7 +361,7 @@ impl TacetStudio {
         {
             let tab = self.active_tab_mut();
             if prev_pushed {
-                let _ = tab.history.undo(&mut tab.document);
+                let _ = tab.undo_transaction();
                 now_pushed = false;
                 mutated = true;
             }
@@ -385,7 +385,7 @@ impl TacetStudio {
                             new_pitch,
                         }],
                     );
-                    if tab.history.apply(&mut tab.document, tx).is_ok() {
+                    if tab.apply_transaction(tx) {
                         now_pushed = true;
                         mutated = true;
                         preview_midi = Some(new_pitch.to_midi());
@@ -399,7 +399,7 @@ impl TacetStudio {
             drag.pushed_tx = now_pushed;
         }
         if mutated {
-            self.bump_doc_revision(window);
+            self.sync_after_mutation(window);
             if let Some(midi) = preview_midi {
                 self.preview_active_note(midi);
             }

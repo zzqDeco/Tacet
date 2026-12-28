@@ -137,6 +137,10 @@ pub(crate) struct AudioKernel {
     #[cfg(test)]
     pub(crate) click_events: Vec<(f64, bool)>,
     active_note_offs: Vec<(f64, u8, u8)>,
+    /// Fixed-size, zero-allocation countdown table for `PreviewNote` auto-release (ensures
+    /// `.sf2` SoundFont voices always receive `note_off_ch` after `duration_sec`).
+    preview_note_offs: [(u32, u8, u8); 32],
+    preview_note_offs_len: usize,
     last_program_per_ch: [u8; 16],
     midi_out_tx: Option<SyncSender<MidiOutMsg>>,
     pub(crate) clock: Arc<SharedClock>,
@@ -166,6 +170,8 @@ impl AudioKernel {
             #[cfg(test)]
             click_events: Vec::new(),
             active_note_offs: Vec::with_capacity(64),
+            preview_note_offs: [(0, 0, 0); 32],
+            preview_note_offs_len: 0,
             last_program_per_ch: [255; 16],
             midi_out_tx,
             clock,
@@ -185,6 +191,7 @@ impl AudioKernel {
         self.synth.all_notes_off();
         self.emit_midi_out(MidiOutMsg::AllNotesOff);
         self.active_note_offs.clear();
+        self.preview_note_offs_len = 0;
         self.last_program_per_ch = [255; 16];
         self.current_beat = 0.0;
         self.last_click_key = None;
@@ -194,6 +201,67 @@ impl AudioKernel {
         self.next_cc_idx = 0;
         self.clock.set(true, tl.start_beat);
         self.timeline = Some(tl);
+    }
+
+    pub(crate) fn trigger_preview_note(
+        &mut self,
+        channel: u8,
+        program: u8,
+        midi: u8,
+        velocity: u8,
+        duration_sec: f32,
+    ) {
+        let ch = channel.min(15);
+        if self.last_program_per_ch[ch as usize] != program {
+            self.last_program_per_ch[ch as usize] = program;
+            self.synth.program_change(ch, program);
+            self.emit_midi_out(MidiOutMsg::ProgramChange { ch, program });
+        }
+        let release_frames =
+            ((duration_sec.clamp(0.05, 4.0) * (self.sample_rate as f32)) as u32).max(1);
+        let mut updated_existing = false;
+        for slot in &mut self.preview_note_offs[..self.preview_note_offs_len] {
+            if slot.1 == ch && slot.2 == midi {
+                self.synth.note_off_ch(ch, midi);
+                slot.0 = release_frames;
+                updated_existing = true;
+                break;
+            }
+        }
+        if !updated_existing {
+            if self.preview_note_offs_len >= self.preview_note_offs.len() {
+                let (_, old_ch, old_midi) = self.preview_note_offs[0];
+                self.synth.note_off_ch(old_ch, old_midi);
+                self.preview_note_offs[0] = (release_frames, ch, midi);
+            } else {
+                self.preview_note_offs[self.preview_note_offs_len] = (release_frames, ch, midi);
+                self.preview_note_offs_len += 1;
+            }
+        }
+        self.synth.note_on_ch(ch, midi, velocity, duration_sec);
+        self.emit_midi_out(MidiOutMsg::NoteOn {
+            ch,
+            midi,
+            vel: velocity,
+            auto_off_ms: (duration_sec * 1000.0).clamp(50.0, 2000.0) as u16,
+        });
+    }
+
+    pub(crate) fn advance_preview_note_offs(&mut self, frames: usize) {
+        let step = frames.min(u32::MAX as usize) as u32;
+        let mut i = 0;
+        while i < self.preview_note_offs_len {
+            let rem = self.preview_note_offs[i].0.saturating_sub(step);
+            if rem == 0 {
+                let (_, ch, midi) = self.preview_note_offs[i];
+                self.preview_note_offs_len -= 1;
+                self.preview_note_offs[i] = self.preview_note_offs[self.preview_note_offs_len];
+                self.synth.note_off_ch(ch, midi);
+            } else {
+                self.preview_note_offs[i].0 = rem;
+                i += 1;
+            }
+        }
     }
 
     fn drain_commands(&mut self, rx: &Receiver<AudioCommand>) -> bool {
@@ -206,19 +274,7 @@ impl AudioKernel {
                     velocity,
                     duration_sec,
                 } => {
-                    let ch = channel.min(15);
-                    if self.last_program_per_ch[ch as usize] != program {
-                        self.last_program_per_ch[ch as usize] = program;
-                        self.synth.program_change(ch, program);
-                        self.emit_midi_out(MidiOutMsg::ProgramChange { ch, program });
-                    }
-                    self.synth.note_on_ch(ch, midi, velocity, duration_sec);
-                    self.emit_midi_out(MidiOutMsg::NoteOn {
-                        ch,
-                        midi,
-                        vel: velocity,
-                        auto_off_ms: (duration_sec * 1000.0).clamp(50.0, 2000.0) as u16,
-                    });
+                    self.trigger_preview_note(channel, program, midi, velocity, duration_sec);
                 }
                 AudioCommand::StartTimeline(tl) => {
                     self.start_timeline(tl);
@@ -226,6 +282,7 @@ impl AudioKernel {
                 AudioCommand::Stop => {
                     self.timeline = None;
                     self.active_note_offs.clear();
+                    self.preview_note_offs_len = 0;
                     self.last_click_key = None;
                     self.synth.all_notes_off();
                     self.emit_midi_out(MidiOutMsg::AllNotesOff);
@@ -237,11 +294,13 @@ impl AudioKernel {
                         ActiveSynth::from_soundfont_bytes(&bytes, self.sample_rate)
                     {
                         self.synth = sf_synth;
+                        self.preview_note_offs_len = 0;
                         self.last_program_per_ch = [255; 16];
                     }
                 }
                 AudioCommand::UseBuiltinPiano => {
                     self.synth = ActiveSynth::new_builtin(self.sample_rate);
+                    self.preview_note_offs_len = 0;
                     self.last_program_per_ch = [255; 16];
                 }
                 AudioCommand::Shutdown => return false,
@@ -362,6 +421,7 @@ impl AudioKernel {
 
     pub(crate) fn render_block(&mut self, frames: usize) -> (&[f32], &[f32]) {
         let n = frames.min(self.left_scratch.len());
+        self.advance_preview_note_offs(n);
         self.advance_timeline(n);
         self.synth
             .render(&mut self.left_scratch[..n], &mut self.right_scratch[..n]);
@@ -511,6 +571,7 @@ impl AudioEngine {
                 let elapsed = now.saturating_duration_since(last).as_secs_f64();
                 last = now;
                 let frames = ((elapsed * DEFAULT_SAMPLE_RATE as f64) as usize).clamp(1, 2048);
+                kernel.advance_preview_note_offs(frames);
                 kernel.advance_timeline(frames);
                 thread::sleep(Duration::from_millis(12));
             }
