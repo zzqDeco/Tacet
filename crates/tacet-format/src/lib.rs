@@ -436,4 +436,101 @@ K:G
         assert_eq!(mrt.parts[0].midi_channel, Some(2));
         assert_eq!(mrt.parts[0].gm_program, Some(40));
     }
+
+    #[test]
+    fn mxl_and_midi_negative_bounds_and_malformed_inputs_return_clean_errors() {
+        // 1. MXL decompression bomb: 33 MiB of zeros compresses to ~33 KiB via deflate,
+        //    but `extract_mxl_musicxml` must abort at the 32 MiB ceiling without OOMing.
+        let bomb_xml = " ".repeat(33 * 1024 * 1024);
+        let bomb_mxl = mxl_zip::write_mxl_archive(&bomb_xml).expect("write bomb mxl");
+        assert!(
+            bomb_mxl.len() < 128 * 1024,
+            "expected highly compressed deflate payload, got {} bytes",
+            bomb_mxl.len()
+        );
+        let bomb_err = import_mxl(&bomb_mxl).unwrap_err();
+        assert!(
+            bomb_err.to_string().contains("maximum uncompressed size"),
+            "unexpected mxl bomb error: {bomb_err}"
+        );
+
+        // 2. Truncated / invalid MXL headers and missing MusicXML rootfile.
+        assert!(import_mxl(b"short").is_err());
+        assert!(import_mxl(&[0u8; 64]).is_err());
+        // Tamper `score.musicxml` (second central directory header) compression method to 99.
+        let mut bad_method = export_mxl(&ScoreDocument::sample_ode_to_joy()).unwrap();
+        let cd_pos = bad_method
+            .windows(4)
+            .rposition(|w| w == 0x0201_4b50u32.to_le_bytes())
+            .expect("score.musicxml central directory header");
+        bad_method[cd_pos + 10] = 99;
+        bad_method[cd_pos + 11] = 0;
+        let method_err = import_mxl(&bad_method).unwrap_err();
+        assert!(method_err
+            .to_string()
+            .contains("unsupported ZIP compression method"));
+
+        // 3. MIDI absurd tick span (> 8,192 measures) must return clean Parse error without OOM!
+        let mut huge_mid = Vec::new();
+        huge_mid.extend_from_slice(b"MThd");
+        huge_mid.extend_from_slice(&6u32.to_be_bytes());
+        huge_mid.extend_from_slice(&[0, 0, 0, 1, 0, 96]); // format 0, 1 track, 96 tpqn
+        let mut trk = Vec::new();
+        // NoteOn at tick 0
+        trk.extend_from_slice(&[0x00, 0x90, 60, 100]);
+        // NoteOff after 4-byte max VLQ delta (0x0FFFFFFF ticks = ~699,050 measures at 96 tpqn!)
+        trk.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0x7F, 0x80, 60, 0]);
+        trk.extend_from_slice(&[0x00, 0xFF, 0x2F, 0x00]);
+        huge_mid.extend_from_slice(b"MTrk");
+        huge_mid.extend_from_slice(&(trk.len() as u32).to_be_bytes());
+        huge_mid.extend_from_slice(&trk);
+        let span_err = import_midi(&huge_mid).unwrap_err();
+        assert!(
+            span_err.to_string().contains("exceeds maximum limit"),
+            "unexpected midi span error: {span_err}"
+        );
+
+        // 4. MIDI SMPTE division rejection, truncated MTrk, and overlong (>4-byte) VLQ rejection.
+        let mut smpte = Vec::new();
+        smpte.extend_from_slice(b"MThd");
+        smpte.extend_from_slice(&6u32.to_be_bytes());
+        smpte.extend_from_slice(&[0, 0, 0, 1, 0xE7, 0x28]); // negative SMPTE division
+        assert!(import_midi(&smpte).is_err());
+
+        let mut trunc = Vec::new();
+        trunc.extend_from_slice(b"MThd");
+        trunc.extend_from_slice(&6u32.to_be_bytes());
+        trunc.extend_from_slice(&[0, 0, 0, 1, 0, 96]);
+        trunc.extend_from_slice(b"MTrk");
+        trunc.extend_from_slice(&999u32.to_be_bytes());
+        trunc.extend_from_slice(&[0, 0]);
+        assert!(import_midi(&trunc).is_err());
+
+        let mut overlong_vlq = Vec::new();
+        overlong_vlq.extend_from_slice(b"MThd");
+        overlong_vlq.extend_from_slice(&6u32.to_be_bytes());
+        overlong_vlq.extend_from_slice(&[0, 0, 0, 1, 0, 96]);
+        let bad_trk = [0x81u8, 0x81, 0x81, 0x81, 0x00, 0xFF, 0x2F, 0x00];
+        overlong_vlq.extend_from_slice(b"MTrk");
+        overlong_vlq.extend_from_slice(&(bad_trk.len() as u32).to_be_bytes());
+        overlong_vlq.extend_from_slice(&bad_trk);
+        assert!(import_midi(&overlong_vlq).is_err());
+
+        // 5. Empty-track MIDI produces a clean 1-bar rest score without panicking.
+        let mut empty_mid = Vec::new();
+        empty_mid.extend_from_slice(b"MThd");
+        empty_mid.extend_from_slice(&6u32.to_be_bytes());
+        empty_mid.extend_from_slice(&[0, 0, 0, 1, 0, 96]);
+        let empty_trk = [0x00u8, 0xFF, 0x2F, 0x00];
+        empty_mid.extend_from_slice(b"MTrk");
+        empty_mid.extend_from_slice(&(empty_trk.len() as u32).to_be_bytes());
+        empty_mid.extend_from_slice(&empty_trk);
+        let empty_doc = import_midi(&empty_mid).expect("empty midi fallback");
+        assert_eq!(empty_doc.measure_count(), 1);
+
+        // 6. Malformed MusicXML & `.tacet` TOML negative inputs return clean errors.
+        assert!(import_musicxml("<score-partwise><unclosed>").is_err());
+        assert!(import_musicxml("<not-musicxml/>").is_err());
+        assert!(from_tacet_str("not valid = = toml [[[").is_err());
+    }
 }

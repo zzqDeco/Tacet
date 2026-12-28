@@ -611,4 +611,134 @@ mod tests {
         assert_eq!(reg.load_errors().len(), 1);
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn wasm_abi2_linear_memory_json_parse_project_and_trap_handling() {
+        let json_resp = r#"{"events":[{"step":0,"alter":0,"octave":4,"numer":1,"denom":4,"dots":0,"tie":false,"span_start":0,"span_end":2},{"step":2,"alter":0,"octave":4,"numer":1,"denom":4,"dots":0,"tie":false,"span_start":3,"span_end":5},{"step":4,"alter":0,"octave":4,"numer":1,"denom":2,"dots":0,"tie":false,"span_start":6,"span_end":8}],"errors":[]}"#;
+        let json_len = json_resp.len();
+        let proj_text = "C4 E4 G4";
+        let proj_len = proj_text.len();
+        let abi2_wat = format!(
+            r#"(module
+                (memory (export "memory") 2)
+                (data (i32.const 4096) "{json_esc}")
+                (data (i32.const 8192) "{proj_text}")
+                (func (export "tacet_alloc") (param $len i32) (result i32)
+                    (i32.const 1024))
+                (func (export "tacet_parse_measure") (param $ptr i32) (param $len i32) (result i64)
+                    (i64.or (i64.shl (i64.const 4096) (i64.const 32)) (i64.const {json_len})))
+                (func (export "tacet_project_measure") (param $ptr i32) (param $len i32) (result i64)
+                    (i64.or (i64.shl (i64.const 8192) (i64.const 32)) (i64.const {proj_len})))
+            )"#,
+            json_esc = json_resp.replace('\\', "\\\\").replace('"', "\\\""),
+        );
+
+        let plugin = WasmDialectPlugin::from_bytes(
+            abi2_wat.as_bytes(),
+            WasmPluginManifest {
+                id: "abi2-json-test".to_owned(),
+                display_name: "ABI2 JSON Test".to_owned(),
+                short_badge: "JSON".to_owned(),
+                chords: false,
+            },
+        )
+        .expect("compile ABI 2 linear-memory JSON plugin");
+
+        let ctx = c_major_ctx();
+        let parsed = plugin.parse_measure(&ctx, "c4 e4 g2");
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        assert_eq!(parsed.events.len(), 3);
+        assert_eq!(
+            parsed.events[0].kind.primary_pitch(),
+            Some(Pitch::new(DiatonicStep::C, 0, 4))
+        );
+        assert_eq!(
+            parsed.events[2].kind.primary_pitch(),
+            Some(Pitch::new(DiatonicStep::G, 0, 4))
+        );
+        assert_eq!(parsed.total_duration, tacet_ir::whole());
+
+        let doc = ScoreDocument::sample_ode_to_joy();
+        let projected = plugin.project_measure(&ctx, &doc.parts[0].measures[0], &doc, 0);
+        assert_eq!(projected.text, proj_text);
+
+        // Explicit WebAssembly `unreachable` trap must report `DiagnosticKind::WasmPluginTrap`.
+        let trap_wat = r#"(module (func (export "tacet_parse_host") (unreachable)))"#;
+        let trap_plugin = WasmDialectPlugin::from_bytes(
+            trap_wat.as_bytes(),
+            WasmPluginManifest {
+                id: "trap-test".to_owned(),
+                display_name: "Trap Test".to_owned(),
+                short_badge: "TRAP".to_owned(),
+                chords: false,
+            },
+        )
+        .expect("compile trap plugin");
+        let trap_out = trap_plugin.parse_measure(&ctx, "1 2 3 4");
+        assert!(trap_out.diagnostics.iter().any(|d| matches!(
+            d.kind,
+            tacet_authoring_api::DiagnosticKind::WasmPluginTrap { .. }
+        )));
+    }
+
+    #[test]
+    fn vim_step_controller_covers_navigation_mutation_insert_and_midi_input() {
+        let mut doc = ScoreDocument::sample_ode_to_joy();
+        let mut hist = DocumentHistory::default();
+        let mut vim = VimStepController::default();
+        let mut sel = ScoreSelection {
+            part_idx: 0,
+            measure_idx: 0,
+            voice_idx: 0,
+            event_idx: Some(0),
+        };
+        let key = |k: &str, shift: bool| KeystrokeInput {
+            key: k.to_owned(),
+            shift,
+            alt: false,
+            cmd_or_ctrl: false,
+        };
+
+        assert_eq!(vim.id(), "vim-step");
+        assert!(!vim.display_name().is_empty());
+        assert!(vim.status_badge().contains("1/4"));
+
+        assert!(vim.handle_key(&key("l", false), &mut sel, &doc).handled);
+        assert_eq!(sel.event_idx, Some(1));
+        assert!(vim.handle_key(&key("h", false), &mut sel, &doc).handled);
+        assert_eq!(sel.event_idx, Some(0));
+        assert!(vim.handle_key(&key("w", false), &mut sel, &doc).handled);
+        assert_eq!(sel.measure_idx, 1);
+        assert!(vim.handle_key(&key("b", false), &mut sel, &doc).handled);
+        assert_eq!(sel.measure_idx, 0);
+
+        for (k, sh) in [
+            ("k", false),
+            ("j", false),
+            ("k", true),
+            ("j", true),
+            ("8", false),
+            (".", false),
+            ("t", false),
+            ("#", false),
+            ("-", false),
+            ("=", false),
+            ("s", false),
+            ("r", false),
+            ("c", false),
+            ("i", false),
+            ("a", true),
+        ] {
+            let out = vim.handle_key(&key(k, sh), &mut sel, &doc);
+            assert!(out.handled, "key '{k}' (shift={sh}) should be handled");
+            if let Some(tx) = out.transaction {
+                hist.apply(&mut doc, tx).expect("apply vim tx");
+            }
+        }
+
+        let midi_out = vim.handle_midi_note_on(64, 96, &mut sel, &doc);
+        assert!(midi_out.handled);
+        let midi_tx = midi_out.transaction.expect("midi step tx");
+        hist.apply(&mut doc, midi_tx).expect("apply midi tx");
+    }
 }

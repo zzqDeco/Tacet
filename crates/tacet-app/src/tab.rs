@@ -285,4 +285,117 @@ mod tests {
         assert!(!tab.is_dirty());
         assert_eq!(tab.tab_title(Locale::ZhCn), "my-etude.tacet");
     }
+
+    #[test]
+    fn editor_tab_mutations_coalesce_propagate_dirty_measures_and_match_full_engraving() {
+        use tacet_engraving::{
+            engrave_score, engrave_score_incremental, visual_digest, MusicFontTheme,
+        };
+        use tacet_ir::{DiatonicStep, EventKind, KeySignature, NoteData, Pitch, VoiceEventSpec};
+
+        let mut tab =
+            EditorTab::from_document(2, ScoreDocument::sample_autumn_leaves_etude(), None, None);
+        let baseline_eng = engrave_score_incremental(
+            &tab.document,
+            MusicFontTheme::Bravura,
+            92.0,
+            false,
+            &tab.dirty_measures,
+            &mut tab.incremental_cache,
+        );
+        let baseline_digest = visual_digest(&baseline_eng);
+
+        // Coalesced ribbon typing inside M1 updates dirty_measures and collapses into 1 Undo step.
+        let m0 = tab.document.parts[0].measures[0].id;
+        let coalesce_key = Some(0u64);
+        assert!(tab.apply_transaction_coalesced(
+            ScoreTransaction::new(
+                "Type C4",
+                EditOrigin::DialectBuffer,
+                vec![ScoreOp::PatchMeasureVoice {
+                    measure: m0,
+                    voice_idx: 0,
+                    specs: vec![VoiceEventSpec::simple(
+                        None,
+                        tacet_ir::whole(),
+                        0,
+                        EventKind::Note(NoteData::new(Pitch::new(DiatonicStep::C, 0, 4))),
+                    )],
+                }],
+            ),
+            coalesce_key,
+        ));
+        assert!(tab.dirty_measures.contains(&0));
+        assert!(tab.apply_transaction_coalesced(
+            ScoreTransaction::new(
+                "Type G4",
+                EditOrigin::DialectBuffer,
+                vec![ScoreOp::PatchMeasureVoice {
+                    measure: m0,
+                    voice_idx: 0,
+                    specs: vec![VoiceEventSpec::simple(
+                        None,
+                        tacet_ir::whole(),
+                        0,
+                        EventKind::Note(NoteData::new(Pitch::new(DiatonicStep::G, 0, 4))),
+                    )],
+                }],
+            ),
+            coalesce_key,
+        ));
+
+        let dirty = std::mem::take(&mut tab.dirty_measures);
+        let inc_after_type = engrave_score_incremental(
+            &tab.document,
+            MusicFontTheme::Bravura,
+            92.0,
+            false,
+            &dirty,
+            &mut tab.incremental_cache,
+        );
+        let full_after_type = engrave_score(&tab.document, MusicFontTheme::Bravura, 92.0);
+        assert_ne!(visual_digest(&inc_after_type), baseline_digest);
+        assert_eq!(
+            visual_digest(&inc_after_type),
+            visual_digest(&full_after_type)
+        );
+
+        // Structural change (SetMetadata) invalidates cache and stays 100% identical to full rebuild.
+        tab.break_history_coalescing();
+        let mut next_meta = tab.document.meta.clone();
+        next_meta.initial_key = KeySignature::new(-2);
+        assert!(tab.apply_transaction(ScoreTransaction::new(
+            "Change key to Bb",
+            EditOrigin::CanvasInteraction,
+            vec![ScoreOp::SetMetadata(next_meta)],
+        )));
+        let dirty_struct = std::mem::take(&mut tab.dirty_measures);
+        let inc_key = engrave_score_incremental(
+            &tab.document,
+            MusicFontTheme::Bravura,
+            92.0,
+            false,
+            &dirty_struct,
+            &mut tab.incremental_cache,
+        );
+        assert_eq!(
+            visual_digest(&inc_key),
+            visual_digest(&engrave_score(&tab.document, MusicFontTheme::Bravura, 92.0))
+        );
+
+        // Two Undos (1: key change, 2: coalesced typing run) restore exact baseline digest & clean state.
+        assert!(tab.undo_transaction().is_some());
+        assert!(tab.undo_transaction().is_some());
+        assert!(!tab.is_dirty());
+        let dirty_undo = std::mem::take(&mut tab.dirty_measures);
+        let inc_restored = engrave_score_incremental(
+            &tab.document,
+            MusicFontTheme::Bravura,
+            92.0,
+            false,
+            &dirty_undo,
+            &mut tab.incremental_cache,
+        );
+        assert_eq!(visual_digest(&inc_restored), baseline_digest);
+    }
 }
