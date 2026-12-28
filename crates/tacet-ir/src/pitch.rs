@@ -235,6 +235,84 @@ impl Pitch {
         Pitch::new(step, alter, octave)
     }
 
+    /// Transposes chromatically by `semitones`, spelling diatonic tones in `key` first and
+    /// choosing sharps ascending / flats descending in neutral (`C` major) keys while honoring
+    /// the sharp/flat preference of non-neutral keys.
+    pub fn transpose_chromatic(self, semitones: i32, key: KeySignature) -> Self {
+        if semitones == 0 {
+            return self;
+        }
+        let target_midi = (self.to_midi() as i32 + semitones).clamp(12, 115) as u8;
+        let octave = (target_midi as i32 / 12) - 1;
+        let pc = (target_midi % 12) as i8;
+
+        for step in DiatonicStep::ALL {
+            let alter = key.default_alter_for_step(step);
+            let step_pc = (step.semitone_offset() + alter).rem_euclid(12);
+            if step_pc == pc {
+                let adjusted_oct = if step == DiatonicStep::C && alter == -1 {
+                    octave + 1
+                } else if step == DiatonicStep::B && alter == 1 {
+                    octave - 1
+                } else {
+                    octave
+                };
+                return Pitch::new(step, alter, adjusted_oct as i8);
+            }
+        }
+
+        let use_flats = if key.fifths != 0 {
+            key.fifths < 0
+        } else {
+            semitones < 0
+        };
+        let (step, alter) = match pc {
+            0 => (DiatonicStep::C, 0),
+            1 => {
+                if use_flats {
+                    (DiatonicStep::D, -1)
+                } else {
+                    (DiatonicStep::C, 1)
+                }
+            }
+            2 => (DiatonicStep::D, 0),
+            3 => {
+                if use_flats {
+                    (DiatonicStep::E, -1)
+                } else {
+                    (DiatonicStep::D, 1)
+                }
+            }
+            4 => (DiatonicStep::E, 0),
+            5 => (DiatonicStep::F, 0),
+            6 => {
+                if use_flats {
+                    (DiatonicStep::G, -1)
+                } else {
+                    (DiatonicStep::F, 1)
+                }
+            }
+            7 => (DiatonicStep::G, 0),
+            8 => {
+                if use_flats {
+                    (DiatonicStep::A, -1)
+                } else {
+                    (DiatonicStep::G, 1)
+                }
+            }
+            9 => (DiatonicStep::A, 0),
+            10 => {
+                if use_flats {
+                    (DiatonicStep::B, -1)
+                } else {
+                    (DiatonicStep::A, 1)
+                }
+            }
+            _ => (DiatonicStep::B, 0),
+        };
+        Pitch::new(step, alter, octave as i8)
+    }
+
     /// Transposes by `delta` octaves while preserving letter and alteration.
     pub fn transpose_octaves(self, delta: i8) -> Self {
         let octave = (self.octave as i32 + delta as i32).clamp(0, 8) as i8;
@@ -249,6 +327,21 @@ impl Pitch {
             Clef::Alto => 7 * 3 + DiatonicStep::F as i32,   // F3 = 24 (middle line = C4)
         };
         self.diatonic_index() - bottom_line_diatonic
+    }
+
+    /// Inverse of `staff_position`: resolves a half-space staff position on `clef` into a spelled
+    /// `Pitch` obeying the active `KeySignature`'s default accidentals.
+    pub fn from_staff_position(staff_pos: i32, clef: Clef, key: KeySignature) -> Self {
+        let bottom_line_diatonic = match clef {
+            Clef::Treble => 7 * 4 + DiatonicStep::E as i32,
+            Clef::Bass => 7 * 2 + DiatonicStep::G as i32,
+            Clef::Alto => 7 * 3 + DiatonicStep::F as i32,
+        };
+        let idx = (bottom_line_diatonic + staff_pos).clamp(0, 7 * 8 + 6);
+        let step = DiatonicStep::from_euclid(idx);
+        let octave = idx.div_euclid(7) as i8;
+        let alter = key.default_alter_for_step(step);
+        Pitch::new(step, alter, octave)
     }
 
     /// Formats canonical explicit pitch such as `c4`, `f#4`, `bb3`.

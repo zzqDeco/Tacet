@@ -152,7 +152,7 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("alt-cmd-p", TogglePageViewAction, None),
         KeyBinding::new("alt-cmd-j", CycleNotationViewAction, None),
         KeyBinding::new("alt-cmd-e", CyclePartViewAction, None),
-        KeyBinding::new("alt-cmd-e", ExportWavAction, None),
+        KeyBinding::new("alt-cmd-w", ExportWavAction, None),
         KeyBinding::new("cmd-shift-e", ExportAbcAction, None),
         KeyBinding::new("alt-cmd-r", RevealInFinderAction, None),
         KeyBinding::new("cmd-w", CloseTabAction, None),
@@ -365,7 +365,9 @@ pub(crate) struct ActiveNoteDrag {
     pub(crate) event_id: tacet_ir::EventId,
     pub(crate) start_y_px: f32,
     pub(crate) initial_pitch: tacet_ir::Pitch,
+    pub(crate) current_pitch: tacet_ir::Pitch,
     pub(crate) last_steps_delta: i32,
+    pub(crate) last_chromatic: bool,
     pub(crate) engaged: bool,
     pub(crate) pushed_tx: bool,
 }

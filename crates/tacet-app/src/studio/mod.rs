@@ -30,7 +30,7 @@ use tacet_ir::{ArticulationSet, ScoreDocument};
 
 use crate::inline_input::{Copy, Cut, InlineInputEvent, InlineTextInput, Paste, SelectAll};
 use crate::prefs::UserPreferences;
-use crate::score_canvas::ScoreSystemElement;
+use crate::score_canvas::{GhostNotePreview, ScoreSystemElement};
 use crate::tab::EditorTab;
 use crate::theme::{prefers_serif_latin, StudioTheme};
 
@@ -83,6 +83,7 @@ pub struct TacetStudio {
     pub(crate) system_origins: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
     pub(crate) last_paper_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(super) active_drag: Option<ActiveNoteDrag>,
+    pub(crate) hover_ghost: Option<GhostNotePreview>,
 
     pub(crate) audio: AudioEngine,
     pub(super) midi: MidiInputBridge,
@@ -318,6 +319,7 @@ impl TacetStudio {
             system_origins: Arc::new(Mutex::new(HashMap::new())),
             last_paper_bounds: Arc::new(Mutex::new(None)),
             active_drag: None,
+            hover_ghost: None,
             audio,
             midi,
             midi_out_ports,
@@ -695,6 +697,75 @@ impl TacetStudio {
         }
     }
 
+    /// Re-projects the active measure into the inline ribbon and selects the exact byte span of
+    /// `selection.event_idx`, keeping keyboard focus on `canvas_focus` unless `focus_ribbon` is true.
+    pub(super) fn sync_ribbon_highlighting_selected_event(
+        &mut self,
+        focus_ribbon: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clamp_active_selection();
+        if self.authoring_mode == AuthoringMode::VimStep {
+            if !focus_ribbon {
+                window.focus(&self.canvas_focus, cx);
+            }
+            return;
+        }
+        if self.lyrics_mode {
+            self.open_lyrics_for_current_measure(window, cx, focus_ribbon);
+            if !focus_ribbon {
+                window.focus(&self.canvas_focus, cx);
+            }
+            return;
+        }
+        let Some(dialect) = self.active_text_dialect() else {
+            return;
+        };
+        let comp = self.downstream_compensation;
+        let theme = self.theme;
+        let (raw, span) = {
+            let tab = self.active_tab_mut();
+            tab.break_history_coalescing();
+            let Some(sess) = InlineSessionState::open(
+                dialect.as_ref(),
+                &tab.document,
+                tab.selection.part_idx,
+                tab.selection.measure_idx,
+                tab.selection.voice_idx,
+                comp,
+            ) else {
+                tab.inline_session = None;
+                return;
+            };
+            let span = tab
+                .selection
+                .event_idx
+                .and_then(|ei| sess.parsed.span_for_event_index(ei))
+                .unwrap_or(sess.raw_buffer.len()..sess.raw_buffer.len());
+            let raw = sess.raw_buffer.clone();
+            tab.inline_cursor_byte = span.start;
+            tab.inline_session = Some(sess);
+            (raw, span)
+        };
+
+        let mut inline_fh = None;
+        self.inline_input.update(cx, |input, cx| {
+            input.theme = theme;
+            input.monospace = true;
+            input.pipe_advances_measure = true;
+            input.set_text_and_selection(raw, span, window, cx);
+            inline_fh = Some(input.focus_handle.clone());
+        });
+        if focus_ribbon {
+            if let Some(fh) = inline_fh {
+                window.focus(&fh, cx);
+            }
+        } else {
+            window.focus(&self.canvas_focus, cx);
+        }
+    }
+
     pub(crate) fn set_authoring_mode(
         &mut self,
         mode: AuthoringMode,
@@ -816,6 +887,20 @@ impl Render for TacetStudio {
                     .filter(|(idx, _)| *idx == sys_idx)
                     .map(|(_, rect)| rect);
 
+                let sys_ghost = self
+                    .hover_ghost
+                    .filter(|g| g.system_idx == sys_idx && self.active_drag.is_none());
+                let drag_badge = self.active_drag.as_ref().and_then(|d| {
+                    if d.engaged && sys.measure_range.contains(&d.measure_idx) {
+                        Some((
+                            d.event_id,
+                            canvas_input::format_pitch_badge(d.current_pitch),
+                        ))
+                    } else {
+                        None
+                    }
+                });
+
                 let sys_elem = ScoreSystemElement {
                     system: sys_arc,
                     font_theme: self.theme.music_font_theme(),
@@ -829,6 +914,8 @@ impl Render for TacetStudio {
                         None
                     },
                     playback_cursor_sp: sys_cursor,
+                    ghost_note: sys_ghost,
+                    drag_pitch_badge: drag_badge,
                     system_bounds_sink: self.system_origins.clone(),
                 };
 
@@ -874,25 +961,36 @@ impl Render for TacetStudio {
                                 .and_then(|m| m.get(&sys_idx).map(|b| b.origin))
                                 .unwrap_or_else(|| point(px(0.0), px(0.0)));
                             let local = point(ev.position.x - origin.x, ev.position.y - origin.y);
-                            this.handle_system_right_click(sys_idx, local, window, cx);
+                            this.handle_system_right_click(
+                                sys_idx,
+                                local,
+                                ev.modifiers.shift,
+                                window,
+                                cx,
+                            );
                         }),
                     )
                     .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                        let origin = this
+                            .system_origins
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&sys_idx).map(|b| b.origin))
+                            .unwrap_or_else(|| point(px(0.0), px(0.0)));
+                        let local = point(ev.position.x - origin.x, ev.position.y - origin.y);
                         if this.active_drag.is_some() {
-                            let origin = this
-                                .system_origins
-                                .lock()
-                                .ok()
-                                .and_then(|m| m.get(&sys_idx).map(|b| b.origin))
-                                .unwrap_or_else(|| point(px(0.0), px(0.0)));
-                            let local = point(ev.position.x - origin.x, ev.position.y - origin.y);
-                            this.handle_system_mouse_move(local, window, cx);
+                            let chromatic = ev.modifiers.alt || ev.modifiers.shift;
+                            this.handle_system_mouse_move(local, chromatic, window, cx);
+                        } else {
+                            this.handle_system_hover(sys_idx, local, window, cx);
                         }
                     }))
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, _: &MouseUpEvent, _, _| {
-                            this.active_drag = None;
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                            if this.active_drag.take().is_some() {
+                                cx.notify();
+                            }
                         }),
                     )
                     .child(sys_elem);
@@ -1725,7 +1823,7 @@ impl Render for TacetStudio {
             .on_action(cx.listener(|this, _: &CycleDurationAction, window, cx| {
                 if let Some(ev_id) = this.active_selected_event_id() {
                     let sel = this.active_tab().selection;
-                    this.cycle_duration_on(sel.part_idx, sel.measure_idx, ev_id, window, cx);
+                    this.cycle_duration_on(sel.part_idx, sel.measure_idx, ev_id, true, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &KeyFifthsUpAction, window, cx| {
@@ -1772,7 +1870,7 @@ impl Render for TacetStudio {
                     this.refresh_app_menus(cx);
                 }
                 this.ribbon_open = true;
-                this.reopen_inline_session(window, cx, true);
+                this.sync_ribbon_highlighting_selected_event(true, window, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SelectPrevPartAction, window, cx| {
@@ -1877,9 +1975,24 @@ impl Render for TacetStudio {
                             .overflow_scroll()
                             .track_scroll(&self.score_scroll_handle)
                             .p_6()
+                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                                if this.hover_ghost.is_some() && this.active_drag.is_none() {
+                                    let inside_any = this
+                                        .system_origins
+                                        .lock()
+                                        .ok()
+                                        .map(|m| m.values().any(|b| b.contains(&ev.position)))
+                                        .unwrap_or(false);
+                                    if !inside_any {
+                                        this.hover_ghost = None;
+                                        cx.notify();
+                                    }
+                                }
+                            }))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
+                                    this.hover_ghost = None;
                                     if this.header_edit.is_some() {
                                         this.commit_header_edit(window, cx);
                                     }

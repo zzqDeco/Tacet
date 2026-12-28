@@ -104,6 +104,7 @@ impl TacetStudio {
         self.audio.stop();
         self.header_edit = None;
         self.active_drag = None;
+        self.hover_ghost = None;
         self.status_toast.clear();
         self.active_tab_idx = idx;
         let should_focus = !self.source_view_mode

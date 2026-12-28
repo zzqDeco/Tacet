@@ -1,11 +1,126 @@
 use gpui::{Context, KeyDownEvent, Pixels, Point, Window};
 use tacet_authoring_api::{KeystrokeInput, ModalInputController, ScoreSelection};
-use tacet_engraving::{HitTarget, PointSp};
+use tacet_engraving::{EngravedSystem, HitTarget, PointSp};
 use tacet_i18n::bundle;
-use tacet_ir::{EditOrigin, ScoreOp, ScoreTransaction};
+use tacet_ir::{
+    duration_from_denom_and_dots, split_duration_into_standard_atoms, Clef, EditOrigin, EventId,
+    EventKind, NoteData, Pitch, ScoreDocument, ScoreOp, ScoreTransaction, VoiceEventSpec,
+};
+
+use crate::score_canvas::GhostNotePreview;
 
 use super::actions::*;
 use super::TacetStudio;
+
+pub(super) fn staff_pos_from_y_sp(staff_top_y_sp: f32, y_sp: f32) -> i32 {
+    (8 - ((y_sp - staff_top_y_sp) * 2.0).round() as i32).clamp(-10, 18)
+}
+
+pub(super) fn y_sp_from_staff_pos(staff_top_y_sp: f32, staff_pos: i32) -> f32 {
+    staff_top_y_sp + (8 - staff_pos) as f32 * 0.5
+}
+
+pub(super) fn format_pitch_badge(pitch: Pitch) -> String {
+    let acc = match pitch.alter {
+        -2 => "bb",
+        -1 => "b",
+        0 => "",
+        1 => "#",
+        2 => "##",
+        _ => "",
+    };
+    format!("{}{}{}", pitch.step.as_upper_char(), acc, pitch.octave)
+}
+
+#[derive(Clone, Copy)]
+struct RestSlotHit {
+    part_idx: usize,
+    measure_idx: usize,
+    voice_idx: usize,
+    event_idx: usize,
+    staff_top_y_sp: f32,
+    clef: Clef,
+    note_x_sp: f32,
+}
+
+fn resolve_rest_target_in_system(
+    sys: &EngravedSystem,
+    doc: &ScoreDocument,
+    pt_sp: PointSp,
+) -> Option<RestSlotHit> {
+    match sys.hit_test(pt_sp)? {
+        HitTarget::Note {
+            part_idx,
+            measure_idx,
+            voice_idx,
+            event_idx,
+            event_id,
+            staff_top_y_sp,
+            clef,
+            ..
+        } => {
+            let ev = doc.events.get(event_id)?;
+            if !matches!(ev.kind, EventKind::Rest) {
+                return None;
+            }
+            let rect = sys.event_bounds(event_id)?;
+            Some(RestSlotHit {
+                part_idx,
+                measure_idx,
+                voice_idx,
+                event_idx,
+                staff_top_y_sp,
+                clef,
+                note_x_sp: rect.x + 0.15,
+            })
+        }
+        HitTarget::Measure {
+            part_idx,
+            measure_idx,
+            ..
+        } => {
+            let frame = sys.measure_frame(part_idx, measure_idx)?;
+            if pt_sp.y < frame.staff_top_y_sp - 2.5 || pt_sp.y > frame.staff_top_y_sp + 6.5 {
+                return None;
+            }
+            let mut best: Option<(f32, usize, usize, EventId, f32)> = None;
+            for (rect, target) in &sys.hit_regions {
+                if let HitTarget::Note {
+                    part_idx: tp,
+                    measure_idx: tm,
+                    voice_idx: tv,
+                    event_idx,
+                    event_id,
+                    ..
+                } = *target
+                {
+                    if tp == part_idx && tm == measure_idx && tv == 0 {
+                        let cx = rect.x + rect.w * 0.5;
+                        let dist = (pt_sp.x - cx).abs();
+                        if best.map(|b| dist < b.0).unwrap_or(true) {
+                            best = Some((dist, tv, event_idx, event_id, rect.x + 0.15));
+                        }
+                    }
+                }
+            }
+            let (_, voice_idx, event_idx, event_id, note_x_sp) = best?;
+            let ev = doc.events.get(event_id)?;
+            if !matches!(ev.kind, EventKind::Rest) {
+                return None;
+            }
+            Some(RestSlotHit {
+                part_idx,
+                measure_idx,
+                voice_idx,
+                event_idx,
+                staff_top_y_sp: frame.staff_top_y_sp,
+                clef: frame.clef,
+                note_x_sp,
+            })
+        }
+        _ => None,
+    }
+}
 
 impl TacetStudio {
     pub(super) fn handle_canvas_key_down(
@@ -59,14 +174,47 @@ impl TacetStudio {
             }
             return;
         }
-        if self.authoring_mode != AuthoringMode::VimStep || self.header_edit.is_some() {
+        if self.header_edit.is_some() || self.palette_open || self.source_view_mode {
             return;
         }
+
+        let cmd_or_ctrl = ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control;
+        let alt = ev.keystroke.modifiers.alt;
+        let shift = ev.keystroke.modifiers.shift;
+
+        // Direct single-key score canvas shortcuts available across ALL authoring modes when
+        // keyboard focus is on the score canvas (e.g. after clicking a note/rest on the staff).
+        if !cmd_or_ctrl && !alt {
+            match ev.keystroke.key.as_str() {
+                "up" => {
+                    if shift {
+                        self.transpose_selection_chromatic(1, window, cx);
+                    } else {
+                        self.transpose_selection(1, 0, window, cx);
+                    }
+                    return;
+                }
+                "down" => {
+                    if shift {
+                        self.transpose_selection_chromatic(-1, window, cx);
+                    } else {
+                        self.transpose_selection(-1, 0, window, cx);
+                    }
+                    return;
+                }
+                "backspace" | "delete" => {
+                    self.clear_selection_to_rest(window, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         let key_input = KeystrokeInput {
             key: ev.keystroke.key.clone(),
-            shift: ev.keystroke.modifiers.shift,
-            alt: ev.keystroke.modifiers.alt,
-            cmd_or_ctrl: ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control,
+            shift,
+            alt,
+            cmd_or_ctrl,
         };
         let (handled, mutated, preview_midi) = {
             let idx = self.active_tab_idx.min(self.tabs.len().saturating_sub(1));
@@ -91,6 +239,173 @@ impl TacetStudio {
             if let Some(midi) = preview_midi {
                 self.preview_active_note(midi);
             }
+            self.pending_scroll_to_selection = true;
+            if self.authoring_mode != AuthoringMode::VimStep {
+                self.sync_ribbon_highlighting_selected_event(false, window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handle_system_hover(
+        &mut self,
+        system_idx: usize,
+        local_pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_drag.is_some()
+            || self.source_view_mode
+            || self.page_view_mode
+            || self.about_manual_open
+            || self.palette_open
+        {
+            if self.hover_ghost.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        let vp_w: f32 = window.viewport_size().width.into();
+        let engraved = self.ensure_engraved(vp_w);
+        let next_ghost = engraved.systems.get(system_idx).and_then(|sys| {
+            let pt_sp = PointSp::new(
+                f32::from(local_pos.x) / self.px_per_sp,
+                f32::from(local_pos.y) / self.px_per_sp,
+            );
+            let hit = resolve_rest_target_in_system(sys, &self.active_tab().document, pt_sp)?;
+            let staff_pos = staff_pos_from_y_sp(hit.staff_top_y_sp, pt_sp.y);
+            let y_sp = y_sp_from_staff_pos(hit.staff_top_y_sp, staff_pos);
+            Some(GhostNotePreview {
+                system_idx,
+                x_sp: hit.note_x_sp,
+                y_sp,
+                staff_top_y_sp: hit.staff_top_y_sp,
+                staff_pos,
+                denom: self.vim_controller.active_denom(),
+            })
+        });
+        if self.hover_ghost != next_ghost {
+            self.hover_ghost = next_ghost;
+            cx.notify();
+        }
+    }
+
+    fn insert_pitched_note_on_rest(
+        &mut self,
+        hit: RestSlotHit,
+        local_pos: Point<Pixels>,
+        pt_sp: PointSp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let staff_pos = staff_pos_from_y_sp(hit.staff_top_y_sp, pt_sp.y);
+        let active_denom = self.vim_controller.active_denom();
+        let active_dur = duration_from_denom_and_dots(active_denom, 0);
+
+        let inserted = {
+            let tab = self.active_tab_mut();
+            let key = tab.document.effective_key(hit.part_idx, hit.measure_idx);
+            let clicked_pitch = Pitch::from_staff_position(staff_pos, hit.clef, key);
+            let Some(measure) = tab
+                .document
+                .parts
+                .get(hit.part_idx)
+                .and_then(|p| p.measures.get(hit.measure_idx))
+            else {
+                return;
+            };
+            let measure_id = measure.id;
+            let Some(voice) = measure.voices.get(hit.voice_idx) else {
+                return;
+            };
+            let Some(&ev_id) = voice.events.get(hit.event_idx) else {
+                return;
+            };
+            let Some(rest_ev) = tab.document.events.get(ev_id).cloned() else {
+                return;
+            };
+
+            let mut specs = Vec::with_capacity(voice.events.len() + 3);
+            for (idx, &eid) in voice.events.iter().enumerate() {
+                if idx == hit.event_idx {
+                    if rest_ev.duration > active_dur {
+                        specs.push(VoiceEventSpec::simple(
+                            Some(eid),
+                            active_dur,
+                            0,
+                            EventKind::Note(NoteData::new(clicked_pitch)),
+                        ));
+                        let rem = rest_ev.duration - active_dur;
+                        for (atom, dots) in split_duration_into_standard_atoms(rem) {
+                            specs.push(VoiceEventSpec::simple(None, atom, dots, EventKind::Rest));
+                        }
+                    } else {
+                        specs.push(VoiceEventSpec::simple(
+                            Some(eid),
+                            rest_ev.duration,
+                            rest_ev.dots,
+                            EventKind::Note(NoteData::new(clicked_pitch)),
+                        ));
+                    }
+                } else if let Some(ev) = tab.document.events.get(eid) {
+                    specs.push(VoiceEventSpec {
+                        preserve_id: Some(eid),
+                        duration: ev.duration,
+                        dots: ev.dots,
+                        kind: ev.kind.clone(),
+                        tie_to_next: Some(ev.tie_to_next),
+                        slur: Some(ev.slur),
+                        articulations: Some(ev.articulations),
+                        ornaments: Some(ev.ornaments),
+                        grace_notes: Some(ev.grace_notes.clone()),
+                        dynamic: Some(ev.dynamic),
+                    });
+                }
+            }
+
+            let tx = ScoreTransaction::new(
+                format!("Insert {clicked_pitch}"),
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::PatchMeasureVoice {
+                    measure: measure_id,
+                    voice_idx: hit.voice_idx,
+                    specs,
+                }],
+            );
+            if tab.apply_transaction(tx) {
+                tab.range_anchor = None;
+                tab.selection = ScoreSelection {
+                    part_idx: hit.part_idx,
+                    measure_idx: hit.measure_idx,
+                    voice_idx: hit.voice_idx,
+                    event_idx: Some(hit.event_idx),
+                };
+                Some((ev_id, clicked_pitch))
+            } else {
+                None
+            }
+        };
+
+        if let Some((ev_id, clicked_pitch)) = inserted {
+            self.hover_ghost = None;
+            self.sync_after_mutation(window);
+            self.preview_active_note(clicked_pitch.to_midi());
+            self.active_drag = Some(ActiveNoteDrag {
+                part_idx: hit.part_idx,
+                measure_idx: hit.measure_idx,
+                event_id: ev_id,
+                start_y_px: f32::from(local_pos.y),
+                initial_pitch: clicked_pitch,
+                current_pitch: clicked_pitch,
+                last_steps_delta: 0,
+                last_chromatic: false,
+                engaged: false,
+                pushed_tx: false,
+            });
+            if self.authoring_mode != AuthoringMode::VimStep {
+                self.ribbon_open = true;
+            }
+            self.sync_ribbon_highlighting_selected_event(false, window, cx);
             cx.notify();
         }
     }
@@ -118,6 +433,17 @@ impl TacetStudio {
             f32::from(local_pos.x) / self.px_per_sp,
             f32::from(local_pos.y) / self.px_per_sp,
         );
+
+        // Direct pitched click-to-insert on rests or empty staff space over a rest slot!
+        if !shift_held && !alt_held && click_count == 1 {
+            if let Some(rest_hit) =
+                resolve_rest_target_in_system(sys, &self.active_tab().document, pt_sp)
+            {
+                self.insert_pitched_note_on_rest(rest_hit, local_pos, pt_sp, window, cx);
+                return;
+            }
+        }
+
         let Some(hit) = sys.hit_test(pt_sp) else {
             return;
         };
@@ -234,6 +560,7 @@ impl TacetStudio {
                     self.toggle_dot_on(part_idx, measure_idx, event_id, window, cx);
                     return;
                 }
+                self.hover_ghost = None;
                 if let Some(pitch) = pitch {
                     self.preview_active_note(pitch.to_midi());
                     self.active_drag = Some(ActiveNoteDrag {
@@ -242,21 +569,17 @@ impl TacetStudio {
                         event_id,
                         start_y_px: f32::from(local_pos.y),
                         initial_pitch: pitch,
+                        current_pitch: pitch,
                         last_steps_delta: 0,
+                        last_chromatic: false,
                         engaged: false,
                         pushed_tx: false,
                     });
                 }
                 if self.authoring_mode != AuthoringMode::VimStep {
                     self.ribbon_open = true;
-                    if self.lyrics_mode {
-                        self.open_lyrics_for_current_measure(window, cx, true);
-                    } else {
-                        self.reopen_inline_session(window, cx, true);
-                    }
-                } else {
-                    window.focus(&self.canvas_focus, cx);
                 }
+                self.sync_ribbon_highlighting_selected_event(false, window, cx);
                 cx.notify();
             }
             HitTarget::Measure {
@@ -275,6 +598,25 @@ impl TacetStudio {
                     cx.notify();
                     return;
                 }
+                let nearest_ev_idx = sys
+                    .hit_regions
+                    .iter()
+                    .filter_map(|(rect, target)| match *target {
+                        HitTarget::Note {
+                            part_idx: tp,
+                            measure_idx: tm,
+                            voice_idx: 0,
+                            event_idx,
+                            ..
+                        } if tp == part_idx && tm == measure_idx => {
+                            let dist = (pt_sp.x - (rect.x + rect.w * 0.5)).abs();
+                            Some((dist, event_idx))
+                        }
+                        _ => None,
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, idx)| idx)
+                    .unwrap_or(0);
                 {
                     let tab = self.active_tab_mut();
                     tab.range_anchor = None;
@@ -282,13 +624,18 @@ impl TacetStudio {
                         part_idx,
                         measure_idx,
                         voice_idx: 0,
-                        event_idx: Some(0),
+                        event_idx: Some(nearest_ev_idx),
                     };
                 }
+                let in_staff_band = sys.measure_frame(part_idx, measure_idx).is_some_and(|f| {
+                    pt_sp.y >= f.staff_top_y_sp - 2.5 && pt_sp.y <= f.staff_top_y_sp + 6.5
+                });
                 if self.authoring_mode != AuthoringMode::VimStep {
                     self.ribbon_open = true;
                     if self.lyrics_mode {
                         self.open_lyrics_for_current_measure(window, cx, true);
+                    } else if in_staff_band {
+                        self.sync_ribbon_highlighting_selected_event(false, window, cx);
                     } else {
                         self.reopen_inline_session(window, cx, true);
                     }
@@ -304,6 +651,7 @@ impl TacetStudio {
         &mut self,
         system_idx: usize,
         local_pos: Point<Pixels>,
+        shift_held: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -334,7 +682,7 @@ impl TacetStudio {
                     voice_idx,
                     event_idx: Some(event_idx),
                 };
-                self.cycle_duration_on(part_idx, measure_idx, event_id, window, cx);
+                self.cycle_duration_on(part_idx, measure_idx, event_id, !shift_held, window, cx);
             }
             _ => {}
         }
@@ -343,6 +691,7 @@ impl TacetStudio {
     pub(super) fn handle_system_mouse_move(
         &mut self,
         local_pos: Point<Pixels>,
+        chromatic: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -360,10 +709,11 @@ impl TacetStudio {
                 drag.engaged = true;
             }
             let steps_delta = (dy_px / step_px).round() as i32;
-            if steps_delta == drag.last_steps_delta {
+            if steps_delta == drag.last_steps_delta && chromatic == drag.last_chromatic {
                 return;
             }
             drag.last_steps_delta = steps_delta;
+            drag.last_chromatic = chromatic;
             (
                 drag.part_idx,
                 drag.measure_idx,
@@ -376,6 +726,7 @@ impl TacetStudio {
 
         let mut now_pushed = prev_pushed;
         let mut preview_midi = None;
+        let mut latest_pitch = initial_pitch;
         let mut mutated = false;
         {
             let tab = self.active_tab_mut();
@@ -393,7 +744,11 @@ impl TacetStudio {
                     .map(|m| m.id)
                 {
                     let key = tab.document.effective_key(part_idx, measure_idx);
-                    let new_pitch = initial_pitch.transpose_diatonic(steps_delta, key);
+                    let new_pitch = if chromatic {
+                        initial_pitch.transpose_chromatic(steps_delta, key)
+                    } else {
+                        initial_pitch.transpose_diatonic(steps_delta, key)
+                    };
                     let tx = ScoreTransaction::new(
                         format!("Drag pitch -> {new_pitch}"),
                         EditOrigin::CanvasInteraction,
@@ -407,6 +762,7 @@ impl TacetStudio {
                     if tab.apply_transaction(tx) {
                         now_pushed = true;
                         mutated = true;
+                        latest_pitch = new_pitch;
                         preview_midi = Some(new_pitch.to_midi());
                     }
                 }
@@ -416,13 +772,14 @@ impl TacetStudio {
         }
         if let Some(drag) = &mut self.active_drag {
             drag.pushed_tx = now_pushed;
+            drag.current_pitch = latest_pitch;
         }
         if mutated {
             self.sync_after_mutation(window);
             if let Some(midi) = preview_midi {
                 self.preview_active_note(midi);
             }
-            self.sync_active_ribbon_from_ir(window, cx);
+            self.sync_ribbon_highlighting_selected_event(false, window, cx);
             cx.notify();
         }
     }
