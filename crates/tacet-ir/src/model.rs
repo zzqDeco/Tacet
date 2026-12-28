@@ -140,6 +140,8 @@ pub enum SpannerKind {
     Pedal,
     OttavaUp,
     OttavaDown,
+    Ritardando,
+    Accelerando,
 }
 
 impl SpannerKind {
@@ -150,6 +152,8 @@ impl SpannerKind {
             Self::Pedal => "pedal",
             Self::OttavaUp => "8va",
             Self::OttavaDown => "8vb",
+            Self::Ritardando => "rit",
+            Self::Accelerando => "accel",
         }
     }
 
@@ -160,6 +164,8 @@ impl SpannerKind {
             "pedal" | "ped" | "sustain" => Some(Self::Pedal),
             "8va" | "ottavaup" | "ottava-up" => Some(Self::OttavaUp),
             "8vb" | "ottavadown" | "ottava-down" => Some(Self::OttavaDown),
+            "rit" | "rit." | "ritardando" | "rall" | "rall." => Some(Self::Ritardando),
+            "accel" | "accel." | "accelerando" => Some(Self::Accelerando),
             _ => None,
         }
     }
@@ -629,6 +635,42 @@ impl ScoreDocument {
             }
         }
         (visual_steps, audio_semitones)
+    }
+
+    /// Returns the partner part index if `part_idx` belongs to a coupled keyboard Grand Staff
+    /// pair (`Treble` upper staff + `Bass` lower staff sharing the same piano/keyboard GM program
+    /// `0..=7`). Scans greedily from part `0` so multi-instrument scores (e.g. Violin + Piano,
+    /// Two Pianos, or Violin + Cello) pair accurately without cross-instrument leakage.
+    pub fn piano_grand_staff_partner(&self, part_idx: usize) -> Option<usize> {
+        let mut p = 0usize;
+        while p + 1 < self.parts.len() {
+            let pa = &self.parts[p];
+            let pb = &self.parts[p + 1];
+            let prog_a = pa.effective_gm_program();
+            if pa.initial_clef == Clef::Treble
+                && pb.initial_clef == Clef::Bass
+                && prog_a <= 7
+                && pb.effective_gm_program() == prog_a
+            {
+                if part_idx == p {
+                    return Some(p + 1);
+                }
+                if part_idx == p + 1 {
+                    return Some(p);
+                }
+                p += 2;
+            } else {
+                p += 1;
+            }
+        }
+        None
+    }
+
+    /// Returns `true` when a `SpannerKind::Pedal` authored on `spanner_part_idx` should sustain
+    /// notes on `target_part_idx` (same part or coupled keyboard Grand Staff partner).
+    pub fn parts_share_piano_pedal(&self, spanner_part_idx: usize, target_part_idx: usize) -> bool {
+        spanner_part_idx == target_part_idx
+            || self.piano_grand_staff_partner(spanner_part_idx) == Some(target_part_idx)
     }
 
     pub fn add_part(

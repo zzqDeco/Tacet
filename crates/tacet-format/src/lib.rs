@@ -533,4 +533,109 @@ K:G
         assert!(import_musicxml("<not-musicxml/>").is_err());
         assert!(from_tacet_str("not valid = = toml [[[").is_err());
     }
+
+    #[test]
+    fn rit_accel_and_grand_staff_pedal_roundtrip_across_tacet_musicxml_and_midi() {
+        use tacet_ir::{
+            Clef, DiatonicStep, KeySignature, Pitch, ScoreMetadata, SpannerKind, TimeSignature,
+            TimedEvent,
+        };
+
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Tempo & Grand Pedal".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 140,
+        });
+        doc.add_part("rh", "Right Hand", Clef::Treble);
+        doc.add_part("lh", "Left Hand", Clef::Bass);
+        let rh_m0 = doc.alloc_measure(0);
+        let rh_m1 = doc.alloc_measure(0);
+        let lh_m0 = doc.alloc_measure(1);
+        let _lh_m1 = doc.alloc_measure(1);
+
+        for m in 0..2 {
+            doc.push_event(
+                0,
+                m,
+                0,
+                TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 5), 1, 0),
+            );
+            doc.push_event(
+                1,
+                m,
+                0,
+                TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 3), 1, 0),
+            );
+        }
+        doc.add_spanner(
+            SpannerKind::Ritardando,
+            0,
+            rh_m0,
+            num_rational::Ratio::new(0, 1),
+            rh_m0,
+            num_rational::Ratio::new(1, 1),
+            false,
+        );
+        doc.add_spanner(
+            SpannerKind::Accelerando,
+            0,
+            rh_m1,
+            num_rational::Ratio::new(0, 1),
+            rh_m1,
+            num_rational::Ratio::new(1, 1),
+            false,
+        );
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            1,
+            lh_m0,
+            num_rational::Ratio::new(0, 1),
+            lh_m0,
+            num_rational::Ratio::new(1, 1),
+            false,
+        );
+
+        // 1. `.tacet` roundtrip
+        let tacet_txt = to_tacet_string(&doc).expect("to .tacet");
+        let rt = from_tacet_str(&tacet_txt).expect("from .tacet");
+        assert!(rt
+            .spanners
+            .iter()
+            .any(|s| s.kind == SpannerKind::Ritardando));
+        assert!(rt
+            .spanners
+            .iter()
+            .any(|s| s.kind == SpannerKind::Accelerando));
+
+        // 2. MusicXML roundtrip
+        let xml = export_musicxml(&doc);
+        assert!(xml.contains("rit.") && xml.contains("accel."));
+        let xrt = import_musicxml(&xml).expect("from musicxml");
+        assert!(xrt
+            .spanners
+            .iter()
+            .any(|s| s.kind == SpannerKind::Ritardando));
+        assert!(xrt
+            .spanners
+            .iter()
+            .any(|s| s.kind == SpannerKind::Accelerando));
+
+        // 3. MIDI export emits stepped tempo meta events (0xFF 0x51 0x03) AND CC64 on BOTH ch 0 (RH) and ch 1 (LH)
+        let mid = export_midi(&doc);
+        let tempo_event_count = mid.windows(3).filter(|w| *w == [0xFF, 0x51, 0x03]).count();
+        assert!(
+            tempo_event_count >= 5,
+            "expected stepped rit./accel. MIDI tempo meta events, got {tempo_event_count}"
+        );
+        assert!(
+            mid.windows(3).any(|w| w == [0xB0, 64, 127]),
+            "Grand Staff RH channel 0 must also receive CC64=127 in exported MIDI"
+        );
+        assert!(
+            mid.windows(3).any(|w| w == [0xB1, 64, 127]),
+            "Grand Staff LH channel 1 must receive CC64=127 in exported MIDI"
+        );
+    }
 }

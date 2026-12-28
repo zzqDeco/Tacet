@@ -144,6 +144,8 @@ pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<V
         let mut chord_noteheads: HashMap<EventId, Vec<RectSp>> = HashMap::new();
         let mut chord_accidentals: HashMap<EventId, Vec<RectSp>> = HashMap::new();
         let mut fermata_boxes: Vec<RectSp> = Vec::new();
+        let mut pedal_label_boxes: Vec<RectSp> = Vec::new();
+        let mut horizontal_ink_lines: Vec<RectSp> = Vec::new();
 
         // Collect top staff Y per part in this system.
         let mut part_staff_tops: HashMap<usize, f32> = HashMap::new();
@@ -182,6 +184,8 @@ pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<V
                     } else if *role == ColorRole::Ink && rect_sp.w < 0.35 && rect_sp.h > 1.5 {
                         // Stem or barline (ignore horizontal volta brackets which sit above staff).
                         ink_boxes.push(("stem_or_bar", bb));
+                    } else if *role == ColorRole::Ink && rect_sp.h <= 0.25 && rect_sp.w >= 0.1 {
+                        horizontal_ink_lines.push(bb);
                     }
                 }
                 DrawPrimitive::FilledPath { .. } => {
@@ -217,6 +221,9 @@ pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<V
                         ColorRole::Ink => "volta",
                         _ => "text",
                     };
+                    if text == "Ped." {
+                        pedal_label_boxes.push(bb);
+                    }
                     label_boxes.push((kind, text.clone(), bb));
                 }
             }
@@ -258,6 +265,22 @@ pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<V
                         detail: format!(
                             "{kind} '{text}' ({:.2},{:.2},{:.2}x{:.2}) collides with {ikind} ({:.2},{:.2},{:.2}x{:.2})",
                             lbb.x, lbb.y, lbb.w, lbb.h, ibb.x, ibb.y, ibb.w, ibb.h
+                        ),
+                    });
+                }
+            }
+        }
+
+        // 3b. Horizontal pedal bracket lines must never overlap any `"Ped."` label.
+        for pbb in &pedal_label_boxes {
+            for lbb in &horizontal_ink_lines {
+                if rect_intersects(*pbb, *lbb, 0.02) {
+                    violations.push(VisualViolation {
+                        system_idx: sys.system_idx,
+                        kind: "pedal_line_overlaps_ped_label",
+                        detail: format!(
+                            "Ped. label ({:.2},{:.2},{:.2}x{:.2}) overlaps horizontal line ({:.2},{:.2},{:.2}x{:.2})",
+                            pbb.x, pbb.y, pbb.w, pbb.h, lbb.x, lbb.y, lbb.w, lbb.h
                         ),
                     });
                 }

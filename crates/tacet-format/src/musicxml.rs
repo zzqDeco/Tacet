@@ -275,6 +275,18 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                 r#"      <direction placement="below"><direction-type><octave-shift type="up" size="8"/></direction-type></direction>"#
                             );
                         }
+                        SpannerKind::Ritardando => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="above"><direction-type><words font-style="italic" font-weight="bold">rit.</words></direction-type><direction-type><dashes type="start" number="1"/></direction-type></direction>"#
+                            );
+                        }
+                        SpannerKind::Accelerando => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="above"><direction-type><words font-style="italic" font-weight="bold">accel.</words></direction-type><direction-type><dashes type="start" number="1"/></direction-type></direction>"#
+                            );
+                        }
                     }
                 }
             }
@@ -550,6 +562,12 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                 r#"      <direction><direction-type><octave-shift type="stop" size="8"/></direction-type></direction>"#
                             );
                         }
+                        SpannerKind::Ritardando | SpannerKind::Accelerando => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="above"><direction-type><dashes type="stop" number="1"/></direction-type></direction>"#
+                            );
+                        }
                     }
                 }
             }
@@ -682,6 +700,7 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
         let mut open_wedge: Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)> = None;
         let mut open_pedal: Option<(tacet_ir::MeasureId, Ratio<u32>)> = None;
         let mut open_ottava: Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)> = None;
+        let mut open_tempo_span: Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)> = None;
 
         for (m_idx, m_node) in part_node
             .children()
@@ -882,6 +901,50 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                     }
                                 }
                                 _ => {}
+                            }
+                        }
+                        let dashes_type = child
+                            .descendants()
+                            .find(|n| n.has_tag_name("dashes"))
+                            .and_then(|d| d.attribute("type"));
+                        let tempo_word_kind = child
+                            .descendants()
+                            .find(|n| n.has_tag_name("words"))
+                            .and_then(|w| w.text())
+                            .and_then(|t| {
+                                let lo = t.trim().to_ascii_lowercase();
+                                if lo.starts_with("rit") || lo.starts_with("rall") {
+                                    Some(SpannerKind::Ritardando)
+                                } else if lo.starts_with("accel") {
+                                    Some(SpannerKind::Accelerando)
+                                } else {
+                                    None
+                                }
+                            });
+                        if let Some(kind) = tempo_word_kind {
+                            if dashes_type == Some("start") {
+                                open_tempo_span = Some((kind, cur_m_id, cur_beat));
+                            } else {
+                                let end_b =
+                                    doc.effective_time(added_p_idx, m_idx).measure_duration();
+                                doc.add_spanner(
+                                    kind,
+                                    added_p_idx,
+                                    cur_m_id,
+                                    cur_beat,
+                                    cur_m_id,
+                                    end_b,
+                                    false,
+                                );
+                            }
+                        } else if dashes_type == Some("stop") {
+                            if let Some((kind, sm, sb)) = open_tempo_span.take() {
+                                let end_b = if cur_beat > Ratio::new(0, 1) {
+                                    cur_beat
+                                } else {
+                                    doc.effective_time(added_p_idx, m_idx).measure_duration()
+                                };
+                                doc.add_spanner(kind, added_p_idx, sm, sb, cur_m_id, end_b, false);
                             }
                         }
                         if let Some(bpm) = child

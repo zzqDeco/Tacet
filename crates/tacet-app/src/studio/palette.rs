@@ -48,6 +48,18 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         shortcut: "",
     },
     PaletteCommand {
+        id: "spanner_rit",
+        label: "Add Ritardando (rit. - - -)",
+        keywords: "rit ritardando rall slow down tempo spanner",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "spanner_accel",
+        label: "Add Accelerando (accel. - - -)",
+        keywords: "accel accelerando speed up tempo spanner",
+        shortcut: "",
+    },
+    PaletteCommand {
         id: "spanner_clear",
         label: "Clear Spanners on Current Measure",
         keywords: "clear remove spanner hairpin pedal ottava",
@@ -443,16 +455,32 @@ impl TacetStudio {
         self.palette_open = false;
         let mut mutated = false;
         match cmd_id {
-            "spanner_cresc" | "spanner_dim" | "spanner_pedal" | "spanner_8va" | "spanner_8vb" => {
+            "spanner_cresc" | "spanner_dim" | "spanner_pedal" | "spanner_8va" | "spanner_8vb"
+            | "spanner_rit" | "spanner_accel" => {
                 let kind = match cmd_id {
                     "spanner_cresc" => SpannerKind::HairpinCrescendo,
                     "spanner_dim" => SpannerKind::HairpinDiminuendo,
                     "spanner_pedal" => SpannerKind::Pedal,
                     "spanner_8va" => SpannerKind::OttavaUp,
-                    _ => SpannerKind::OttavaDown,
+                    "spanner_8vb" => SpannerKind::OttavaDown,
+                    "spanner_rit" => SpannerKind::Ritardando,
+                    _ => SpannerKind::Accelerando,
                 };
                 let tab = self.active_tab_mut();
-                let p_idx = tab.selection.part_idx;
+                let cur_p_idx = tab.selection.part_idx;
+                let p_idx = match kind {
+                    SpannerKind::Pedal => tab
+                        .document
+                        .piano_grand_staff_partner(cur_p_idx)
+                        .filter(|&partner| partner > cur_p_idx)
+                        .unwrap_or(cur_p_idx),
+                    SpannerKind::Ritardando | SpannerKind::Accelerando => tab
+                        .document
+                        .piano_grand_staff_partner(cur_p_idx)
+                        .filter(|&partner| partner < cur_p_idx)
+                        .unwrap_or(cur_p_idx),
+                    _ => cur_p_idx,
+                };
                 let range = tab.selected_measure_range();
                 let start_idx = *range.start();
                 let end_idx = *range.end();

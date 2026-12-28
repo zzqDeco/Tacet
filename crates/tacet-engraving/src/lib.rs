@@ -782,4 +782,106 @@ mod tests {
             "1-beat underfilled bar width ({w_1beat}) should stay aligned with 4-beat bar ({w_4beat})"
         );
     }
+
+    #[test]
+    fn split_half_bar_pedals_and_ritardando_spanner_engrave_without_collisions() {
+        use tacet_ir::{
+            Clef, DiatonicStep, KeySignature, Pitch, ScoreMetadata, SpannerKind, TimeSignature,
+            TimedEvent,
+        };
+
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Split Pedal & Rit".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 148,
+        });
+        doc.add_part("rh", "Right Hand", Clef::Treble);
+        doc.add_part("lh", "Left Hand", Clef::Bass);
+        let rh_m0 = doc.alloc_measure(0);
+        let rh_m1 = doc.alloc_measure(0);
+        let lh_m0 = doc.alloc_measure(1);
+        let lh_m1 = doc.alloc_measure(1);
+
+        for m in 0..2 {
+            for _ in 0..4 {
+                doc.push_event(
+                    0,
+                    m,
+                    0,
+                    TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 5), 4, 0),
+                );
+                doc.push_event(
+                    1,
+                    m,
+                    0,
+                    TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 3), 4, 0),
+                );
+            }
+        }
+        // Bar 0: non-note beat 5/16 release + beat 1/2 re-pedal.
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            1,
+            lh_m0,
+            num_rational::Ratio::new(0, 1),
+            lh_m0,
+            num_rational::Ratio::new(5, 16),
+            false,
+        );
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            1,
+            lh_m0,
+            num_rational::Ratio::new(1, 2),
+            lh_m0,
+            num_rational::Ratio::new(7, 8),
+            false,
+        );
+        // Bar 1: exact back-to-back [0/1..1/2] + [1/2..1/1] pedals + Ritardando on RH.
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            1,
+            lh_m1,
+            num_rational::Ratio::new(0, 1),
+            lh_m1,
+            num_rational::Ratio::new(1, 2),
+            false,
+        );
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            1,
+            lh_m1,
+            num_rational::Ratio::new(1, 2),
+            lh_m1,
+            num_rational::Ratio::new(1, 1),
+            false,
+        );
+        doc.add_spanner(
+            SpannerKind::Ritardando,
+            0,
+            rh_m0,
+            num_rational::Ratio::new(0, 1),
+            rh_m1,
+            num_rational::Ratio::new(1, 1),
+            false,
+        );
+
+        let eng = engrave_score(&doc, MusicFontTheme::Bravura, 56.0);
+        let violations = audit_engraved_score(&doc, &eng);
+        assert!(
+            violations.is_empty(),
+            "expected zero engraving violations on narrow split-pedal + rit. score, got: {violations:?}"
+        );
+        let has_rit = eng.systems.iter().any(|s| {
+            s.primitives
+                .iter()
+                .any(|p| matches!(p, DrawPrimitive::TextLabel { text, .. } if text == "rit."))
+        });
+        assert!(
+            has_rit,
+            "expected engraved 'rit.' label in tempo spanner lane"
+        );
+    }
 }
