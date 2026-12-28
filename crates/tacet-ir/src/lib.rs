@@ -398,4 +398,330 @@ mod tests {
         assert!(hist.undo(&mut doc).is_some());
         assert_eq!(doc.parts[0].measures[0].rehearsal_mark, None);
     }
+
+    #[test]
+    fn reorder_remove_part_and_delete_measure_maintain_spanner_invariants() {
+        let mut doc = ScoreDocument::sample_minuet_two_part();
+        let mut hist = DocumentHistory::default();
+
+        // Add a 3rd part so we can verify forward & backward part index remapping.
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "Add part 3",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::AddPart {
+                    id: "p3".to_owned(),
+                    name: "Cello".to_owned(),
+                    clef: Clef::Bass,
+                }],
+            ),
+        )
+        .unwrap();
+        assert_eq!(doc.parts.len(), 3);
+
+        // Attach spanners on parts 0, 1, and 2 across M1..M2 and on the last measure.
+        let p0_m0 = doc.parts[0].measures[0].id;
+        let p0_m1 = doc.parts[0].measures[1].id;
+        let p1_m0 = doc.parts[1].measures[0].id;
+        let p1_m1 = doc.parts[1].measures[1].id;
+        let p2_m0 = doc.parts[2].measures[0].id;
+        let p2_last = doc.parts[2].measures.last().unwrap().id;
+
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "Add spanners",
+                EditOrigin::CanvasInteraction,
+                vec![
+                    ScoreOp::AddSpanner(ScoreSpanner {
+                        id: 0,
+                        kind: SpannerKind::HairpinCrescendo,
+                        part_idx: 0,
+                        start_measure: p0_m0,
+                        start_beat: Ratio::new(0, 1),
+                        end_measure: p0_m1,
+                        end_beat: Ratio::new(3, 4),
+                        written_ottava: false,
+                    }),
+                    ScoreOp::AddSpanner(ScoreSpanner {
+                        id: 0,
+                        kind: SpannerKind::Pedal,
+                        part_idx: 1,
+                        start_measure: p1_m0,
+                        start_beat: Ratio::new(0, 1),
+                        end_measure: p1_m1,
+                        end_beat: Ratio::new(3, 4),
+                        written_ottava: false,
+                    }),
+                    ScoreOp::AddSpanner(ScoreSpanner {
+                        id: 0,
+                        kind: SpannerKind::OttavaUp,
+                        part_idx: 2,
+                        start_measure: p2_m0,
+                        start_beat: Ratio::new(0, 1),
+                        end_measure: p2_last,
+                        end_beat: Ratio::new(3, 4),
+                        written_ottava: true,
+                    }),
+                ],
+            ),
+        )
+        .unwrap();
+        assert_eq!(doc.spanners.len(), 3);
+
+        // Reorder part 0 -> 2: part indices remap (0->2, 1->0, 2->1).
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "Move p0 to end",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::ReorderPart {
+                    from_idx: 0,
+                    to_idx: 2,
+                }],
+            ),
+        )
+        .unwrap();
+        assert_eq!(doc.spanners[0].part_idx, 2);
+        assert_eq!(doc.spanners[1].part_idx, 0);
+        assert_eq!(doc.spanners[2].part_idx, 1);
+
+        // Reorder part 2 -> 0: restores exact original part indices (0, 1, 2).
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "Move p2 back to 0",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::ReorderPart {
+                    from_idx: 2,
+                    to_idx: 0,
+                }],
+            ),
+        )
+        .unwrap();
+        assert_eq!(doc.spanners[0].part_idx, 0);
+        assert_eq!(doc.spanners[1].part_idx, 1);
+        assert_eq!(doc.spanners[2].part_idx, 2);
+
+        // DeleteLastMeasure prunes the spanner anchored on `p2_last`.
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "Delete last measure",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::DeleteLastMeasure],
+            ),
+        )
+        .unwrap();
+        assert_eq!(doc.spanners.len(), 2);
+
+        // RemovePart(0) prunes part 0's spanner and shifts part 1's spanner down to part_idx 0!
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "Remove part 0",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::RemovePart { part_idx: 0 }],
+            ),
+        )
+        .unwrap();
+        assert_eq!(doc.spanners.len(), 1);
+        assert_eq!(doc.spanners[0].part_idx, 0);
+        assert_eq!(doc.spanners[0].kind, SpannerKind::Pedal);
+
+        // DeleteMeasureAt(0) removes the remaining spanner anchored at measure 0.
+        hist.apply(
+            &mut doc,
+            ScoreTransaction::new(
+                "Delete M0",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::DeleteMeasureAt(0)],
+            ),
+        )
+        .unwrap();
+        assert!(doc.spanners.is_empty());
+
+        // Undo restores everything cleanly.
+        hist.undo(&mut doc).unwrap();
+        assert_eq!(doc.spanners.len(), 1);
+    }
+
+    #[test]
+    fn coalesced_history_patch_at_and_content_fingerprint_sensitivity() {
+        let mut doc = ScoreDocument::sample_blank_lead_sheet();
+        let mut hist = DocumentHistory::default();
+        let orig_fp = doc.content_fingerprint();
+        let orig_struct = doc.structural_layout_digest();
+        let orig_m0 = doc.measure_content_digest(0);
+
+        // Consecutive coalesced edits with the same key collapse into 1 Undo entry.
+        let key = Some(42u64);
+        let mk_tx = |step: DiatonicStep| {
+            ScoreTransaction::new(
+                "Type note",
+                EditOrigin::DialectBuffer,
+                vec![ScoreOp::PatchMeasureVoiceAt {
+                    part_idx: 0,
+                    measure_idx: 0,
+                    voice_idx: 0,
+                    specs: vec![VoiceEventSpec::simple(
+                        None,
+                        quarter(),
+                        0,
+                        EventKind::Note(NoteData::new(Pitch::new(step, 0, 4))),
+                    )],
+                }],
+            )
+        };
+        hist.apply_coalesced(&mut doc, mk_tx(DiatonicStep::C), key)
+            .unwrap();
+        let fp_c = doc.content_fingerprint();
+        assert_ne!(fp_c, orig_fp);
+        assert_ne!(doc.measure_content_digest(0), orig_m0);
+        assert_eq!(doc.structural_layout_digest(), orig_struct);
+
+        hist.apply_coalesced(&mut doc, mk_tx(DiatonicStep::D), key)
+            .unwrap();
+        hist.apply_coalesced(&mut doc, mk_tx(DiatonicStep::E), key)
+            .unwrap();
+        assert_eq!(
+            hist.undo_len(),
+            1,
+            "coalesced keystrokes must share 1 undo entry"
+        );
+        let fp_e = doc.content_fingerprint();
+        assert_ne!(fp_e, fp_c);
+
+        // Breaking coalescing forces the next edit onto a separate undo entry.
+        hist.break_coalescing();
+        hist.apply_coalesced(&mut doc, mk_tx(DiatonicStep::F), key)
+            .unwrap();
+        assert_eq!(hist.undo_len(), 2);
+
+        // Single undo steps back to E4, second undo steps all the way back to original clean state.
+        hist.undo(&mut doc).unwrap();
+        assert_eq!(doc.content_fingerprint(), fp_e);
+        hist.undo(&mut doc).unwrap();
+        assert_eq!(doc.content_fingerprint(), orig_fp);
+
+        // Verify additional ScoreOp variants affect content_fingerprint & roll back on error.
+        let m0 = doc.parts[0].measures[0].id;
+        let ev0 = doc.parts[0].measures[0].voices[0].events[0];
+        let mut chord_doc = doc.clone();
+        hist.apply(
+            &mut chord_doc,
+            ScoreTransaction::new(
+                "Rich metadata & part ops",
+                EditOrigin::CanvasInteraction,
+                vec![
+                    ScoreOp::MutatePitch {
+                        measure: m0,
+                        event: ev0,
+                        note_idx: 0,
+                        new_pitch: Pitch::new(DiatonicStep::G, 1, 4),
+                    },
+                    ScoreOp::ToggleTie {
+                        measure: m0,
+                        event: ev0,
+                    },
+                    ScoreOp::ToggleNoteTie {
+                        measure: m0,
+                        event: ev0,
+                        note_idx: 0,
+                    },
+                    ScoreOp::ToggleDot {
+                        measure: m0,
+                        event: ev0,
+                    },
+                    ScoreOp::ToggleArticulation {
+                        measure: m0,
+                        event: ev0,
+                        flag: ArticulationSet::ACCENT,
+                    },
+                    ScoreOp::ToggleOrnament {
+                        measure: m0,
+                        event: ev0,
+                        flag: OrnamentSet::TRILL,
+                    },
+                    ScoreOp::SetGraceNotes {
+                        measure: m0,
+                        event: ev0,
+                        grace_notes: vec![GraceNote::appoggiatura(Pitch::new(
+                            DiatonicStep::A,
+                            0,
+                            4,
+                        ))],
+                    },
+                    ScoreOp::SetDynamic {
+                        measure: m0,
+                        event: ev0,
+                        dynamic: Some(DynamicMark::F),
+                    },
+                    ScoreOp::SetChordSymbols {
+                        measure: m0,
+                        chords: vec![AnchoredChordSymbol {
+                            beat_offset: Ratio::new(0, 1),
+                            text: "G#m7".to_owned(),
+                        }],
+                    },
+                    ScoreOp::SetVerseLyrics {
+                        measure: m0,
+                        verse: 2,
+                        lyrics: vec![LyricToken::new(0, "la", false, 2)],
+                    },
+                    ScoreOp::ToggleMeasureNavigation {
+                        measure: m0,
+                        mark: NavigationMark::Segno,
+                    },
+                    ScoreOp::SetPartClef {
+                        part_idx: 0,
+                        clef: Clef::Alto,
+                    },
+                    ScoreOp::SetPartInstrument {
+                        part_idx: 0,
+                        midi_channel: Some(3),
+                        gm_program: Some(40),
+                    },
+                    ScoreOp::SetPartMixer {
+                        part_idx: 0,
+                        muted: true,
+                        solo: false,
+                    },
+                    ScoreOp::RenamePart {
+                        part_idx: 0,
+                        name: "Viola".to_owned(),
+                    },
+                ],
+            ),
+        )
+        .unwrap();
+        assert_ne!(chord_doc.content_fingerprint(), orig_fp);
+        assert_ne!(chord_doc.structural_layout_digest(), orig_struct);
+
+        // Atomic rollback check: invalid second op leaves doc completely unchanged!
+        let fp_before_err = chord_doc.content_fingerprint();
+        let err = hist.apply(
+            &mut chord_doc,
+            ScoreTransaction::new(
+                "Partial invalid tx",
+                EditOrigin::CanvasInteraction,
+                vec![
+                    ScoreOp::RenamePart {
+                        part_idx: 0,
+                        name: "ShouldRollback".to_owned(),
+                    },
+                    ScoreOp::PatchMeasureVoiceAt {
+                        part_idx: 99,
+                        measure_idx: 0,
+                        voice_idx: 0,
+                        specs: Vec::new(),
+                    },
+                ],
+            ),
+        );
+        assert!(err.is_err());
+        assert_eq!(chord_doc.content_fingerprint(), fp_before_err);
+        assert_eq!(chord_doc.parts[0].name, "Viola");
+    }
 }

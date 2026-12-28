@@ -11,6 +11,10 @@ use tacet_ir::{
 use crate::FormatError;
 
 const MIDI_TPQN: u16 = 480;
+/// Maximum note events accepted per imported MIDI track (guards against crafted OOM files).
+const MAX_MIDI_TRACK_NOTES: usize = 131_072;
+/// Maximum total measures materialized by quantized MIDI import (guards against absurd tick spans).
+const MAX_IMPORTED_MEASURES: usize = 8_192;
 
 fn write_vlq(out: &mut Vec<u8>, mut value: u32) {
     let mut buf = [0u8; 5];
@@ -40,7 +44,9 @@ fn read_vlq(bytes: &[u8], pos: &mut usize) -> Result<u32, FormatError> {
             return Ok(value);
         }
     }
-    Ok(value)
+    Err(FormatError::Parse(
+        "malformed MIDI VLQ exceeds 4 bytes".to_owned(),
+    ))
 }
 
 fn write_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
@@ -267,7 +273,9 @@ pub fn import_midi(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
 
             while cur < end {
                 let delta = read_vlq(bytes, &mut cur)? as u64;
-                abs_tick += delta;
+                abs_tick = abs_tick
+                    .checked_add(delta)
+                    .ok_or_else(|| FormatError::Parse("MIDI tick overflow".to_owned()))?;
                 if cur >= end {
                     break;
                 }
@@ -349,6 +357,11 @@ pub fn import_midi(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
                         open_notes.insert(d1, abs_tick);
                     } else if cmd == 0x80 || (cmd == 0x90 && d2 == 0) {
                         if let Some(start) = open_notes.remove(&d1) {
+                            if trk.notes.len() >= MAX_MIDI_TRACK_NOTES {
+                                return Err(FormatError::Parse(format!(
+                                    "MIDI track exceeds maximum note count ({MAX_MIDI_TRACK_NOTES})"
+                                )));
+                            }
                             trk.notes.push(ParsedMidiNote {
                                 start_tick: start,
                                 end_tick: abs_tick.max(start + 1),
@@ -414,6 +427,11 @@ pub fn import_midi(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
         }
     }
     let total_measures = max_grid_end.div_ceil(m_grid_units) as usize;
+    if total_measures > MAX_IMPORTED_MEASURES {
+        return Err(FormatError::Parse(format!(
+            "MIDI span ({total_measures} measures) exceeds maximum limit ({MAX_IMPORTED_MEASURES})"
+        )));
+    }
 
     for (i, trk) in tracks.into_iter().enumerate() {
         let mut sorted_pitches: Vec<u8> = trk.notes.iter().map(|n| n.midi).collect();

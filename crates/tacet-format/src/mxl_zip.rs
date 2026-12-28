@@ -8,6 +8,11 @@ use flate2::Compression;
 
 use crate::FormatError;
 
+/// Maximum number of ZIP central-directory entries accepted in an untrusted `.mxl` archive.
+const MAX_MXL_ENTRIES: usize = 1_024;
+/// Maximum uncompressed byte size accepted for a single `.mxl` ZIP entry (32 MiB ZIP-bomb guard).
+const MAX_MXL_ENTRY_BYTES: usize = 32 * 1024 * 1024;
+
 const CONTAINER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <container>
   <rootfiles>
@@ -143,12 +148,26 @@ fn inflate_entry(bytes: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, FormatError>
         .ok_or_else(|| FormatError::Parse("truncated mxl entry data".to_owned()))?;
 
     match entry.method {
-        0 => Ok(payload.to_vec()),
+        0 => {
+            if payload.len() > MAX_MXL_ENTRY_BYTES {
+                return Err(FormatError::Parse(
+                    "mxl entry exceeds maximum uncompressed size (32 MiB)".to_owned(),
+                ));
+            }
+            Ok(payload.to_vec())
+        }
         8 => {
-            let mut dec = DeflateDecoder::new(payload);
+            let dec = DeflateDecoder::new(payload);
+            let mut limited = dec.take((MAX_MXL_ENTRY_BYTES as u64) + 1);
             let mut buf = Vec::new();
-            dec.read_to_end(&mut buf)
+            limited
+                .read_to_end(&mut buf)
                 .map_err(|e| FormatError::Parse(format!("mxl inflate failed: {e}")))?;
+            if buf.len() > MAX_MXL_ENTRY_BYTES {
+                return Err(FormatError::Parse(
+                    "mxl entry exceeds maximum uncompressed size (32 MiB)".to_owned(),
+                ));
+            }
             Ok(buf)
         }
         other => Err(FormatError::Parse(format!(
@@ -172,6 +191,11 @@ pub fn extract_mxl_musicxml(bytes: &[u8]) -> Result<String, FormatError> {
     }
     let eocd = eocd_pos.ok_or_else(|| FormatError::Parse("missing ZIP EOCD record".to_owned()))?;
     let count = read_u16(bytes, eocd + 10)? as usize;
+    if count > MAX_MXL_ENTRIES {
+        return Err(FormatError::Parse(format!(
+            "mxl archive entry count ({count}) exceeds maximum limit ({MAX_MXL_ENTRIES})"
+        )));
+    }
     let cd_offset = read_u32(bytes, eocd + 16)? as usize;
 
     let mut pos = cd_offset;
