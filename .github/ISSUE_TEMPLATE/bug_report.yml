@@ -8,7 +8,7 @@ body:
     attributes:
       label: Tacet Version
       description: Output of `tacet --version`
-      placeholder: "tacet 0.7.0"
+      placeholder: "tacet 0.7.1"
     validations:
       required: true
   - type: dropdown

@@ -4,6 +4,23 @@ All notable changes to **Tacet** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-28
+
+### Fixed
+- **Stale Incremental Engraving Cache (P0)**: Encapsulated `EditorTab::history` behind unified transaction methods (`apply_transaction`, `apply_transaction_coalesced`, `undo_transaction`, `redo_transaction`) across all 42 studio mutation sites, and made `IncrementalEngraveCache` self-verifying via zero-allocation structural and per-measure content digests plus cross-barline neighbor system invalidation.
+- **`.sf2` SoundFont `PreviewNote` Hanging Voices (P1)**: Added a fixed-size zero-allocation frame countdown table (`preview_note_offs`) in `AudioKernel` so SoundFont preview tones automatically receive `note_off_ch` after `duration_sec`.
+- **Single-Undo Cross-Barline Overflow Split**: Added `ScoreOp::PatchMeasureVoiceAt` and extracted `build_overflow_split_transaction` into `tacet-authoring-api` so splitting an overflowing bar and auto-appending a measure revert in a single atomic Undo step.
+- **Spanner Cleanup on Structural Deletion**: Pruned and re-indexed `doc.spanners` consistently on `ScoreOp::RemovePart` and `ScoreOp::DeleteLastMeasure`.
+
+### Changed
+- **Real-Time Audio Safety**: Replaced `mpsc` / `Vec` / in-callback `.sf2` parsing on the `cpal` audio thread with a pre-allocated lock-free SPSC ring buffer (`tacet-audio::spsc`), caller/background SoundFont parsing (`load_soundfont_checked` / `swap_synth`), an off-RT retirement ring drained on the non-RT MIDI/reaper thread (eliminating real-time `drop()`), fixed-size `active_note_offs`, and atomic stream-error tracking.
+- **Zero-Allocation 120 FPS Canvas & Dirty Fingerprinting**: Switched `EngravedSystem` storage to `Arc<EngravedSystem>` across `EngravedScore`, `IncrementalEngraveCache`, `EngravedPage`, and GPUI render passes; added a thread-local SMuFL glyph outline cache (`with_smufl_unit_outline`) with zero-allocation streaming `PathBuilder` rendering; replaced per-keystroke TOML serialization dirty checks with zero-allocation `ScoreDocument::content_fingerprint()`; added keystroke Undo coalescing (`DocumentHistory::apply_coalesced`).
+- **WASM Runtime & Heavy I/O Responsiveness**: Cached `wasmi::Linker<HostState>` inside `WasmDialectPlugin`, added Linear-Memory JSON ABI 2 `tacet_project_measure` support, and offloaded PDF/WAV/MXL/MIDI exports and `.sf2` loading onto GPUI `background_executor`.
+
+### Security & Testing
+- Enforced untrusted input decompression limits on `.mxl` ZIP archives (`32 MiB` uncompressed entry cap via `Read::take`, `1,024` entry cap) and `.mid` import bounds (`8,192` measures, `131,072` notes/track, checked tick addition, strict 4-byte VLQ).
+- Expanded workspace test suite to 79 unit tests (`83.06%` line coverage across the 8 core engine crates via `cargo-llvm-cov`) covering `.mxl` deflate ZIP bombs, `.mid` tick overflows, WASM ABI 2 JSON + trap handling, programmatic `.sf2` SoundFont preview auto-release, `VimStepController`, `LensMask` non-destructive merging, `ReorderPart`/`RemovePart` spanner invariants, and live `--ui-self-test` `visual_digest` assertions.
+
 ## [0.7.0] - 2026-12-27
 
 ### Added
