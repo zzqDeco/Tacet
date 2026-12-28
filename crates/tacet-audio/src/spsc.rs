@@ -68,6 +68,18 @@ pub(crate) fn spsc_ring<T>(capacity: usize) -> (SpscProducer<T>, SpscConsumer<T>
 }
 
 impl<T> SpscProducer<T> {
+    /// Returns an approximate count of items currently queued in the ring.
+    pub(crate) fn len(&self) -> usize {
+        let head = self.inner.head.load(Ordering::Relaxed);
+        let tail = self.inner.tail.load(Ordering::Acquire);
+        (head + self.inner.cap - tail) % self.inner.cap
+    }
+
+    /// Returns an approximate count of free slots available to push without blocking.
+    pub(crate) fn free(&self) -> usize {
+        (self.inner.cap - 1).saturating_sub(self.len())
+    }
+
     /// Attempts to push `val` without blocking or allocating; returns `Err(val)` if full.
     pub(crate) fn try_push(&self, val: T) -> Result<(), T> {
         let head = self.inner.head.load(Ordering::Relaxed);

@@ -1,7 +1,12 @@
-use std::io::Cursor;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
-use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
+use tacet_synth_protocol::{TspAdapterSession, TspMidiEvent, TSP_MAX_EVENTS, TSP_MAX_FRAMES};
+
+use crate::spsc::{spsc_ring, SpscConsumer, SpscProducer};
 
 const MAX_VOICES: usize = 48;
 const SOUNDBOARD_LEN_L: usize = 1597;
@@ -336,24 +341,402 @@ impl BuiltinPianoSynth {
     }
 }
 
-/// Active synthesizer backend inside the real-time audio thread.
-pub enum ActiveSynth {
-    Builtin(Box<BuiltinPianoSynth>),
-    SoundFont(Box<Synthesizer>),
+/// Unified real-time safe synthesizer backend trait implemented by both the compiled-in
+/// fallback [`BuiltinPianoSynth`] and out-of-process `TSP v1` external adapter bridges.
+pub trait SynthBackend: Send + 'static {
+    fn note_on_ch(
+        &mut self,
+        frame_offset: u16,
+        channel: u8,
+        midi: u8,
+        velocity: u8,
+        duration_sec: f32,
+    );
+    fn note_off_ch(&mut self, frame_offset: u16, channel: u8, midi: u8);
+    fn program_change(&mut self, frame_offset: u16, channel: u8, program: u8);
+    fn control_change(&mut self, frame_offset: u16, channel: u8, controller: u8, value: u8);
+    fn all_notes_off(&mut self);
+    fn render(&mut self, left: &mut [f32], right: &mut [f32]);
+
+    /// Returns `true` if an external adapter process crashed or timed out so `AudioKernel`
+    /// can atomically fall back to its pre-allocated built-in piano without allocating.
+    fn is_faulted(&self) -> bool {
+        false
+    }
 }
+
+impl SynthBackend for BuiltinPianoSynth {
+    fn note_on_ch(
+        &mut self,
+        _frame_offset: u16,
+        channel: u8,
+        midi: u8,
+        velocity: u8,
+        duration_sec: f32,
+    ) {
+        BuiltinPianoSynth::note_on_ch(self, channel, midi, velocity, duration_sec);
+    }
+
+    fn note_off_ch(&mut self, _frame_offset: u16, channel: u8, midi: u8) {
+        BuiltinPianoSynth::note_off_ch(self, channel, midi);
+    }
+
+    fn program_change(&mut self, _frame_offset: u16, _channel: u8, _program: u8) {}
+
+    fn control_change(&mut self, _frame_offset: u16, channel: u8, controller: u8, value: u8) {
+        BuiltinPianoSynth::control_change(self, channel, controller, value);
+    }
+
+    fn all_notes_off(&mut self) {
+        BuiltinPianoSynth::all_notes_off(self);
+    }
+
+    fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        BuiltinPianoSynth::render(self, left, right);
+    }
+}
+
+/// Identifies an external out-of-process `TSP v1` synthesizer adapter executable and target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalSynthSpec {
+    pub executable: PathBuf,
+    pub adapter_id: String,
+    pub target: Option<String>,
+}
+
+/// Lock-free, non-blocking real-time bridge to an external `TSP v1` adapter process.
+///
+/// The `cpal` real-time callback thread only pushes `8`-byte [`TspMidiEvent`] values into a
+/// pre-allocated SPSC ring and pops rendered stereo samples from a pre-allocated PCM SPSC ring.
+/// A dedicated background pump thread drives shared-memory `ProcessBlock` IPC with the child.
+pub struct RealtimeExternalSynthBackend {
+    ev_tx: SpscProducer<TspMidiEvent>,
+    pcm_rx: SpscConsumer<(f32, f32)>,
+    faulted: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
+    pump_thread: Option<JoinHandle<()>>,
+}
+
+impl RealtimeExternalSynthBackend {
+    pub fn spawn(spec: &ExternalSynthSpec, sample_rate: u32) -> anyhow::Result<(Self, String)> {
+        Self::spawn_with_env(spec, sample_rate, &[])
+    }
+
+    pub fn spawn_with_env(
+        spec: &ExternalSynthSpec,
+        sample_rate: u32,
+        extra_env: &[(&str, &str)],
+    ) -> anyhow::Result<(Self, String)> {
+        let mut session = TspAdapterSession::spawn_with_env(
+            &spec.executable,
+            sample_rate,
+            spec.target.as_deref(),
+            extra_env,
+        )?;
+        let display_name = session.target_display_name.clone();
+
+        let (ev_tx, ev_rx) = spsc_ring::<TspMidiEvent>(1024);
+        let (pcm_tx, pcm_rx) = spsc_ring::<(f32, f32)>(8192);
+        let faulted = Arc::new(AtomicBool::new(false));
+        let shutdown = Arc::new(AtomicBool::new(false));
+
+        // Prime one small silent 256-frame cushion off-RT so startup jitter never underruns.
+        let mut prime_l = [0.0f32; 256];
+        let mut prime_r = [0.0f32; 256];
+        if session
+            .process_block(&[], 256, false, &mut prime_l, &mut prime_r)
+            .is_ok()
+        {
+            for i in 0..256 {
+                let _ = pcm_tx.try_push((prime_l[i], prime_r[i]));
+            }
+        }
+
+        let pump_faulted = Arc::clone(&faulted);
+        let pump_shutdown = Arc::clone(&shutdown);
+        let pump_thread = thread::Builder::new()
+            .name("tacet-tsp-pump".to_owned())
+            .spawn(move || {
+                const CHUNK: usize = 256;
+                let mut ev_buf: Vec<TspMidiEvent> = Vec::with_capacity(TSP_MAX_EVENTS);
+                let mut l_buf = [0.0f32; CHUNK];
+                let mut r_buf = [0.0f32; CHUNK];
+                while !pump_shutdown.load(Ordering::Acquire) {
+                    if pcm_tx.len() < 1024 && pcm_tx.free() >= CHUNK {
+                        ev_buf.clear();
+                        while ev_buf.len() < TSP_MAX_EVENTS {
+                            if let Some(mut ev) = ev_rx.try_pop() {
+                                ev.frame_offset = 0;
+                                ev_buf.push(ev);
+                            } else {
+                                break;
+                            }
+                        }
+                        match session.process_block(&ev_buf, CHUNK, false, &mut l_buf, &mut r_buf) {
+                            Ok(()) => {
+                                for i in 0..CHUNK {
+                                    let _ = pcm_tx.try_push((l_buf[i], r_buf[i]));
+                                }
+                            }
+                            Err(_) => {
+                                pump_faulted.store(true, Ordering::Release);
+                                break;
+                            }
+                        }
+                    } else {
+                        thread::sleep(Duration::from_micros(1500));
+                    }
+                }
+            })?;
+
+        Ok((
+            Self {
+                ev_tx,
+                pcm_rx,
+                faulted,
+                shutdown,
+                pump_thread: Some(pump_thread),
+            },
+            display_name,
+        ))
+    }
+}
+
+impl Drop for RealtimeExternalSynthBackend {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(handle) = self.pump_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl SynthBackend for RealtimeExternalSynthBackend {
+    fn note_on_ch(
+        &mut self,
+        frame_offset: u16,
+        channel: u8,
+        midi: u8,
+        velocity: u8,
+        _duration_sec: f32,
+    ) {
+        let _ = self
+            .ev_tx
+            .try_push(TspMidiEvent::note_on(frame_offset, channel, midi, velocity));
+    }
+
+    fn note_off_ch(&mut self, frame_offset: u16, channel: u8, midi: u8) {
+        let _ = self
+            .ev_tx
+            .try_push(TspMidiEvent::note_off(frame_offset, channel, midi));
+    }
+
+    fn program_change(&mut self, frame_offset: u16, channel: u8, program: u8) {
+        let _ = self
+            .ev_tx
+            .try_push(TspMidiEvent::program_change(frame_offset, channel, program));
+    }
+
+    fn control_change(&mut self, frame_offset: u16, channel: u8, controller: u8, value: u8) {
+        let _ = self.ev_tx.try_push(TspMidiEvent::control_change(
+            frame_offset,
+            channel,
+            controller,
+            value,
+        ));
+    }
+
+    fn all_notes_off(&mut self) {
+        let _ = self.ev_tx.try_push(TspMidiEvent::all_notes_off(0));
+    }
+
+    fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l_out, r_out) in left.iter_mut().zip(right.iter_mut()) {
+            if let Some((l, r)) = self.pcm_rx.try_pop() {
+                *l_out = l;
+                *r_out = r;
+            } else {
+                *l_out = 0.0;
+                *r_out = 0.0;
+            }
+        }
+    }
+
+    fn is_faulted(&self) -> bool {
+        self.faulted.load(Ordering::Acquire)
+    }
+}
+
+/// Deterministic, lock-step synchronous external `TSP v1` backend used for offline WAV export.
+pub struct OfflineExternalSynthBackend {
+    session: TspAdapterSession,
+    pending_events: Vec<TspMidiEvent>,
+    faulted: bool,
+}
+
+impl OfflineExternalSynthBackend {
+    pub fn spawn(spec: &ExternalSynthSpec, sample_rate: u32) -> anyhow::Result<Self> {
+        Self::spawn_with_env(spec, sample_rate, &[])
+    }
+
+    pub fn spawn_with_env(
+        spec: &ExternalSynthSpec,
+        sample_rate: u32,
+        extra_env: &[(&str, &str)],
+    ) -> anyhow::Result<Self> {
+        let session = TspAdapterSession::spawn_with_env(
+            &spec.executable,
+            sample_rate,
+            spec.target.as_deref(),
+            extra_env,
+        )?;
+        Ok(Self {
+            session,
+            pending_events: Vec::with_capacity(TSP_MAX_EVENTS),
+            faulted: false,
+        })
+    }
+}
+
+impl SynthBackend for OfflineExternalSynthBackend {
+    fn note_on_ch(
+        &mut self,
+        frame_offset: u16,
+        channel: u8,
+        midi: u8,
+        velocity: u8,
+        _duration_sec: f32,
+    ) {
+        if self.pending_events.len() < TSP_MAX_EVENTS {
+            self.pending_events
+                .push(TspMidiEvent::note_on(frame_offset, channel, midi, velocity));
+        }
+    }
+
+    fn note_off_ch(&mut self, frame_offset: u16, channel: u8, midi: u8) {
+        if self.pending_events.len() < TSP_MAX_EVENTS {
+            self.pending_events
+                .push(TspMidiEvent::note_off(frame_offset, channel, midi));
+        }
+    }
+
+    fn program_change(&mut self, frame_offset: u16, channel: u8, program: u8) {
+        if self.pending_events.len() < TSP_MAX_EVENTS {
+            self.pending_events
+                .push(TspMidiEvent::program_change(frame_offset, channel, program));
+        }
+    }
+
+    fn control_change(&mut self, frame_offset: u16, channel: u8, controller: u8, value: u8) {
+        if self.pending_events.len() < TSP_MAX_EVENTS {
+            self.pending_events.push(TspMidiEvent::control_change(
+                frame_offset,
+                channel,
+                controller,
+                value,
+            ));
+        }
+    }
+
+    fn all_notes_off(&mut self) {
+        if self.pending_events.len() < TSP_MAX_EVENTS {
+            self.pending_events.push(TspMidiEvent::all_notes_off(0));
+        }
+    }
+
+    fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let total = left.len().min(right.len());
+        if total == 0 || self.faulted {
+            left.fill(0.0);
+            right.fill(0.0);
+            self.pending_events.clear();
+            return;
+        }
+        let mut offset = 0usize;
+        let mut first = true;
+        while offset < total {
+            let chunk = (total - offset).min(TSP_MAX_FRAMES);
+            let evs: &[TspMidiEvent] = if first {
+                first = false;
+                &self.pending_events
+            } else {
+                &[]
+            };
+            if self
+                .session
+                .process_block(
+                    evs,
+                    chunk,
+                    true,
+                    &mut left[offset..offset + chunk],
+                    &mut right[offset..offset + chunk],
+                )
+                .is_err()
+            {
+                self.faulted = true;
+                left[offset..].fill(0.0);
+                right[offset..].fill(0.0);
+                break;
+            }
+            offset += chunk;
+        }
+        self.pending_events.clear();
+    }
+
+    fn is_faulted(&self) -> bool {
+        self.faulted
+    }
+}
+
+/// Active synthesizer backend hosted inside the real-time audio kernel.
+pub struct ActiveSynth(Box<dyn SynthBackend>);
 
 impl ActiveSynth {
     pub fn new_builtin(sample_rate: u32) -> Self {
-        Self::Builtin(Box::new(BuiltinPianoSynth::new(sample_rate)))
+        Self(Box::new(BuiltinPianoSynth::new(sample_rate)))
     }
 
-    /// Loads an `.sf2` SoundFont buffer into `rustysynth::Synthesizer`.
-    pub fn from_soundfont_bytes(sf2_bytes: &[u8], sample_rate: u32) -> anyhow::Result<Self> {
-        let mut cursor = Cursor::new(sf2_bytes);
-        let sf = Arc::new(SoundFont::new(&mut cursor)?);
-        let settings = SynthesizerSettings::new(sample_rate as i32);
-        let synth = Synthesizer::new(&sf, &settings)?;
-        Ok(Self::SoundFont(Box::new(synth)))
+    pub fn from_custom(backend: Box<dyn SynthBackend>) -> Self {
+        Self(backend)
+    }
+
+    /// Spawns an out-of-process `TSP v1` external adapter wrapped in a lock-free real-time ring.
+    pub fn from_realtime_external(
+        spec: &ExternalSynthSpec,
+        sample_rate: u32,
+    ) -> anyhow::Result<(Self, String)> {
+        let (backend, name) = RealtimeExternalSynthBackend::spawn(spec, sample_rate)?;
+        Ok((Self(Box::new(backend)), name))
+    }
+
+    /// Same as [`Self::from_realtime_external`], passing extra environment variables to the child.
+    pub fn from_realtime_external_with_env(
+        spec: &ExternalSynthSpec,
+        sample_rate: u32,
+        extra_env: &[(&str, &str)],
+    ) -> anyhow::Result<(Self, String)> {
+        let (backend, name) =
+            RealtimeExternalSynthBackend::spawn_with_env(spec, sample_rate, extra_env)?;
+        Ok((Self(Box::new(backend)), name))
+    }
+
+    /// Spawns an out-of-process `TSP v1` external adapter for deterministic offline WAV export.
+    pub fn from_offline_external(
+        spec: &ExternalSynthSpec,
+        sample_rate: u32,
+    ) -> anyhow::Result<Self> {
+        let backend = OfflineExternalSynthBackend::spawn(spec, sample_rate)?;
+        Ok(Self(Box::new(backend)))
+    }
+
+    /// Same as [`Self::from_offline_external`], passing extra environment variables to the child.
+    pub fn from_offline_external_with_env(
+        spec: &ExternalSynthSpec,
+        sample_rate: u32,
+        extra_env: &[(&str, &str)],
+    ) -> anyhow::Result<Self> {
+        let backend = OfflineExternalSynthBackend::spawn_with_env(spec, sample_rate, extra_env)?;
+        Ok(Self(Box::new(backend)))
     }
 
     pub fn note_on(&mut self, midi: u8, velocity: u8, duration_sec: f32) {
@@ -361,10 +744,19 @@ impl ActiveSynth {
     }
 
     pub fn note_on_ch(&mut self, channel: u8, midi: u8, velocity: u8, duration_sec: f32) {
-        match self {
-            Self::Builtin(p) => p.note_on_ch(channel, midi, velocity, duration_sec),
-            Self::SoundFont(s) => s.note_on(channel.min(15) as i32, midi as i32, velocity as i32),
-        }
+        self.note_on_at(0, channel, midi, velocity, duration_sec);
+    }
+
+    pub fn note_on_at(
+        &mut self,
+        frame_offset: u16,
+        channel: u8,
+        midi: u8,
+        velocity: u8,
+        duration_sec: f32,
+    ) {
+        self.0
+            .note_on_ch(frame_offset, channel, midi, velocity, duration_sec);
     }
 
     pub fn note_off(&mut self, midi: u8) {
@@ -372,41 +764,39 @@ impl ActiveSynth {
     }
 
     pub fn note_off_ch(&mut self, channel: u8, midi: u8) {
-        match self {
-            Self::Builtin(p) => p.note_off_ch(channel, midi),
-            Self::SoundFont(s) => s.note_off(channel.min(15) as i32, midi as i32),
-        }
+        self.note_off_at(0, channel, midi);
+    }
+
+    pub fn note_off_at(&mut self, frame_offset: u16, channel: u8, midi: u8) {
+        self.0.note_off_ch(frame_offset, channel, midi);
     }
 
     pub fn program_change(&mut self, channel: u8, program: u8) {
-        if let Self::SoundFont(s) = self {
-            s.process_midi_message(channel.min(15) as i32, 0xC0, program.min(127) as i32, 0);
-        }
+        self.program_change_at(0, channel, program);
+    }
+
+    pub fn program_change_at(&mut self, frame_offset: u16, channel: u8, program: u8) {
+        self.0.program_change(frame_offset, channel, program);
     }
 
     pub fn control_change(&mut self, channel: u8, controller: u8, value: u8) {
-        match self {
-            Self::Builtin(p) => p.control_change(channel, controller, value),
-            Self::SoundFont(s) => s.process_midi_message(
-                channel.min(15) as i32,
-                0xB0,
-                controller.min(127) as i32,
-                value.min(127) as i32,
-            ),
-        }
+        self.control_change_at(0, channel, controller, value);
+    }
+
+    pub fn control_change_at(&mut self, frame_offset: u16, channel: u8, controller: u8, value: u8) {
+        self.0
+            .control_change(frame_offset, channel, controller, value);
     }
 
     pub fn all_notes_off(&mut self) {
-        match self {
-            Self::Builtin(p) => p.all_notes_off(),
-            Self::SoundFont(s) => s.note_off_all(false),
-        }
+        self.0.all_notes_off();
+    }
+
+    pub fn is_faulted(&self) -> bool {
+        self.0.is_faulted()
     }
 
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
-        match self {
-            Self::Builtin(p) => p.render(left, right),
-            Self::SoundFont(s) => s.render(left, right),
-        }
+        self.0.render(left, right);
     }
 }

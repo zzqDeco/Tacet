@@ -11,7 +11,7 @@ use tacet_ir::ScoreDocument;
 use crate::midi::MidiOutputBridge;
 use crate::scheduler::{compile_score_timeline, CompiledTimeline};
 use crate::spsc::{spsc_ring, SpscConsumer, SpscProducer};
-use crate::synth::ActiveSynth;
+use crate::synth::{ActiveSynth, ExternalSynthSpec};
 use crate::DEFAULT_SAMPLE_RATE;
 
 /// Lock-free MIDI output message dispatched from the real-time audio kernel to a dedicated MIDI thread.
@@ -78,6 +78,7 @@ pub(crate) struct SharedClock {
     beat_bits: AtomicU64,
     pub(crate) metronome: AtomicBool,
     stream_error: AtomicBool,
+    adapter_fault: AtomicBool,
 }
 
 impl SharedClock {
@@ -92,6 +93,14 @@ impl SharedClock {
 
     pub(crate) fn has_stream_error(&self) -> bool {
         self.stream_error.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn mark_adapter_fault(&self) {
+        self.adapter_fault.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn take_adapter_fault(&self) -> bool {
+        self.adapter_fault.swap(false, Ordering::AcqRel)
     }
 
     pub(crate) fn snapshot(&self) -> PlaybackSnapshot {
@@ -144,6 +153,9 @@ impl ClickOsc {
 pub(crate) struct AudioKernel {
     pub(crate) sample_rate: u32,
     pub(crate) synth: ActiveSynth,
+    /// Pre-allocated zero-dependency fallback piano swapped in atomically (zero RT allocation)
+    /// whenever an external TSP adapter process crashes or times out mid-playback.
+    fallback_builtin: Option<ActiveSynth>,
     pub(crate) timeline: Option<Box<CompiledTimeline>>,
     next_event_idx: usize,
     next_cc_idx: usize,
@@ -181,6 +193,7 @@ impl AudioKernel {
         Self {
             sample_rate: sample_rate.max(8_000),
             synth: ActiveSynth::new_builtin(sample_rate),
+            fallback_builtin: Some(ActiveSynth::new_builtin(sample_rate)),
             timeline: None,
             next_event_idx: 0,
             next_cc_idx: 0,
@@ -224,6 +237,19 @@ impl AudioKernel {
         let old = std::mem::replace(&mut self.synth, next);
         if let Some(tx) = &self.retired_tx {
             let _ = tx.try_push(RetiredAudioPayload::Synth(old));
+        }
+    }
+
+    /// Zero-allocation RT guard: if an active external TSP adapter process faults or crashes,
+    /// immediately swaps in the pre-allocated built-in piano and retires the dead backend off-RT.
+    #[inline]
+    fn recover_if_synth_faulted(&mut self) {
+        if self.synth.is_faulted() {
+            if let Some(fallback) = self.fallback_builtin.take() {
+                self.retire_synth(fallback);
+            }
+            self.last_program_per_ch = [255; 16];
+            self.clock.mark_adapter_fault();
         }
     }
 
@@ -379,14 +405,23 @@ impl AudioKernel {
             }
         }
 
-        // Release notes whose duration ended within this block.
+        // Release notes whose duration ended within this block (sample-accurate offset).
+        let frame_offset_for = |beat: f64| -> u16 {
+            if delta_beats <= 1e-9 || frames <= 1 {
+                0
+            } else {
+                let frac = ((beat - self.current_beat) / delta_beats).clamp(0.0, 1.0);
+                (frac * (frames.saturating_sub(1) as f64)).round() as u16
+            }
+        };
+
         let mut idx = 0;
         while idx < self.active_note_offs_len {
             if self.active_note_offs[idx].0 <= next_beat {
-                let (_, ch, midi) = self.active_note_offs[idx];
+                let (end_beat, ch, midi) = self.active_note_offs[idx];
                 self.active_note_offs_len -= 1;
                 self.active_note_offs[idx] = self.active_note_offs[self.active_note_offs_len];
-                self.synth.note_off_ch(ch, midi);
+                self.synth.note_off_at(frame_offset_for(end_beat), ch, midi);
                 self.emit_midi_out(MidiOutMsg::NoteOff { ch, midi });
             } else {
                 idx += 1;
@@ -396,8 +431,12 @@ impl AudioKernel {
         // Emit scheduled MIDI Control Changes (e.g. CC64 sustain pedal).
         while let Some(cc_ev) = tl.control_events.get(self.next_cc_idx) {
             if cc_ev.beat <= next_beat {
-                self.synth
-                    .control_change(cc_ev.channel, cc_ev.controller, cc_ev.value);
+                self.synth.control_change_at(
+                    frame_offset_for(cc_ev.beat),
+                    cc_ev.channel,
+                    cc_ev.controller,
+                    cc_ev.value,
+                );
                 self.emit_midi_out(MidiOutMsg::ControlChange {
                     ch: cc_ev.channel,
                     cc: cc_ev.controller,
@@ -415,15 +454,17 @@ impl AudioKernel {
                 let ev_bpm = tl.bpm_at_timeline_beat(ev.start_beat).max(30.0);
                 let dur_sec = (ev.duration_beats / (ev_bpm / 60.0)) as f32;
                 let ch = ev.channel.min(15);
+                let f_off = frame_offset_for(ev.start_beat);
                 if self.last_program_per_ch[ch as usize] != ev.program {
                     self.last_program_per_ch[ch as usize] = ev.program;
-                    self.synth.program_change(ch, ev.program);
+                    self.synth.program_change_at(f_off, ch, ev.program);
                     self.emit_midi_out(MidiOutMsg::ProgramChange {
                         ch,
                         program: ev.program,
                     });
                 }
-                self.synth.note_on_ch(ch, ev.midi, ev.velocity, dur_sec);
+                self.synth
+                    .note_on_at(f_off, ch, ev.midi, ev.velocity, dur_sec);
                 self.emit_midi_out(MidiOutMsg::NoteOn {
                     ch,
                     midi: ev.midi,
@@ -474,10 +515,12 @@ impl AudioKernel {
 
     pub(crate) fn render_block(&mut self, frames: usize) -> (&[f32], &[f32]) {
         let n = frames.min(self.left_scratch.len());
+        self.recover_if_synth_faulted();
         self.advance_preview_note_offs(n);
         self.advance_timeline(n);
         self.synth
             .render(&mut self.left_scratch[..n], &mut self.right_scratch[..n]);
+        self.recover_if_synth_faulted();
         self.click.mix_into(
             &mut self.left_scratch[..n],
             &mut self.right_scratch[..n],
@@ -739,12 +782,12 @@ impl AudioEngine {
         self.send_command(AudioCommand::Stop);
     }
 
-    /// Parses an `.sf2` SoundFont buffer on the caller thread (never on the real-time audio
-    /// thread) and hot-swaps the active synthesizer atomically via lock-free SPSC handoff.
-    pub fn load_soundfont_checked(&self, sf2_bytes: &[u8]) -> anyhow::Result<()> {
-        let synth = ActiveSynth::from_soundfont_bytes(sf2_bytes, self.sample_rate)?;
+    /// Spawns and hot-swaps an external `TSP v1` synthesizer adapter onto the audio thread
+    /// off-RT, returning the loaded target display name.
+    pub fn load_external_synth(&self, spec: &ExternalSynthSpec) -> anyhow::Result<String> {
+        let (synth, name) = ActiveSynth::from_realtime_external(spec, self.sample_rate)?;
         self.swap_synth(synth);
-        Ok(())
+        Ok(name)
     }
 
     /// Hot-swaps an already-constructed `ActiveSynth` onto the audio thread without allocating
@@ -753,14 +796,15 @@ impl AudioEngine {
         self.send_command(AudioCommand::SwapSynth(synth));
     }
 
-    /// Hot-swaps the synthesizer backend to a custom `.sf2` SoundFont buffer via `rustysynth`.
-    pub fn load_soundfont(&self, sf2_bytes: Vec<u8>) {
-        let _ = self.load_soundfont_checked(&sf2_bytes);
-    }
-
-    /// Reverts back to the built-in 24-voice acoustic piano synthesizer.
+    /// Reverts back to the built-in 48-voice acoustic piano synthesizer.
     pub fn reset_builtin_piano(&self) {
         self.swap_synth(ActiveSynth::new_builtin(self.sample_rate));
+    }
+
+    /// Returns `true` (once) if an external TSP adapter faulted and `AudioKernel` fell back to
+    /// the built-in piano so the UI can display a clean non-intrusive toast.
+    pub fn take_adapter_fault(&self) -> bool {
+        self.clock.take_adapter_fault()
     }
 
     /// Enables or disables the zero-allocation woodblock metronome click during playback.

@@ -18,7 +18,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle,
     Window,
 };
-use tacet_audio::{render_score_to_wav, AudioEngine, MidiInputBridge};
+use tacet_audio::{render_score_to_wav, AudioEngine, ExternalSynthSpec, MidiInputBridge};
 use tacet_authoring_api::{InlineSessionState, TextDialect};
 use tacet_dialects::{
     default_plugin_dir, seed_default_plugins_in_dir, DialectRegistry, VimStepController,
@@ -27,6 +27,7 @@ use tacet_engraving::{EngravedScore, NotationViewMode, PageLayoutConfig};
 use tacet_format::{export_midi, export_musicxml, export_mxl};
 use tacet_i18n::{bundle, Locale};
 use tacet_ir::{ArticulationSet, ScoreDocument};
+use tacet_synth_protocol::{discover_adapters, DiscoveredAdapter};
 
 use crate::inline_input::{Copy, Cut, InlineInputEvent, InlineTextInput, Paste, SelectAll};
 use crate::prefs::UserPreferences;
@@ -64,7 +65,9 @@ pub struct TacetStudio {
     pub(crate) header_edit: Option<HeaderEditField>,
     pub(crate) clipboard_measures: Vec<ClipboardMeasure>,
     pub(super) next_paste_nonce: u64,
-    pub(super) loaded_soundfont_bytes: Option<Arc<Vec<u8>>>,
+    pub(super) synth_adapters: Vec<DiscoveredAdapter>,
+    pub(super) active_external_synth: Option<ExternalSynthSpec>,
+    pub(super) active_synth_label: Option<String>,
 
     pub(crate) inline_input: Entity<InlineTextInput>,
     pub(crate) title_input: Entity<InlineTextInput>,
@@ -243,6 +246,28 @@ impl TacetStudio {
         } else {
             AudioEngine::new()
         };
+        let synth_adapters = if launch.headless_audio {
+            Vec::new()
+        } else {
+            discover_adapters()
+        };
+        let mut active_external_synth = None;
+        let mut active_synth_label = None;
+        if !launch.headless_audio {
+            if let Some(pref_id) = prefs.synth_adapter_id.as_deref() {
+                if let Some(found) = synth_adapters.iter().find(|a| a.manifest.id == pref_id) {
+                    let spec = ExternalSynthSpec {
+                        executable: found.executable_path.clone(),
+                        adapter_id: found.manifest.id.clone(),
+                        target: prefs.synth_target.clone(),
+                    };
+                    if let Ok(label) = audio.load_external_synth(&spec) {
+                        active_external_synth = Some(spec);
+                        active_synth_label = Some(label);
+                    }
+                }
+            }
+        }
         let midi = if launch.headless_audio {
             MidiInputBridge::new_disconnected()
         } else {
@@ -303,7 +328,9 @@ impl TacetStudio {
             header_edit: None,
             clipboard_measures: Vec::new(),
             next_paste_nonce: 1,
-            loaded_soundfont_bytes: None,
+            synth_adapters,
+            active_external_synth,
+            active_synth_label,
             inline_input,
             title_input,
             composer_input,
@@ -826,6 +853,12 @@ impl Focusable for TacetStudio {
 impl Render for TacetStudio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.poll_hardware_midi(window, cx);
+        if self.audio.take_adapter_fault() {
+            self.active_external_synth = None;
+            self.active_synth_label = None;
+            self.status_toast = bundle(self.locale).notice_synth_fallback();
+            self.refresh_app_menus(cx);
+        }
         let playback = self.audio.playback_snapshot();
         if playback.is_playing {
             window.request_animation_frame();
@@ -1502,7 +1535,7 @@ impl Render for TacetStudio {
                 this.export_binary_dialog(
                     "wav",
                     "WAV",
-                    |doc, _, sf2, metro| render_score_to_wav(doc, sf2, 44_100, metro),
+                    |doc, _, ext_synth, metro| render_score_to_wav(doc, ext_synth, 44_100, metro),
                     window,
                     cx,
                 );
@@ -1673,12 +1706,43 @@ impl Render for TacetStudio {
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &LoadSoundFontAction, window, cx| {
-                this.load_soundfont_dialog(window, cx);
+            .on_action(cx.listener(|this, _: &LoadSynthFileAction, window, cx| {
+                this.load_synth_file_dialog(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ReloadSynthAdaptersAction, _, cx| {
+                this.synth_adapters = discover_adapters();
+                this.refresh_app_menus(cx);
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, action: &SelectExternalSynthAction, window, cx| {
+                    let adapter_id = action.adapter_id.as_ref();
+                    if let Some(found) = this
+                        .synth_adapters
+                        .iter()
+                        .find(|a| a.manifest.id == adapter_id)
+                    {
+                        let spec = ExternalSynthSpec {
+                            executable: found.executable_path.clone(),
+                            adapter_id: found.manifest.id.clone(),
+                            target: action.target.as_ref().map(|s| s.to_string()),
+                        };
+                        this.activate_external_synth_async(
+                            spec,
+                            action.label.to_string(),
+                            window,
+                            cx,
+                        );
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &UseBuiltinPianoAction, _, cx| {
                 this.audio.reset_builtin_piano();
-                this.loaded_soundfont_bytes = None;
+                this.active_external_synth = None;
+                this.active_synth_label = None;
+                this.prefs.synth_adapter_id = None;
+                this.prefs.synth_target = None;
+                this.save_prefs();
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))

@@ -234,13 +234,71 @@ impl TacetStudio {
                         ToggleMidiRecordAction,
                     )
                     .checked(self.recorder.is_recording()),
-                    MenuItem::action(b.actions.load_soundfont.as_str(), LoadSoundFontAction),
-                    MenuItem::action(b.actions.use_builtin_piano.as_str(), UseBuiltinPianoAction)
-                        .checked(self.loaded_soundfont_bytes.is_none()),
                     MenuItem::separator(),
+                    MenuItem::action(b.actions.use_builtin_piano.as_str(), UseBuiltinPianoAction)
+                        .checked(self.active_external_synth.is_none()),
+                ];
+                let has_file_adapter = self
+                    .synth_adapters
+                    .iter()
+                    .any(|a| !a.manifest.file_extensions.is_empty());
+                for adapter in &self.synth_adapters {
+                    if adapter.targets.is_empty() {
+                        if adapter.manifest.supports_system_targets {
+                            let is_active = self.active_external_synth.as_ref().is_some_and(|s| {
+                                s.adapter_id == adapter.manifest.id && s.target.is_none()
+                            });
+                            items.push(
+                                MenuItem::action(
+                                    adapter.manifest.display_name.clone(),
+                                    SelectExternalSynthAction {
+                                        adapter_id: adapter.manifest.id.clone().into(),
+                                        target: None,
+                                        label: adapter.manifest.display_name.clone().into(),
+                                    },
+                                )
+                                .checked(is_active),
+                            );
+                        }
+                    } else {
+                        for target in &adapter.targets {
+                            let is_active = self.active_external_synth.as_ref().is_some_and(|s| {
+                                s.adapter_id == adapter.manifest.id
+                                    && s.target.as_deref() == Some(target.id.as_str())
+                            });
+                            let label = format!(
+                                "{} · {}",
+                                adapter.manifest.display_name, target.display_name
+                            );
+                            items.push(
+                                MenuItem::action(
+                                    label.clone(),
+                                    SelectExternalSynthAction {
+                                        adapter_id: adapter.manifest.id.clone().into(),
+                                        target: Some(target.id.clone().into()),
+                                        label: label.into(),
+                                    },
+                                )
+                                .checked(is_active),
+                            );
+                        }
+                    }
+                }
+                if has_file_adapter {
+                    items.push(MenuItem::action(
+                        b.actions.load_synth_file.as_str(),
+                        LoadSynthFileAction,
+                    ));
+                }
+                items.push(MenuItem::action(
+                    b.actions.reload_synth_adapters.as_str(),
+                    ReloadSynthAdaptersAction,
+                ));
+                items.push(MenuItem::separator());
+                items.push(
                     MenuItem::action(b.actions.midi_in_auto.as_str(), SelectMidiInputAction(None))
                         .checked(self.midi.preferred_port.is_none()),
-                ];
+                );
                 for port in self.midi.available_ports() {
                     let checked = self.midi.port_name.as_deref() == Some(port.as_str());
                     items.push(

@@ -1,0 +1,21 @@
+[package]
+name = "tacet-synth-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories = ["multimedia::audio"]
+readme = "../../README.md"
+description = "Tacet Synth Protocol (TSP v1): unified out-of-process synthesizer control plane and shared-memory audio data plane"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+memmap2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true

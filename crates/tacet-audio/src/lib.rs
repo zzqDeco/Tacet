@@ -1,4 +1,5 @@
-//! Lock-free real-time acoustic piano / SoundFont audio engine, MIDI bridge, and playback clock.
+//! Lock-free real-time acoustic piano / unified TSP v1 external synthesizer audio engine,
+//! MIDI bridge, and playback clock.
 
 pub mod engine;
 pub mod midi;
@@ -18,8 +19,8 @@ pub use scheduler::{
     compile_score_timeline, expand_playback_measure_order, CompiledTimeline, ScheduledControlEvent,
     ScheduledMidiEvent, TimelineSegment,
 };
-pub use synth::{ActiveSynth, BuiltinPianoSynth};
-pub use wav::render_score_to_wav;
+pub use synth::{ActiveSynth, BuiltinPianoSynth, ExternalSynthSpec, SynthBackend};
+pub use wav::{render_score_to_wav, render_score_to_wav_with_env};
 
 #[cfg(test)]
 mod tests {
@@ -464,204 +465,86 @@ mod tests {
         );
     }
 
-    /// Synthesizes a minimal standards-compliant SoundFont 2.01 (`.sf2`) RIFF buffer in memory
-    /// containing a continuously looped 440 Hz sine wave with crisp 15 ms damper release.
-    fn build_minimal_test_sf2() -> Vec<u8> {
-        fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
-            let mut out = Vec::with_capacity(8 + payload.len() + 1);
-            out.extend_from_slice(tag);
-            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-            out.extend_from_slice(payload);
-            if payload.len() % 2 == 1 {
-                out.push(0);
-            }
-            out
-        }
-        fn list(kind: &[u8; 4], children: &[Vec<u8>]) -> Vec<u8> {
-            let mut body = Vec::new();
-            body.extend_from_slice(kind);
-            for c in children {
-                body.extend_from_slice(c);
-            }
-            chunk(b"LIST", &body)
-        }
-        fn fixed_name(s: &str) -> [u8; 20] {
-            let mut buf = [0u8; 20];
-            let bytes = s.as_bytes();
-            let n = bytes.len().min(19);
-            buf[..n].copy_from_slice(&bytes[..n]);
-            buf
-        }
-
-        // 1. INFO list
-        let info = list(
-            b"INFO",
-            &[
-                chunk(b"ifil", &[2, 0, 1, 0]),
-                chunk(b"isng", b"EMU8000\0"),
-                chunk(b"INAM", b"TacetSineTest\0"),
-            ],
-        );
-
-        // 2. sdta list: 1000-sample 440 Hz sine wave + 46 zero guard samples (SF2 §7.10)
-        let mut smpl = Vec::with_capacity(1046 * 2);
-        for i in 0..1000 {
-            let t = (i as f32) / 44_100.0;
-            let sample = ((std::f32::consts::TAU * 440.0 * t).sin() * 24_000.0) as i16;
-            smpl.extend_from_slice(&sample.to_le_bytes());
-        }
-        for _ in 0..46 {
-            smpl.extend_from_slice(&0i16.to_le_bytes());
-        }
-        let sdta = list(b"sdta", &[chunk(b"smpl", &smpl)]);
-
-        // 3. pdta list
-        let mut phdr = Vec::new();
-        // Preset 0 (Bank 0, Program 0) -> bag 0
-        phdr.extend_from_slice(&fixed_name("Sine"));
-        phdr.extend_from_slice(&0u16.to_le_bytes()); // preset
-        phdr.extend_from_slice(&0u16.to_le_bytes()); // bank
-        phdr.extend_from_slice(&0u16.to_le_bytes()); // bag_ndx
-        phdr.extend_from_slice(&[0u8; 12]); // library/genre/morphology
-                                            // EOP sentinel -> bag 1
-        phdr.extend_from_slice(&fixed_name("EOP"));
-        phdr.extend_from_slice(&0u16.to_le_bytes());
-        phdr.extend_from_slice(&0u16.to_le_bytes());
-        phdr.extend_from_slice(&1u16.to_le_bytes());
-        phdr.extend_from_slice(&[0u8; 12]);
-
-        let mut pbag = Vec::new();
-        pbag.extend_from_slice(&0u16.to_le_bytes());
-        pbag.extend_from_slice(&0u16.to_le_bytes());
-        pbag.extend_from_slice(&1u16.to_le_bytes());
-        pbag.extend_from_slice(&0u16.to_le_bytes());
-
-        let pmod = vec![0u8; 10]; // sentinel modulator
-
-        let mut pgen = Vec::new();
-        pgen.extend_from_slice(&41u16.to_le_bytes()); // instrument generator
-        pgen.extend_from_slice(&0u16.to_le_bytes()); // inst index 0
-        pgen.extend_from_slice(&0u32.to_le_bytes()); // sentinel
-
-        let mut inst = Vec::new();
-        inst.extend_from_slice(&fixed_name("SineInst"));
-        inst.extend_from_slice(&0u16.to_le_bytes());
-        inst.extend_from_slice(&fixed_name("EOI"));
-        inst.extend_from_slice(&1u16.to_le_bytes());
-
-        let mut ibag = Vec::new();
-        ibag.extend_from_slice(&0u16.to_le_bytes());
-        ibag.extend_from_slice(&0u16.to_le_bytes());
-        ibag.extend_from_slice(&3u16.to_le_bytes());
-        ibag.extend_from_slice(&0u16.to_le_bytes());
-
-        let imod = vec![0u8; 10]; // sentinel modulator
-
-        let mut igen = Vec::new();
-        igen.extend_from_slice(&54u16.to_le_bytes()); // sampleModes = 1 (continuous loop)
-        igen.extend_from_slice(&1u16.to_le_bytes());
-        igen.extend_from_slice(&38u16.to_le_bytes()); // releaseVolEnv = -7200 timecents (~15ms)
-        igen.extend_from_slice(&(-7200i16).to_le_bytes());
-        igen.extend_from_slice(&53u16.to_le_bytes()); // sampleID = 0 (must be last in zone)
-        igen.extend_from_slice(&0u16.to_le_bytes());
-        igen.extend_from_slice(&0u32.to_le_bytes()); // sentinel
-
-        let mut shdr = Vec::new();
-        shdr.extend_from_slice(&fixed_name("Sine440"));
-        shdr.extend_from_slice(&0u32.to_le_bytes()); // start
-        shdr.extend_from_slice(&1000u32.to_le_bytes()); // end
-        shdr.extend_from_slice(&100u32.to_le_bytes()); // start_loop
-        shdr.extend_from_slice(&900u32.to_le_bytes()); // end_loop
-        shdr.extend_from_slice(&44_100u32.to_le_bytes()); // sample_rate
-        shdr.push(69u8); // original_pitch = A4
-        shdr.push(0u8); // pitch_correction
-        shdr.extend_from_slice(&0u16.to_le_bytes()); // sample_link
-        shdr.extend_from_slice(&1u16.to_le_bytes()); // monoSample
-                                                     // EOS sentinel (46 bytes)
-        shdr.extend_from_slice(&fixed_name("EOS"));
-        shdr.extend_from_slice(&[0u8; 26]);
-
-        let pdta = list(
-            b"pdta",
-            &[
-                chunk(b"phdr", &phdr),
-                chunk(b"pbag", &pbag),
-                chunk(b"pmod", &pmod),
-                chunk(b"pgen", &pgen),
-                chunk(b"inst", &inst),
-                chunk(b"ibag", &ibag),
-                chunk(b"imod", &imod),
-                chunk(b"igen", &igen),
-                chunk(b"shdr", &shdr),
-            ],
-        );
-
-        let mut sfbk = Vec::new();
-        sfbk.extend_from_slice(b"sfbk");
-        sfbk.extend_from_slice(&info);
-        sfbk.extend_from_slice(&sdta);
-        sfbk.extend_from_slice(&pdta);
-        chunk(b"RIFF", &sfbk)
-    }
-
     #[test]
-    fn soundfont_synth_renders_audio_and_preview_note_auto_releases_to_silence() {
-        let sf2 = build_minimal_test_sf2();
+    fn custom_looped_synth_backend_preview_note_auto_releases_to_silence() {
+        /// Mock continuously looped backend (simulating a SoundFont/AU/WASM voice that holds
+        /// indefinitely until `note_off_ch` arrives).
+        struct ContinuousSineBackend {
+            active: bool,
+            ch: u8,
+            midi: u8,
+            phase: f32,
+        }
+        impl SynthBackend for ContinuousSineBackend {
+            fn note_on_ch(&mut self, _: u16, ch: u8, midi: u8, _: u8, _: f32) {
+                self.active = true;
+                self.ch = ch;
+                self.midi = midi;
+            }
+            fn note_off_ch(&mut self, _: u16, ch: u8, midi: u8) {
+                if self.active && self.ch == ch && self.midi == midi {
+                    self.active = false;
+                }
+            }
+            fn program_change(&mut self, _: u16, _: u8, _: u8) {}
+            fn control_change(&mut self, _: u16, _: u8, _: u8, _: u8) {}
+            fn all_notes_off(&mut self) {
+                self.active = false;
+            }
+            fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+                for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                    if self.active {
+                        self.phase = (self.phase + std::f32::consts::TAU * 440.0 / 44_100.0)
+                            % std::f32::consts::TAU;
+                        let s = self.phase.sin() * 0.5;
+                        *l = s;
+                        *r = s;
+                    } else {
+                        *l = 0.0;
+                        *r = 0.0;
+                    }
+                }
+            }
+        }
 
-        // 1. Direct ActiveSynth::SoundFont rendering + program/CC64 control changes.
-        let mut synth =
-            ActiveSynth::from_soundfont_bytes(&sf2, 44_100).expect("load minimal test sf2");
-        synth.program_change(0, 0);
-        synth.control_change(0, 64, 127);
-        synth.note_on_ch(0, 69, 110, 0.2);
-        let mut left = vec![0.0f32; 1024];
-        let mut right = vec![0.0f32; 1024];
-        synth.render(&mut left, &mut right);
-        let peak = left
-            .iter()
-            .chain(&right)
-            .fold(0.0f32, |acc, &s| acc.max(s.abs()));
-        assert!(
-            peak > 0.05,
-            "expected audible SoundFont PCM energy, got {peak}"
-        );
-        synth.control_change(0, 64, 0);
-        synth.all_notes_off();
-
-        // 2. Regression test for P1 hanging-note bug: AudioKernel PreviewNote on a continuously
-        //    looped SoundFont voice MUST automatically send note_off_ch after duration_sec!
         let clock = std::sync::Arc::new(crate::engine::SharedClock::default());
         let mut kernel = crate::engine::AudioKernel::new(44_100, clock);
-        kernel.synth =
-            ActiveSynth::from_soundfont_bytes(&sf2, 44_100).expect("load sf2 into kernel");
+        kernel.synth = ActiveSynth::from_custom(Box::new(ContinuousSineBackend {
+            active: false,
+            ch: 0,
+            midi: 0,
+            phase: 0.0,
+        }));
         kernel.trigger_preview_note(0, 0, 69, 110, 0.12);
 
         let (l0, r0) = kernel.render_block(1024);
         let active_peak = l0.iter().chain(r0).fold(0.0f32, |acc, &s| acc.max(s.abs()));
         assert!(
-            active_peak > 0.05,
-            "expected active SoundFont preview signal, got {active_peak}"
+            active_peak > 0.1,
+            "expected active custom backend signal, got {active_peak}"
         );
 
-        // Render ~1.9s (82 blocks × 1024 frames) so both the 0.12s note duration AND rustysynth's
-        // built-in reverb tail decay completely to silence after our automatic `note_off_ch`.
         let mut tail_peak = 0.0f32;
-        for step in 0..82 {
+        for step in 0..10 {
             let (l, r) = kernel.render_block(1024);
-            if step == 81 {
+            if step == 9 {
                 tail_peak = l.iter().chain(r).fold(0.0f32, |acc, &s| acc.max(s.abs()));
             }
         }
         assert!(
-            tail_peak < 1e-3,
-            "SoundFont PreviewNote must auto-release to silence after duration_sec, got peak={tail_peak}"
+            tail_peak < 1e-5,
+            "custom SynthBackend PreviewNote must auto-release via note_off_ch, got {tail_peak}"
         );
 
-        // 3. AudioEngine::load_soundfont_checked parses off-RT and rejects malformed bytes cleanly.
+        // Headless engine rejects missing executable cleanly without panicking.
         let engine = AudioEngine::new_headless();
         assert!(!engine.has_stream_error());
-        assert!(engine.load_soundfont_checked(&sf2).is_ok());
-        assert!(engine.load_soundfont_checked(b"not-a-valid-sf2").is_err());
+        let bad_spec = ExternalSynthSpec {
+            executable: std::path::PathBuf::from("/nonexistent/tacet-adapter-missing"),
+            adapter_id: "missing".to_owned(),
+            target: None,
+        };
+        assert!(engine.load_external_synth(&bad_spec).is_err());
         engine.reset_builtin_piano();
     }
 

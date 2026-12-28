@@ -1,4 +1,5 @@
-//! Offline 16-bit stereo PCM RIFF/WAVE score renderer using the exact same synth kernel.
+//! Offline 16-bit stereo PCM RIFF/WAVE score renderer using the exact same synth kernel
+//! (supporting both the built-in piano and any out-of-process `TSP v1` external synth adapter).
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -7,12 +8,23 @@ use tacet_ir::ScoreDocument;
 
 use crate::engine::{AudioKernel, SharedClock};
 use crate::scheduler::compile_score_timeline;
-use crate::synth::ActiveSynth;
+use crate::synth::{ActiveSynth, ExternalSynthSpec};
 
 /// Renders `doc` offline into a valid 16-bit stereo PCM `.wav` buffer.
 pub fn render_score_to_wav(
     doc: &ScoreDocument,
-    sf2_bytes: Option<&[u8]>,
+    external_synth: Option<&ExternalSynthSpec>,
+    sample_rate: u32,
+    include_metronome: bool,
+) -> anyhow::Result<Vec<u8>> {
+    render_score_to_wav_with_env(doc, external_synth, &[], sample_rate, include_metronome)
+}
+
+/// Same as [`render_score_to_wav`], passing optional environment variables to an external adapter.
+pub fn render_score_to_wav_with_env(
+    doc: &ScoreDocument,
+    external_synth: Option<&ExternalSynthSpec>,
+    extra_env: &[(&str, &str)],
     sample_rate: u32,
     include_metronome: bool,
 ) -> anyhow::Result<Vec<u8>> {
@@ -20,8 +32,8 @@ pub fn render_score_to_wav(
     let clock = Arc::new(SharedClock::default());
     clock.metronome.store(include_metronome, Ordering::Relaxed);
     let mut kernel = AudioKernel::new(sr, clock.clone());
-    if let Some(bytes) = sf2_bytes {
-        kernel.synth = ActiveSynth::from_soundfont_bytes(bytes, sr)?;
+    if let Some(spec) = external_synth {
+        kernel.synth = ActiveSynth::from_offline_external_with_env(spec, sr, extra_env)?;
     }
     let tl = compile_score_timeline(doc, 0);
     kernel.start_timeline(tl);
