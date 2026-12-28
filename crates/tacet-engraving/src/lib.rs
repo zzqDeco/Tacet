@@ -12,7 +12,10 @@ pub mod visual_regression;
 /// Standard number of staff spaces per SMuFL em.
 pub const STAFF_SPACES_PER_EM: f32 = 4.0;
 
-pub use fonts::{outline_smufl_glyph, smufl_glyph_bbox, smufl_metadata, EngravingMetrics};
+pub use fonts::{
+    outline_smufl_glyph, smufl_glyph_bbox, smufl_metadata, with_smufl_unit_outline,
+    EngravingMetrics,
+};
 pub use jianpu_layout::{
     engrave_dual_score, engrave_jianpu_score, engrave_score_with_options, engrave_score_with_view,
 };

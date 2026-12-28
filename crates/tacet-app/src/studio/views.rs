@@ -860,7 +860,7 @@ impl TacetStudio {
                                 }),
                             )
                             .child(ScoreSystemElement {
-                                system: Arc::new(sys),
+                                system: sys,
                                 font_theme: page.font_theme,
                                 palette,
                                 px_per_sp: page.pt_per_sp * preview_scale,

@@ -628,6 +628,7 @@ impl TacetStudio {
         ext: &'static str,
         kind_label: &'static str,
         build: impl FnOnce(&ScoreDocument, StudioTheme, Option<&[u8]>, bool) -> anyhow::Result<Vec<u8>>
+            + Send
             + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -643,17 +644,39 @@ impl TacetStudio {
                     if chosen.extension().is_none() {
                         chosen.set_extension(ext);
                     }
+                    let snapshot = cx
+                        .update(|_, cx| {
+                            studio
+                                .update(cx, |this, _| {
+                                    let idx = this.tabs.iter().position(|t| t.id == tab_id)?;
+                                    Some((
+                                        this.tabs[idx].document.clone(),
+                                        this.theme,
+                                        this.loaded_soundfont_bytes.clone(),
+                                        this.audio.metronome_enabled(),
+                                    ))
+                                })
+                                .ok()
+                                .flatten()
+                        })
+                        .ok()
+                        .flatten();
+                    let Some((doc, theme, sf2_arc, metro)) = snapshot else {
+                        return;
+                    };
+                    let out_path = chosen.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let bytes =
+                                build(&doc, theme, sf2_arc.as_deref().map(Vec::as_slice), metro)?;
+                            fs::write(&out_path, bytes)?;
+                            Ok::<(), anyhow::Error>(())
+                        })
+                        .await;
                     let _ = cx.update(|_, cx| {
                         let _ = studio.update(cx, |this, cx| {
-                            let Some(idx) = this.tabs.iter().position(|t| t.id == tab_id) else {
-                                return;
-                            };
-                            let doc = this.tabs[idx].document.clone();
-                            let sf2 = this.loaded_soundfont_bytes.as_deref();
-                            let metro = this.audio.metronome_enabled();
-                            match build(&doc, this.theme, sf2, metro)
-                                .and_then(|bytes| Ok(fs::write(&chosen, bytes)?))
-                            {
+                            match result {
                                 Ok(()) => {
                                     let name = chosen
                                         .file_name()
@@ -683,16 +706,31 @@ impl TacetStudio {
             multiple: false,
             prompt: Some(prompt.into()),
         });
+        let sample_rate = self.audio.sample_rate();
         let studio = cx.weak_entity();
         window
             .spawn(cx, async move |cx| {
                 if let Ok(Ok(Some(paths))) = rx.await {
                     if let Some(path) = paths.into_iter().next() {
+                        let load_path = path.clone();
+                        let loaded = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let bytes = fs::read(&load_path)?;
+                                let synth = tacet_audio::ActiveSynth::from_soundfont_bytes(
+                                    &bytes,
+                                    sample_rate,
+                                )?;
+                                Ok::<(Vec<u8>, tacet_audio::ActiveSynth), anyhow::Error>((
+                                    bytes, synth,
+                                ))
+                            })
+                            .await;
                         let _ = cx.update(|_, cx| {
-                            let _ = studio.update(cx, |this, cx| match fs::read(&path) {
-                                Ok(bytes) => {
-                                    this.audio.load_soundfont(bytes.clone());
-                                    this.loaded_soundfont_bytes = Some(bytes);
+                            let _ = studio.update(cx, |this, cx| match loaded {
+                                Ok((bytes, synth)) => {
+                                    this.audio.swap_synth(synth);
+                                    this.loaded_soundfont_bytes = Some(std::sync::Arc::new(bytes));
                                     let name = path
                                         .file_name()
                                         .and_then(|n| n.to_str())

@@ -121,6 +121,17 @@ struct JsonParseResponse {
     errors: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JsonProjectEvent {
+    is_rest: bool,
+    step: i32,
+    alter: i32,
+    octave: i32,
+    denom: i32,
+    dots: i32,
+    tie: bool,
+}
+
 /// Returns the default user directory scanned for third-party `.wasm` / `.wat` authoring plugins.
 pub fn default_plugin_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
@@ -183,6 +194,7 @@ pub fn seed_default_plugins_in_dir(dir: &Path) -> std::io::Result<()> {
 pub struct WasmDialectPlugin {
     engine: Engine,
     module: Module,
+    linker: Linker<HostState>,
     caps: DialectCapabilities,
 }
 
@@ -194,6 +206,7 @@ impl WasmDialectPlugin {
         let engine = Engine::new(&cfg);
         let module = Module::new(&engine, bytes)
             .map_err(|e| format!("failed to compile WASM dialect '{}': {e}", manifest.id))?;
+        let linker = Self::build_linker(&engine)?;
 
         let mut target_lens = LensMask::PITCH_AND_RHYTHM | LensMask::TIES_AND_SLURS;
         if manifest.chords {
@@ -209,6 +222,7 @@ impl WasmDialectPlugin {
         Ok(Self {
             engine,
             module,
+            linker,
             caps,
         })
     }
@@ -257,8 +271,8 @@ impl WasmDialectPlugin {
         Self::from_bytes(&bytes, manifest)
     }
 
-    fn build_linker(&self) -> Result<Linker<HostState>, String> {
-        let mut linker = Linker::<HostState>::new(&self.engine);
+    fn build_linker(engine: &Engine) -> Result<Linker<HostState>, String> {
+        let mut linker = Linker::<HostState>::new(engine);
         linker
             .func_wrap(
                 "tacet_host",
@@ -609,19 +623,14 @@ impl TextDialect for WasmDialectPlugin {
                 token_anchors: Vec::new(),
             };
         }
-        let Ok(linker) = self.build_linker() else {
-            return ProjectedText {
-                text: String::new(),
-                token_anchors: Vec::new(),
-            };
-        };
-        let Ok(instance) = linker.instantiate_and_start(&mut store, &self.module) else {
+        let Ok(instance) = self.linker.instantiate_and_start(&mut store, &self.module) else {
             return ProjectedText {
                 text: String::new(),
                 token_anchors: Vec::new(),
             };
         };
 
+        // ABI 1: Zero-alloc host-import ABI
         if let Ok(func) = instance.get_typed_func::<(), ()>(&store, "tacet_project_host") {
             let _ = func.call(&mut store, ());
             let st = store.data();
@@ -629,6 +638,44 @@ impl TextDialect for WasmDialectPlugin {
                 text: String::from_utf8_lossy(&st.output_bytes).into_owned(),
                 token_anchors: st.token_anchors.clone(),
             };
+        }
+
+        // ABI 2: Linear-memory JSON ABI
+        if let (Some(mem), Ok(alloc_fn), Ok(project_fn)) = (
+            instance.get_memory(&store, "memory"),
+            instance.get_typed_func::<i32, i32>(&store, "tacet_alloc"),
+            instance.get_typed_func::<(i32, i32), i64>(&store, "tacet_project_measure"),
+        ) {
+            let payload: Vec<JsonProjectEvent> = store
+                .data()
+                .input_events
+                .iter()
+                .map(|e| JsonProjectEvent {
+                    is_rest: e.is_rest,
+                    step: e.step,
+                    alter: e.alter,
+                    octave: e.octave,
+                    denom: e.denom,
+                    dots: e.dots,
+                    tie: e.tie,
+                })
+                .collect();
+            let req = serde_json::to_vec(&payload).unwrap_or_default();
+            if let Ok(ptr) = alloc_fn.call(&mut store, req.len() as i32) {
+                if mem.write(&mut store, ptr as usize, &req).is_ok() {
+                    if let Ok(packed) = project_fn.call(&mut store, (ptr, req.len() as i32)) {
+                        let r_ptr = ((packed as u64) >> 32) as usize;
+                        let r_len = ((packed as u64) & 0xFFFF_FFFF) as usize;
+                        let mut buf = vec![0u8; r_len.min(64 * 1024)];
+                        if mem.read(&store, r_ptr, &mut buf).is_ok() {
+                            return ProjectedText {
+                                text: String::from_utf8_lossy(&buf).into_owned(),
+                                token_anchors: Vec::new(),
+                            };
+                        }
+                    }
+                }
+            }
         }
 
         ProjectedText {
@@ -652,23 +699,7 @@ impl TextDialect for WasmDialectPlugin {
                 ..Default::default()
             };
         }
-        let linker = match self.build_linker() {
-            Ok(l) => l,
-            Err(e) => {
-                return DialectParseOutput {
-                    diagnostics: vec![DialectDiagnostic::new(
-                        0..source.len(),
-                        DiagnosticSeverity::Error,
-                        DiagnosticKind::WasmPluginTrap {
-                            plugin: self.caps.id.to_string(),
-                            reason: e,
-                        },
-                    )],
-                    ..Default::default()
-                };
-            }
-        };
-        let instance = match linker.instantiate_and_start(&mut store, &self.module) {
+        let instance = match self.linker.instantiate_and_start(&mut store, &self.module) {
             Ok(i) => i,
             Err(err) => {
                 return DialectParseOutput {

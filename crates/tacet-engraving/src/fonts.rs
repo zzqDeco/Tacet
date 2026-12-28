@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -206,6 +207,10 @@ type GlyphCacheMap = HashMap<(MusicFontTheme, char), Option<Arc<CachedGlyph>>>;
 
 static GLYPH_CACHE: OnceLock<RwLock<GlyphCacheMap>> = OnceLock::new();
 
+thread_local! {
+    static TLS_GLYPH_CACHE: RefCell<GlyphCacheMap> = RefCell::new(HashMap::new());
+}
+
 fn compute_commands_bbox(commands: &[PathCmdSp]) -> Option<RectSp> {
     let mut min_x = f32::MAX;
     let mut max_x = f32::MIN;
@@ -235,10 +240,18 @@ fn compute_commands_bbox(commands: &[PathCmdSp]) -> Option<RectSp> {
 }
 
 fn cached_unit_glyph(theme: MusicFontTheme, codepoint: char) -> Option<Arc<CachedGlyph>> {
+    if let Some(hit) = TLS_GLYPH_CACHE.with(|tls| tls.borrow().get(&(theme, codepoint)).cloned()) {
+        return hit;
+    }
+
     let cache = GLYPH_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
     if let Ok(guard) = cache.read() {
         if let Some(entry) = guard.get(&(theme, codepoint)) {
-            return entry.clone();
+            let cloned = entry.clone();
+            TLS_GLYPH_CACHE.with(|tls| {
+                tls.borrow_mut().insert((theme, codepoint), cloned.clone());
+            });
+            return cloned;
         }
     }
 
@@ -264,7 +277,22 @@ fn cached_unit_glyph(theme: MusicFontTheme, codepoint: char) -> Option<Arc<Cache
     if let Ok(mut guard) = cache.write() {
         guard.insert((theme, codepoint), extracted.clone());
     }
+    TLS_GLYPH_CACHE.with(|tls| {
+        tls.borrow_mut()
+            .insert((theme, codepoint), extracted.clone());
+    });
     extracted
+}
+
+/// Visits the cached unit-scale OpenType outline slice for a SMuFL glyph with zero lock
+/// contention on repeated render-thread lookups and zero per-call `Vec` allocation.
+pub fn with_smufl_unit_outline<R>(
+    theme: MusicFontTheme,
+    codepoint: char,
+    f: impl FnOnce(&[PathCmdSp]) -> R,
+) -> Option<R> {
+    let glyph = cached_unit_glyph(theme, codepoint)?;
+    Some(f(&glyph.unit_commands))
 }
 
 /// Returns the cached OpenType vector outline bounding box in `StaffSpaces` in O(1) time.
