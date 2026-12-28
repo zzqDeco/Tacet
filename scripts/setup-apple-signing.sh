@@ -161,15 +161,29 @@ if [[ ! -f "$PASS_PATH" ]]; then
     chmod 600 "$PASS_PATH"
 fi
 
-# Use -legacy on OpenSSL 3+ so macOS Keychain `security import` accepts the PKCS#12 cipher
+# Prefer macOS system LibreSSL (/usr/bin/openssl) for PKCS#12 export so macOS Keychain
+# `security import` always accepts the cipher/MAC; fall back to `-legacy` on OpenSSL 3+.
+P12_OPENSSL="openssl"
 P12_LEGACY_FLAG=()
-if openssl version 2>/dev/null | grep -qE '^OpenSSL 3\.'; then
+if [[ -x /usr/bin/openssl ]] && /usr/bin/openssl version 2>/dev/null | grep -q '^LibreSSL'; then
+    P12_OPENSSL="/usr/bin/openssl"
+elif openssl version 2>/dev/null | grep -qE '^OpenSSL [3-9]\.'; then
     P12_LEGACY_FLAG=(-legacy)
 fi
 
-openssl pkcs12 -export "${P12_LEGACY_FLAG[@]}" \
+# Bundle Apple Developer ID Certification Authority intermediate CA chain when present so
+# ephemeral CI macOS keychains can always build the full trust chain to Apple Root CA.
+CA_CHAIN="$WORK_DIR/ca_chain.pem"
+CERTFILE_ARGS=()
+if security find-certificate -a -c "Developer ID Certification Authority" -p > "$CA_CHAIN" 2>/dev/null \
+    && [[ -s "$CA_CHAIN" ]]; then
+    CERTFILE_ARGS=(-certfile "$CA_CHAIN")
+fi
+
+"$P12_OPENSSL" pkcs12 -export ${P12_LEGACY_FLAG[@]+"${P12_LEGACY_FLAG[@]}"} \
     -inkey "$KEY_PATH" \
     -in "$PEM_CERT" \
+    ${CERTFILE_ARGS[@]+"${CERTFILE_ARGS[@]}"} \
     -out "$P12_PATH" \
     -passout "file:$PASS_PATH"
 chmod 600 "$P12_PATH"
