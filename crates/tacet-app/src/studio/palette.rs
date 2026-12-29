@@ -942,6 +942,10 @@ impl TacetStudio {
             }
             "toggle_page_view" => {
                 self.page_view_mode = !self.page_view_mode;
+                if self.page_view_mode {
+                    self.source_view_mode = false;
+                }
+                self.clear_system_origins();
                 self.refresh_app_menus(cx);
                 cx.notify();
                 return;
@@ -981,6 +985,7 @@ impl TacetStudio {
                     }
                 } else {
                     let start_m = self.active_tab().selection.measure_idx;
+                    self.reset_playback_scroll_state();
                     self.audio.set_metronome(true);
                     self.audio.play_score(&self.active_tab().document, start_m);
                     self.rec_start_beat = self.audio.playback_snapshot().current_quarter_beat;

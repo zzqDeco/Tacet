@@ -1382,6 +1382,7 @@ impl TacetStudio {
             window.focus(&self.canvas_focus, cx);
         } else if self.page_view_mode {
             self.page_view_mode = false;
+            self.clear_system_origins();
             self.refresh_app_menus(cx);
             if self.ribbon_open && self.authoring_mode != AuthoringMode::VimStep {
                 self.refresh_inline_ribbon(window, cx, true);
@@ -1394,6 +1395,7 @@ impl TacetStudio {
                 window.focus(&self.canvas_focus, cx);
             } else {
                 self.source_view_mode = false;
+                self.clear_system_origins();
                 self.refresh_app_menus(cx);
                 if self.ribbon_open && self.authoring_mode != AuthoringMode::VimStep {
                     self.refresh_inline_ribbon(window, cx, true);
@@ -2098,7 +2100,9 @@ impl TacetStudio {
     pub(crate) fn toggle_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.audio.playback_snapshot().is_playing {
             self.audio.stop();
+            self.reset_playback_scroll_state();
         } else {
+            self.reset_playback_scroll_state();
             let tab = self.active_tab();
             self.audio
                 .play_score(&tab.document, tab.selection.measure_idx);
@@ -2110,6 +2114,7 @@ impl TacetStudio {
     }
 
     pub(super) fn play_from_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_playback_scroll_state();
         let tab = self.active_tab();
         self.audio.play_score(&tab.document, 0);
         window.refresh();

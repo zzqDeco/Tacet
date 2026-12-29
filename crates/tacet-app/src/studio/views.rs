@@ -1,9 +1,6 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-
 use gpui::{div, prelude::*, px, Context, MouseButton, MouseDownEvent, Window};
 use tacet_authoring_api::{DiagnosticSeverity, DialectContext};
-use tacet_engraving::{paginate_score_with_view, PageLayoutConfig, RectSp};
+use tacet_engraving::{EngravedPage, RectSp};
 use tacet_i18n::bundle;
 
 use crate::score_canvas::ScoreSystemElement;
@@ -481,6 +478,7 @@ impl TacetStudio {
                                     MouseButton::Left,
                                     cx.listener(move |this, _, window, cx| {
                                         this.active_tab_mut().selection.measure_idx = m_idx;
+                                        this.pending_scroll_to_selection = true;
                                         this.sync_active_ribbon_from_ir(window, cx);
                                         cx.notify();
                                     }),
@@ -815,6 +813,8 @@ impl TacetStudio {
                                 if ev.click_count >= 2 {
                                     this.source_view_mode = false;
                                     this.source_editing_active = false;
+                                    this.clear_system_origins();
+                                    this.pending_scroll_to_selection = true;
                                     this.ribbon_open = true;
                                     this.refresh_app_menus(cx);
                                     this.reopen_inline_session(window, cx, true);
@@ -871,33 +871,32 @@ impl TacetStudio {
             .children(rows)
     }
 
-    /// Complete 7-chapter multilingual User Manual modal tucked under macOS Menu Bar `Tacet -> About Tacet…`.
-    pub(super) fn render_paginated_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Renders cached A4 paginated print preview with live playback cursor and auto-page-turn bounds.
+    pub(super) fn render_paginated_view(
+        &self,
+        pages: &[EngravedPage],
+        playback_cursor: Option<(usize, RectSp)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let palette = self.theme.palette();
         let b = bundle(self.locale);
-        let tab = self.active_tab();
-        let cfg = PageLayoutConfig::default();
-        let pages = paginate_score_with_view(
-            &tab.document,
-            self.theme.music_font_theme(),
-            cfg,
-            self.notation_view,
-        );
         let preview_scale = 1.25f32;
-        let preview_sink = Arc::new(Mutex::new(HashMap::new()));
 
         let page_cards: Vec<_> = pages
-            .into_iter()
+            .iter()
             .map(|page| {
                 let page_w = px(page.width_pt * preview_scale);
                 let page_h = px(page.height_pt * preview_scale);
                 let title_serif = prefers_serif_latin(&page.title);
                 let sys_nodes: Vec<_> = page
                     .systems
-                    .into_iter()
+                    .iter()
                     .map(|(_, sys)| {
                         let jump_measure = sys.measure_range.start;
                         let elem_id = ("a4-sys", page.page_number * 1000 + sys.system_idx);
+                        let sys_cursor = playback_cursor
+                            .filter(|(idx, _)| *idx == sys.system_idx)
+                            .map(|(_, rect)| rect);
                         div()
                             .id(elem_id)
                             .cursor_pointer()
@@ -914,6 +913,8 @@ impl TacetStudio {
                                         t.range_anchor = None;
                                     }
                                     this.page_view_mode = false;
+                                    this.clear_system_origins();
+                                    this.pending_scroll_to_selection = true;
                                     this.refresh_app_menus(cx);
                                     if this.authoring_mode != AuthoringMode::VimStep {
                                         this.ribbon_open = true;
@@ -925,22 +926,23 @@ impl TacetStudio {
                                 }),
                             )
                             .child(ScoreSystemElement {
-                                system: sys,
+                                system: sys.clone(),
                                 font_theme: page.font_theme,
                                 palette,
                                 px_per_sp: page.pt_per_sp * preview_scale,
                                 active_measure_frame: None,
                                 selected_measure_frames: Vec::new(),
                                 active_note_id: None,
-                                playback_cursor_sp: None,
+                                playback_cursor_sp: sys_cursor,
                                 ghost_note: None,
                                 drag_pitch_badge: None,
-                                system_bounds_sink: preview_sink.clone(),
+                                system_bounds_sink: self.system_origins.clone(),
                             })
                     })
                     .collect();
 
                 div()
+                    .flex_none()
                     .w(page_w)
                     .min_h(page_h)
                     .p(px(page.margin_pt * preview_scale))
@@ -1011,6 +1013,7 @@ impl TacetStudio {
     pub(super) fn toggle_source_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.source_view_mode = !self.source_view_mode;
         self.source_editing_active = false;
+        self.clear_system_origins();
         if self.source_view_mode {
             window.focus(&self.canvas_focus, cx);
         } else if self.ribbon_open && self.authoring_mode != AuthoringMode::VimStep {

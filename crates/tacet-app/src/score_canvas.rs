@@ -155,11 +155,14 @@ impl Element for ScoreSystemElement {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         _window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
+        if let Ok(mut map) = self.system_bounds_sink.lock() {
+            map.insert(self.system.system_idx, bounds);
+        }
     }
 
     fn paint(
