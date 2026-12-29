@@ -252,6 +252,59 @@ empty_tuplet = "空の連符です：'{}' には少なくとも 1 つの音符�
 wasm_plugin_fuel_exhausted = "WASM プラグイン '{plugin}' が実行上限に達したため安全に停止しました"
 wasm_plugin_trap = "WASM プラグイン '{plugin}' でエラーが発生しました：{reason}"
 
+[workbench]
+close_tab = "閉じる"
+close_others = "他のタブを閉じる"
+close_right = "右側のタブを閉じる"
+close_saved = "保存済みのタブを閉じる"
+close_all = "すべて閉じる"
+pin_tab = "タブを固定"
+unpin_tab = "固定を解除"
+keep_preview_open = "開いたままにする"
+reopen_closed_tab = "閉じたタブを再度開く"
+copy_path = "パスをコピー"
+copy_relative_path = "相対パスをコピー"
+split_right = "右に分割"
+split_down = "下に分割"
+close_split_pane = "分割ペインを閉じる"
+focus_next_pane = "アクティブペインを切替"
+badge_pinned = "固定"
+badge_preview = "プレビュー"
+badge_unsaved = "未保存"
+notice_tab_pinned = "固定タブです（固定を解除してから ⌘W で閉じてください）"
+notice_path_copied = "ファイルパスをコピーしました"
+all_open_tabs = "開いているすべてのタブ"
+quick_open_action = "ファイル・タブをクイックオープン…"
+go_to_measure_action = "小節へ移動…"
+go_to_symbol_action = "パート・練習記号へ移動…"
+find_in_score_action = "スコア内を検索…"
+quick_open_placeholder = "タブやファイルを検索（: 小節、@ パート/記号、> コマンド）"
+go_to_measure_hint = "小節番号を入力（例: :38 または :38.2）"
+go_to_symbol_hint = "パート、リハーサルマーク、反復記号を絞り込み"
+badge_open_tab = "開いている"
+badge_workspace_file = "フォルダ"
+badge_recent_file = "最近"
+badge_part = "パート"
+badge_rehearsal = "記号"
+badge_measure = "小節"
+find_placeholder = "歌詞・コード・練習記号・小節を検索…"
+find_no_results = "一致なし"
+breadcrumb_root = "ワークスペース"
+layout_continuous = "連続"
+layout_a4 = "A4"
+layout_source = "ソース"
+builtin_piano_short = "ピアノ"
+open_folder = "フォルダを開く…"
+close_folder = "フォルダを閉じる"
+refresh_folder = "フォルダを更新"
+workspace_folder_section = "ワークスペース"
+no_folder_open = "スコアフォルダを開く…"
+notice_disk_reloaded = "ディスクから {name} を自動再読み込みしました"
+disk_conflict_modified = "外部でファイルが変更されました"
+disk_conflict_deleted = "ディスク上のファイルが削除または移動されました"
+disk_reload_btn = "ディスクから再読み込み"
+disk_keep_btn = "現在の変更を保持"
+
 [[manual]]
 number = "第 1 章"
 title = "設計思想とミニマルワークスペース"
@@ -401,7 +454,7 @@ table = [
     [".svg（独立ベクター浄書）", "⌘E で書き出し。すべての SMuFL 音符グリフをベクターパス化するため、フォント未導入環境でも鮮明に表示できます。"],
     [".musicxml / .mxl（MusicXML 4.0）", "⌘O 双方向読み込み・圧縮 .mxl 書き出しに対応（Finale/Sibelius/MuseScore 互換）。"],
     [".mid / .midi（標準 MIDI）", "Format 0/1 書き出しおよび 2/3 連符自動クオンタイズ読み込み。"],
-    [".pdf（複数ページ A4 ベクター）", "⌘P または --export-pdf で Flate 圧縮 SMuFL ベクター＋システム CJK 輪郭の PDF を生成。⌥⌘P でアプリ内 A4 ページプレビュー。"],
+    [".pdf（複数ページ A4 ベクター）", "⌃⌘P または --export-pdf で Flate 圧縮 SMuFL ベクター＋システム CJK 輪郭の PDF を生成。⌥⌘P でアプリ内 A4 ページプレビュー。"],
     [".wav と .sf2（音声・SoundFont）", "⌥⌘W または --export-wav で 16-bit ステレオ WAV 書き出し。再生メニューから .sf2 音源読み込み・内蔵ピアノ復帰に対応。"],
 ]
 code_example = """# 指定スコアを開く / 表示言語を指定して起動（zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE）
@@ -426,16 +479,19 @@ subtitle = "すべてのコマンドは macOS ネイティブメニューバー�
 [[manual.sections]]
 heading = "ファイルとタブ"
 table = [
-    ["⌘N / ⌘T", "新規空白スコアタブを作成"],
-    ["⌘O", ".tacet / .abc ファイルを開く（既に開いている場合は自動フォーカス）"],
+    ["⌘N / ⌘T / ⇧⌘T", "新規空白スコアタブを作成 / 閉じたタブを再度開く"],
+    ["⌘O / ⌥⌘O", "スコアファイルを開く / ワークスペースフォルダを開く"],
+    ["⌘P / ⌘G / ⇧⌘O", "クイックオープン / 小節へ移動 (:) / パート・記号へ移動 (@)"],
+    ["⌘F", "歌詞・コード・記号・音型をスコア内検索"],
+    ["⌘\\ / ⇧⌘\\ / ⌥⌘\\", "右に分割 / 下に分割 / 分割を閉じる（同一スコア同期表示）"],
     ["⌘S / ⇧⌘S", "保存 / 別名で保存…"],
     ["⌘E / ⇧⌘E", "ベクター SVG 書き出し / ABC 書き出し"],
-    ["⌘P / ⌥⌘P", "ベクター PDF 書き出し / A4 ページプレビュー切替"],
+    ["⌃⌘P / ⌥⌘P", "ベクター PDF 書き出し / A4 ページプレビュー切替"],
     ["⌥⌘W", "16-bit ステレオ WAV 書き出し"],
-    ["⌥⌘R", "現在のファイルを Finder で表示"],
-    ["⌘W", "現在のタブを閉じる"],
-    ["⌃Tab / ⇧⌘]", "次のタブへ切り替え"],
-    ["⌃⇧Tab / ⇧⌘[", "前のタブへ切り替え"],
+    ["⌥⌘R / ⌥⌘C", "Finder で表示 / ファイルパスをコピー"],
+    ["⌘W", "現在のタブを閉じる（固定タブは保護）"],
+    ["⌃Tab / ⌃⇧Tab", "最近使用した順 (MRU) でタブを切り替え"],
+    ["⇧⌘] / ⇧⌘[", "並び順で次 / 前のタブへ切り替え"],
     ["⌘1 – ⌘9", "1〜9 番目のタブへ移動（⌘9 は末尾タブ）"],
 ]
 
@@ -445,7 +501,7 @@ table = [
     ["⌘Z / ⇧⌘Z (⌘Y)", "取り消す / やり直す"],
     ["⌘I", "タイトル・作曲者・テンポをその場で編集"],
     ["⇧⌘M / ⇧⌘⌫", "末尾に小節を追加 / 末尾の小節を削除"],
-    ["⇧⌘P / ⌥⇧⌘⌫", "大譜表パート追加 / 末尾パート削除"],
+    ["⌥⇧⌘P / ⌥⇧⌘⌫", "大譜表パート追加 / 末尾パート削除"],
     ["⌃⌥C / ⌥V", "音部記号切替（ト音/ヘ音/ハ音、クリックでも可） / 声部 1–2 切替"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "全小節選択 / コピー / 切り取り / 貼り付け（Shift+クリック / Shift+←→）"],
     ["⌘L", "インライン歌詞入力バー開閉（CJK は 1 文字ずつ自動配置）"],

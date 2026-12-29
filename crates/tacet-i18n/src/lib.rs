@@ -427,6 +427,61 @@ pub struct ManualChapter {
     pub sections: Vec<ManualSection>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct WorkbenchLabels {
+    pub close_tab: String,
+    pub close_others: String,
+    pub close_right: String,
+    pub close_saved: String,
+    pub close_all: String,
+    pub pin_tab: String,
+    pub unpin_tab: String,
+    pub keep_preview_open: String,
+    pub reopen_closed_tab: String,
+    pub copy_path: String,
+    pub copy_relative_path: String,
+    pub split_right: String,
+    pub split_down: String,
+    pub close_split_pane: String,
+    pub focus_next_pane: String,
+    pub badge_pinned: String,
+    pub badge_preview: String,
+    pub badge_unsaved: String,
+    pub notice_tab_pinned: String,
+    pub notice_path_copied: String,
+    pub all_open_tabs: String,
+    pub quick_open_action: String,
+    pub go_to_measure_action: String,
+    pub go_to_symbol_action: String,
+    pub find_in_score_action: String,
+    pub quick_open_placeholder: String,
+    pub go_to_measure_hint: String,
+    pub go_to_symbol_hint: String,
+    pub badge_open_tab: String,
+    pub badge_workspace_file: String,
+    pub badge_recent_file: String,
+    pub badge_part: String,
+    pub badge_rehearsal: String,
+    pub badge_measure: String,
+    pub find_placeholder: String,
+    pub find_no_results: String,
+    pub breadcrumb_root: String,
+    pub layout_continuous: String,
+    pub layout_a4: String,
+    pub layout_source: String,
+    pub builtin_piano_short: String,
+    pub open_folder: String,
+    pub close_folder: String,
+    pub refresh_folder: String,
+    pub workspace_folder_section: String,
+    pub no_folder_open: String,
+    pub notice_disk_reloaded: String,
+    pub disk_conflict_modified: String,
+    pub disk_conflict_deleted: String,
+    pub disk_reload_btn: String,
+    pub disk_keep_btn: String,
+}
+
 /// Complete, strongly-typed translation bundle deserialized from `locales/<code >.toml`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LocaleBundle {
@@ -439,6 +494,7 @@ pub struct LocaleBundle {
     pub dialogs: DialogLabels,
     pub templates: MessageTemplates,
     pub diagnostics: DiagnosticTemplates,
+    pub workbench: WorkbenchLabels,
     pub manual: Vec<ManualChapter>,
 }
 
@@ -636,6 +692,10 @@ impl LocaleBundle {
         )
     }
 
+    pub fn notice_disk_reloaded(&self, name: &str) -> String {
+        render_template(&self.workbench.notice_disk_reloaded, &[("name", name)])
+    }
+
     /// Formats a language-neutral `DiagnosticKind` from `tacet-authoring-api` into this locale.
     pub fn format_diagnostic(&self, kind: &DiagnosticKind) -> String {
         let d = &self.diagnostics;
@@ -807,6 +867,66 @@ mod tests {
             assert!(!b.sidebar.templates.is_empty());
             assert!(!b.modes.lily.is_empty());
             assert!(!b.dialogs.cancel.is_empty());
+            let wb = &b.workbench;
+            for (k, v) in [
+                ("close_tab", &wb.close_tab),
+                ("close_others", &wb.close_others),
+                ("close_right", &wb.close_right),
+                ("close_saved", &wb.close_saved),
+                ("close_all", &wb.close_all),
+                ("pin_tab", &wb.pin_tab),
+                ("unpin_tab", &wb.unpin_tab),
+                ("keep_preview_open", &wb.keep_preview_open),
+                ("reopen_closed_tab", &wb.reopen_closed_tab),
+                ("copy_path", &wb.copy_path),
+                ("copy_relative_path", &wb.copy_relative_path),
+                ("split_right", &wb.split_right),
+                ("split_down", &wb.split_down),
+                ("close_split_pane", &wb.close_split_pane),
+                ("focus_next_pane", &wb.focus_next_pane),
+                ("badge_pinned", &wb.badge_pinned),
+                ("badge_preview", &wb.badge_preview),
+                ("badge_unsaved", &wb.badge_unsaved),
+                ("notice_tab_pinned", &wb.notice_tab_pinned),
+                ("notice_path_copied", &wb.notice_path_copied),
+                ("all_open_tabs", &wb.all_open_tabs),
+                ("quick_open_action", &wb.quick_open_action),
+                ("go_to_measure_action", &wb.go_to_measure_action),
+                ("go_to_symbol_action", &wb.go_to_symbol_action),
+                ("find_in_score_action", &wb.find_in_score_action),
+                ("quick_open_placeholder", &wb.quick_open_placeholder),
+                ("go_to_measure_hint", &wb.go_to_measure_hint),
+                ("go_to_symbol_hint", &wb.go_to_symbol_hint),
+                ("badge_open_tab", &wb.badge_open_tab),
+                ("badge_workspace_file", &wb.badge_workspace_file),
+                ("badge_recent_file", &wb.badge_recent_file),
+                ("badge_part", &wb.badge_part),
+                ("badge_rehearsal", &wb.badge_rehearsal),
+                ("badge_measure", &wb.badge_measure),
+                ("find_placeholder", &wb.find_placeholder),
+                ("find_no_results", &wb.find_no_results),
+                ("breadcrumb_root", &wb.breadcrumb_root),
+                ("layout_continuous", &wb.layout_continuous),
+                ("layout_a4", &wb.layout_a4),
+                ("layout_source", &wb.layout_source),
+                ("builtin_piano_short", &wb.builtin_piano_short),
+                ("open_folder", &wb.open_folder),
+                ("close_folder", &wb.close_folder),
+                ("refresh_folder", &wb.refresh_folder),
+                ("workspace_folder_section", &wb.workspace_folder_section),
+                ("no_folder_open", &wb.no_folder_open),
+                ("notice_disk_reloaded", &wb.notice_disk_reloaded),
+                ("disk_conflict_modified", &wb.disk_conflict_modified),
+                ("disk_conflict_deleted", &wb.disk_conflict_deleted),
+                ("disk_reload_btn", &wb.disk_reload_btn),
+                ("disk_keep_btn", &wb.disk_keep_btn),
+            ] {
+                assert!(
+                    !v.trim().is_empty(),
+                    "empty workbench label '{k}' in {}",
+                    loc.code()
+                );
+            }
 
             // Verify every parameterized template leaves zero unreplaced `{...}` braces.
             let rendered_templates = [
@@ -827,6 +947,7 @@ mod tests {
                 b.notice_synth_loaded("DLSMusicDevice"),
                 b.notice_synth_fallback(),
                 b.notice_error("Save", "disk full"),
+                b.notice_disk_reloaded("etude.tacet"),
             ];
             for s in rendered_templates {
                 assert!(!s.is_empty(), "empty rendered template in {}", loc.code());

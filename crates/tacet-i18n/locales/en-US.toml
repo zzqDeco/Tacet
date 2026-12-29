@@ -252,6 +252,59 @@ empty_tuplet = "Empty tuplet: '{}' requires at least one note"
 wasm_plugin_fuel_exhausted = "WASM dialect plugin '{plugin}' exceeded its fuel budget and was stopped safely"
 wasm_plugin_trap = "WASM dialect plugin '{plugin}' trapped: {reason}"
 
+[workbench]
+close_tab = "Close"
+close_others = "Close Others"
+close_right = "Close to the Right"
+close_saved = "Close Saved"
+close_all = "Close All"
+pin_tab = "Pin Tab"
+unpin_tab = "Unpin Tab"
+keep_preview_open = "Keep Open"
+reopen_closed_tab = "Reopen Closed Tab"
+copy_path = "Copy Path"
+copy_relative_path = "Copy Relative Path"
+split_right = "Split Right"
+split_down = "Split Down"
+close_split_pane = "Close Split Pane"
+focus_next_pane = "Switch Active Pane"
+badge_pinned = "Pinned"
+badge_preview = "Preview"
+badge_unsaved = "Unsaved"
+notice_tab_pinned = "Tab is pinned — unpin before closing with ⌘W"
+notice_path_copied = "Copied file path"
+all_open_tabs = "All Open Tabs"
+quick_open_action = "Quick Open File or Tab…"
+go_to_measure_action = "Go to Measure…"
+go_to_symbol_action = "Go to Part or Rehearsal…"
+find_in_score_action = "Find in Score…"
+quick_open_placeholder = "Search tabs or files (: measure, @ part/rehearsal, > command)"
+go_to_measure_hint = "Type measure number (e.g. :38 or :38.2)"
+go_to_symbol_hint = "Filter parts, rehearsal marks, or navigation jumps"
+badge_open_tab = "Open"
+badge_workspace_file = "Workspace"
+badge_recent_file = "Recent"
+badge_part = "Part"
+badge_rehearsal = "Mark"
+badge_measure = "Bar"
+find_placeholder = "Find lyrics, chords, rehearsal marks, or bar…"
+find_no_results = "No results"
+breadcrumb_root = "Workspace"
+layout_continuous = "Continuous"
+layout_a4 = "A4"
+layout_source = "Source"
+builtin_piano_short = "Piano"
+open_folder = "Open Folder…"
+close_folder = "Close Folder"
+refresh_folder = "Refresh Folder"
+workspace_folder_section = "Workspace Folder"
+no_folder_open = "Open Score Folder…"
+notice_disk_reloaded = "Reloaded {name} from disk"
+disk_conflict_modified = "File changed on disk outside Tacet"
+disk_conflict_deleted = "File was deleted or moved on disk"
+disk_reload_btn = "Reload from Disk"
+disk_keep_btn = "Keep My Changes"
+
 [[manual]]
 number = "Chapter 1"
 title = "Philosophy & Minimalist Workspace"
@@ -401,7 +454,7 @@ table = [
     [".svg (Vector Engraving)", "Export via ⌘E with embedded SMuFL vector paths—renders sharply anywhere without installing music fonts."],
     [".musicxml / .mxl (MusicXML 4.0)", "Bidirectional import (⌘O) and export including compressed .mxl packages for Finale/Sibelius/MuseScore."],
     [".mid / .midi (Standard MIDI)", "Format 0/1 export and smart binary/triplet quantized import."],
-    [".pdf (Paginated Vector A4)", "Export via ⌘P or --export-pdf with Flate-compressed SMuFL vectors, Type1 serif text, and system CJK outlines. Toggle in-app A4 preview with ⌥⌘P."],
+    [".pdf (Paginated Vector A4)", "Export via ⌃⌘P or --export-pdf with Flate-compressed SMuFL vectors, Type1 serif text, and system CJK outlines. Toggle in-app A4 preview with ⌥⌘P."],
     [".wav & .sf2 (Audio & SoundFont)", "Offline 16-bit stereo WAV export via ⌥⌘W or --export-wav; load custom .sf2 SoundFonts or reset to built-in piano from the Playback menu."],
 ]
 code_example = """# Launch with a score file or explicit locale (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
@@ -426,16 +479,19 @@ subtitle = "Every command is also available from the native macOS Menu Bar"
 [[manual.sections]]
 heading = "Files & Tabs"
 table = [
-    ["⌘N / ⌘T", "New blank score tab"],
-    ["⌘O", "Open .tacet / .abc file (deduplicates already-open tabs)"],
+    ["⌘N / ⌘T / ⇧⌘T", "New blank score tab / Reopen closed tab"],
+    ["⌘O / ⌥⌘O", "Open score file / Open workspace folder"],
+    ["⌘P / ⌘G / ⇧⌘O", "Quick Open / Go to Measure (:) / Go to Part or Rehearsal (@)"],
+    ["⌘F", "Find lyrics, chords, marks, or notes in active score"],
+    ["⌘\\ / ⇧⌘\\ / ⌥⌘\\", "Split Right / Split Down / Close Split Pane (live shared buffer)"],
     ["⌘S / ⇧⌘S", "Save / Save As…"],
     ["⌘E / ⇧⌘E", "Export Vector SVG / Export ABC"],
-    ["⌘P / ⌥⌘P", "Export Vector PDF / Toggle Paginated A4 Preview"],
+    ["⌃⌘P / ⌥⌘P", "Export Vector PDF / Toggle Paginated A4 Preview"],
     ["⌥⌘W", "Export 16-bit Stereo WAV"],
-    ["⌥⌘R", "Reveal active file in Finder"],
-    ["⌘W", "Close active tab"],
-    ["⌃Tab / ⇧⌘]", "Next open tab"],
-    ["⌃⇧Tab / ⇧⌘[", "Previous open tab"],
+    ["⌥⌘R / ⌥⌘C", "Reveal active file in Finder / Copy file path"],
+    ["⌘W", "Close active tab (pinned tabs are protected)"],
+    ["⌃Tab / ⌃⇧Tab", "Switch tabs in Most-Recently-Used (MRU) order"],
+    ["⇧⌘] / ⇧⌘[", "Next / Previous tab in strip order"],
     ["⌘1 – ⌘9", "Jump to tab 1–9 (⌘9 selects last tab)"],
 ]
 
@@ -445,7 +501,7 @@ table = [
     ["⌘Z / ⇧⌘Z (⌘Y)", "Undo / Redo"],
     ["⌘I", "Edit score title, composer, and tempo inline"],
     ["⇧⌘M / ⇧⌘⌫", "Append empty measure / Delete last measure"],
-    ["⇧⌘P / ⌥⇧⌘⌫", "Add Grand Staff part / Remove last staff part"],
+    ["⌥⇧⌘P / ⌥⇧⌘⌫", "Add Grand Staff part / Remove last staff part"],
     ["⌃⌥C / ⌥V", "Cycle clef (Treble/Bass/Alto, or click clef) / Switch Voice 1–2"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "Select all / Copy / Cut / Paste measures (Shift+Click & Shift+←/→)"],
     ["⌘L", "Toggle inline lyric entry ribbon (auto-splits CJK characters)"],

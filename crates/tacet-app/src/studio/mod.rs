@@ -5,9 +5,11 @@ mod file_ops;
 mod manual_view;
 mod menus;
 mod palette;
+mod tabs_ui;
 mod views;
 
 pub use actions::*;
+pub use tabs_ui::OpenTabMode;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -113,6 +115,13 @@ pub struct TacetStudio {
     pub(crate) active_tab_idx: usize,
     pub(super) next_tab_id: u64,
     pub(super) next_untitled_num: u32,
+    pub(crate) tab_strip_scroll_handle: ScrollHandle,
+    pub(crate) hovered_tab_id: Option<u64>,
+    pub(crate) tab_drag_over: Option<(u64, bool)>,
+    pub(crate) tab_context_menu: Option<tabs_ui::TabContextMenuState>,
+    pub(crate) tab_overflow_open: Option<usize>,
+    pub(crate) closed_tabs: Vec<tabs_ui::ClosedTabEntry>,
+    pub(crate) mru_tab_ids: Vec<u64>,
 
     pub(super) registry: DialectRegistry,
     pub(crate) authoring_mode: AuthoringMode,
@@ -417,6 +426,13 @@ impl TacetStudio {
             active_tab_idx: restored.active_tab_idx,
             next_tab_id: restored.next_tab_id,
             next_untitled_num: restored.next_untitled_num,
+            tab_strip_scroll_handle: ScrollHandle::new(),
+            hovered_tab_id: None,
+            tab_drag_over: None,
+            tab_context_menu: None,
+            tab_overflow_open: None,
+            closed_tabs: Vec::new(),
+            mru_tab_ids: Vec::new(),
             registry,
             authoring_mode,
             downstream_compensation,
@@ -473,6 +489,13 @@ impl TacetStudio {
         for tab in &mut studio.tabs {
             Self::clamp_tab_selection(tab);
         }
+        if saved_session.is_some() {
+            studio.load_active_tab_view_state();
+        } else {
+            studio.save_active_tab_view_state();
+        }
+        let active_id = studio.active_tab().id;
+        studio.record_mru_tab(active_id);
         let restored_scroll_y = studio.active_tab().scroll_offset_y;
         studio
             .score_scroll_handle
@@ -579,6 +602,7 @@ impl TacetStudio {
         self.prefs.notation_view = self.notation_view.pref_key().to_owned();
 
         self.save_active_tab_scroll();
+        self.save_active_tab_view_state();
         if let Some(w) = window {
             self.last_window_bounds = Some(PersistedWindowBounds::from_gpui(w.window_bounds()));
         }
@@ -609,6 +633,18 @@ impl TacetStudio {
                 active_preset: tab.active_preset.map(|p| p.pref_key().to_owned()),
                 is_dirty: dirty,
                 has_snapshot,
+                is_pinned: tab.is_pinned,
+                is_preview: tab.is_preview,
+                pane_idx: tab.pane_idx,
+                buffer_group_id: Some(tab.buffer_group_id),
+                notation_view: Some(tab.view.notation_view.pref_key().to_owned()),
+                page_view_mode: Some(tab.view.page_view_mode),
+                source_view_mode: Some(tab.view.source_view_mode),
+                concert_pitch_mode: Some(tab.view.concert_pitch_mode),
+                px_per_sp: Some(tab.view.px_per_sp),
+                authoring_mode: Some(tab.view.authoring_mode.pref_key().to_owned()),
+                lyrics_mode: Some(tab.view.lyrics_mode),
+                active_lyric_verse: Some(tab.view.active_lyric_verse.max(1)),
                 part_idx: tab.selection.part_idx,
                 measure_idx: tab.selection.measure_idx,
                 voice_idx: tab.selection.voice_idx,
@@ -2339,7 +2375,41 @@ impl Render for TacetStudio {
             }))
             .on_action(cx.listener(|this, _: &CloseTabAction, window, cx| {
                 let idx = this.active_tab_idx;
-                this.request_close_tab(idx, window, cx);
+                this.request_close_tab_interactive(idx, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReopenClosedTabAction, window, cx| {
+                this.reopen_closed_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MruNextTabAction, window, cx| {
+                this.switch_mru_tab(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MruPrevTabAction, window, cx| {
+                this.switch_mru_tab(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PinActiveTabAction, window, cx| {
+                let tab_id = this.active_tab().id;
+                this.toggle_pin_tab(tab_id, window, cx);
+                this.refresh_app_menus(cx);
+            }))
+            .on_action(cx.listener(|this, _: &KeepPreviewTabOpenAction, _, cx| {
+                let tab_id = this.active_tab().id;
+                this.keep_preview_tab_open(tab_id, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseOtherTabsAction, window, cx| {
+                let tab_id = this.active_tab().id;
+                this.close_other_tabs(tab_id, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseSavedTabsAction, window, cx| {
+                let pane_idx = this.active_tab().pane_idx;
+                this.close_saved_tabs(pane_idx, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTabsToRightAction, window, cx| {
+                let tab_id = this.active_tab().id;
+                this.close_tabs_to_right(tab_id, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyActivePathAction, _, cx| {
+                let tab_id = this.active_tab().id;
+                this.copy_tab_path(tab_id, cx);
             }))
             .on_action(cx.listener(|this, _: &NextTabAction, window, cx| {
                 this.next_tab(window, cx);
@@ -2588,6 +2658,9 @@ impl Render for TacetStudio {
                             .overflow_scroll()
                             .track_scroll(&self.score_scroll_handle)
                             .p_6()
+                            .on_drop(cx.listener(|this, ext: &gpui::ExternalPaths, window, cx| {
+                                this.handle_external_paths_drop(ext.paths(), window, cx);
+                            }))
                             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                                 if this.hover_ghost.is_some() && this.active_drag.is_none() {
                                     let inside_any = this
@@ -2628,6 +2701,14 @@ impl Render for TacetStudio {
             // Unified Command Palette (`⌘K` / `/`)
             .when(self.palette_open, |el| {
                 el.child(self.render_command_palette(cx))
+            })
+            // Floating Tab Context Menu (Right-click on any tab pill)
+            .when(self.tab_context_menu.is_some(), |el| {
+                el.child(self.render_tab_context_menu(window, cx))
+            })
+            // All-Open-Tabs Overflow Picker (`▾` on tab strip right edge)
+            .when(self.tab_overflow_open.is_some(), |el| {
+                el.child(self.render_tab_overflow_popover(cx))
             })
     }
 }

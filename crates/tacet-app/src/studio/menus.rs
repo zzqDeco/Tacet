@@ -78,7 +78,23 @@ impl TacetStudio {
                 MenuItem::action(b.actions.export_abc.as_str(), ExportAbcAction),
                 MenuItem::separator(),
                 MenuItem::action(b.actions.reveal_in_finder.as_str(), RevealInFinderAction),
+                MenuItem::action(b.workbench.copy_path.as_str(), CopyActivePathAction),
+                MenuItem::separator(),
+                MenuItem::action(
+                    if self.active_tab().is_pinned {
+                        b.workbench.unpin_tab.as_str()
+                    } else {
+                        b.workbench.pin_tab.as_str()
+                    },
+                    PinActiveTabAction,
+                ),
+                MenuItem::action(
+                    b.workbench.reopen_closed_tab.as_str(),
+                    ReopenClosedTabAction,
+                ),
                 MenuItem::action(b.actions.close_tab.as_str(), CloseTabAction),
+                MenuItem::action(b.workbench.close_others.as_str(), CloseOtherTabsAction),
+                MenuItem::action(b.workbench.close_saved.as_str(), CloseSavedTabsAction),
             ]),
             Menu::new(b.menus.edit.as_str()).items([
                 MenuItem::os_action(b.actions.undo.as_str(), UndoAction, OsAction::Undo),

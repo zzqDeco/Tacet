@@ -1,5 +1,6 @@
 //! Per-tab document state with canonical content-hash dirty tracking for Tacet's multi-tab editor.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -8,7 +9,7 @@ use tacet_engraving::{EngravedPage, EngravedScore, IncrementalEngraveCache, Nota
 use tacet_i18n::{bundle, Locale};
 use tacet_ir::{DirtySummary, DocumentHistory, ScoreDocument, ScoreTransaction};
 
-use crate::studio::SamplePreset;
+use crate::studio::{AuthoringMode, SamplePreset};
 use crate::theme::StudioTheme;
 
 /// Computes a fast, zero-allocation deterministic content fingerprint for dirty-state detection.
@@ -39,6 +40,34 @@ pub type PaginatedCacheEntry = (
     Arc<Vec<EngravedPage>>,
 );
 
+/// Per-tab / per-pane independent view and authoring presentation settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabViewConfig {
+    pub notation_view: NotationViewMode,
+    pub page_view_mode: bool,
+    pub source_view_mode: bool,
+    pub concert_pitch_mode: bool,
+    pub px_per_sp: f32,
+    pub authoring_mode: AuthoringMode,
+    pub lyrics_mode: bool,
+    pub active_lyric_verse: u8,
+}
+
+impl Default for TabViewConfig {
+    fn default() -> Self {
+        Self {
+            notation_view: NotationViewMode::Staff,
+            page_view_mode: false,
+            source_view_mode: false,
+            concert_pitch_mode: false,
+            px_per_sp: 11.5,
+            authoring_mode: AuthoringMode::LilyRelative,
+            lyrics_mode: false,
+            active_lyric_verse: 1,
+        }
+    }
+}
+
 /// Self-contained document tab inside `TacetStudio`.
 pub struct EditorTab {
     pub id: u64,
@@ -46,9 +75,14 @@ pub struct EditorTab {
     pub doc_revision: u64,
     pub saved_fingerprint: u64,
     pub current_fingerprint: u64,
-    history: DocumentHistory,
+    pub(crate) history: DocumentHistory,
     pub file_path: Option<PathBuf>,
     pub untitled_num: Option<u32>,
+    pub is_pinned: bool,
+    pub is_preview: bool,
+    pub pane_idx: usize,
+    pub buffer_group_id: u64,
+    pub view: TabViewConfig,
     pub selection: ScoreSelection,
     pub range_anchor: Option<usize>,
     pub inline_session: Option<InlineSessionState>,
@@ -80,6 +114,11 @@ impl EditorTab {
             history: DocumentHistory::default(),
             file_path: None,
             untitled_num: Some(untitled_num),
+            is_pinned: false,
+            is_preview: false,
+            pane_idx: 0,
+            buffer_group_id: id,
+            view: TabViewConfig::default(),
             selection: ScoreSelection::default(),
             range_anchor: None,
             inline_session: None,
@@ -112,6 +151,11 @@ impl EditorTab {
             history: DocumentHistory::default(),
             file_path,
             untitled_num: None,
+            is_pinned: false,
+            is_preview: false,
+            pane_idx: 0,
+            buffer_group_id: id,
+            view: TabViewConfig::default(),
             selection: ScoreSelection::default(),
             range_anchor: None,
             inline_session: None,
@@ -176,6 +220,7 @@ impl EditorTab {
             .history
             .apply_coalesced(&mut self.document, tx, coalesce_key)
         {
+            self.is_preview = false;
             self.record_dirty_summary(&summary);
             true
         } else {
@@ -219,6 +264,7 @@ impl EditorTab {
             self.untitled_num = None;
             self.active_preset = None;
         }
+        self.is_preview = false;
         self.current_fingerprint = compute_doc_fingerprint(&self.document);
         self.saved_fingerprint = self.current_fingerprint;
     }
@@ -272,6 +318,84 @@ impl EditorTab {
             format!("{trimmed}.{ext}")
         }
     }
+}
+
+/// Computes display titles for `tabs`, automatically appending minimal distinguishing parent
+/// directory suffixes when two or more file-backed tabs share the exact same filename
+/// (e.g. `etude.tacet — draft` vs `etude.tacet — final`).
+pub fn compute_disambiguated_tab_titles(tabs: &[EditorTab], locale: Locale) -> Vec<String> {
+    let base_titles: Vec<String> = tabs.iter().map(|t| t.tab_title(locale)).collect();
+    let mut by_title: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (idx, tab) in tabs.iter().enumerate() {
+        if tab.file_path.is_some() {
+            by_title
+                .entry(base_titles[idx].as_str())
+                .or_default()
+                .push(idx);
+        }
+    }
+
+    let mut out = base_titles.clone();
+    for indices in by_title.values() {
+        // Deduplicate identical canonical/path strings (e.g. split views of the same file)
+        // so splitting one file into two panes does not needlessly disambiguate against itself.
+        let mut distinct_paths: Vec<&PathBuf> = Vec::new();
+        for &idx in indices {
+            if let Some(p) = tabs[idx].file_path.as_ref() {
+                if !distinct_paths.contains(&p) {
+                    distinct_paths.push(p);
+                }
+            }
+        }
+        if distinct_paths.len() < 2 {
+            continue;
+        }
+
+        let mut chosen_depth = 1usize;
+        for depth in 1..=3 {
+            let mut seen = std::collections::HashSet::new();
+            let mut all_unique = true;
+            for path in &distinct_paths {
+                let suffix = ancestor_suffix(path, depth);
+                if !seen.insert(suffix) {
+                    all_unique = false;
+                    break;
+                }
+            }
+            chosen_depth = depth;
+            if all_unique {
+                break;
+            }
+        }
+
+        for &idx in indices {
+            if let Some(path) = tabs[idx].file_path.as_ref() {
+                let suffix = ancestor_suffix(path, chosen_depth);
+                if !suffix.is_empty() {
+                    out[idx] = format!("{} — {suffix}", base_titles[idx]);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn ancestor_suffix(path: &std::path::Path, depth: usize) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = path.parent();
+    while parts.len() < depth {
+        let Some(dir) = cur else {
+            break;
+        };
+        if let Some(name) = dir.file_name().and_then(|s| s.to_str()) {
+            if !name.is_empty() {
+                parts.push(name.to_owned());
+            }
+        }
+        cur = dir.parent();
+    }
+    parts.reverse();
+    parts.join("/")
 }
 
 #[cfg(test)]
@@ -417,5 +541,65 @@ mod tests {
             &mut tab.incremental_cache,
         );
         assert_eq!(visual_digest(&inc_restored), baseline_digest);
+    }
+
+    #[test]
+    fn disambiguates_duplicate_filenames_and_promotes_preview_on_edit() {
+        let mut t1 = EditorTab::from_document(
+            1,
+            ScoreDocument::sample_ode_to_joy(),
+            Some(PathBuf::from("/scores/draft/etude.tacet")),
+            None,
+        );
+        t1.is_preview = true;
+        let t2 = EditorTab::from_document(
+            2,
+            ScoreDocument::sample_ode_to_joy(),
+            Some(PathBuf::from("/scores/final/etude.tacet")),
+            None,
+        );
+        let t3 = EditorTab::from_document(
+            3,
+            ScoreDocument::sample_ode_to_joy(),
+            Some(PathBuf::from("/scores/unique.tacet")),
+            None,
+        );
+
+        let titles = compute_disambiguated_tab_titles(&[t1, t2, t3], Locale::EnUs);
+        assert_eq!(titles[0], "etude.tacet — draft");
+        assert_eq!(titles[1], "etude.tacet — final");
+        assert_eq!(titles[2], "unique.tacet");
+
+        // Deeper ancestor collision resolves cleanly at depth 2.
+        let d1 = EditorTab::from_document(
+            4,
+            ScoreDocument::sample_ode_to_joy(),
+            Some(PathBuf::from("/work/v1/piano/score.tacet")),
+            None,
+        );
+        let d2 = EditorTab::from_document(
+            5,
+            ScoreDocument::sample_ode_to_joy(),
+            Some(PathBuf::from("/work/v2/piano/score.tacet")),
+            None,
+        );
+        let deep = compute_disambiguated_tab_titles(&[d1, d2], Locale::EnUs);
+        assert_eq!(deep[0], "score.tacet — v1/piano");
+        assert_eq!(deep[1], "score.tacet — v2/piano");
+
+        // Preview tab promotes automatically on first edit transaction.
+        let mut preview_tab = EditorTab::from_document(
+            6,
+            ScoreDocument::sample_ode_to_joy(),
+            Some(PathBuf::from("/scores/preview.tacet")),
+            None,
+        );
+        preview_tab.is_preview = true;
+        assert!(preview_tab.apply_transaction(ScoreTransaction::new(
+            "Append bar",
+            EditOrigin::CanvasInteraction,
+            vec![ScoreOp::AppendEmptyMeasure],
+        )));
+        assert!(!preview_tab.is_preview);
     }
 }

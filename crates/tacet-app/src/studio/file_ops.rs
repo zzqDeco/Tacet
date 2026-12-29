@@ -13,6 +13,7 @@ use crate::tab::EditorTab;
 use crate::theme::StudioTheme;
 
 use super::actions::*;
+use super::tabs_ui::OpenTabMode;
 use super::TacetStudio;
 
 impl TacetStudio {
@@ -22,6 +23,7 @@ impl TacetStudio {
 
     pub(crate) fn new_blank_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_active_tab_scroll();
+        self.save_active_tab_view_state();
         self.audio.stop();
         self.header_edit = None;
         self.reset_canvas_transient_state();
@@ -30,9 +32,14 @@ impl TacetStudio {
         self.next_tab_id += 1;
         let num = self.next_untitled_num;
         self.next_untitled_num += 1;
-        let tab = EditorTab::new_blank(id, num, self.locale);
+        let mut tab = EditorTab::new_blank(id, num, self.locale);
+        tab.view = self.default_new_tab_view_config();
         self.tabs.push(tab);
-        self.active_tab_idx = self.tabs.len() - 1;
+        let idx = self.tabs.len() - 1;
+        self.active_tab_idx = idx;
+        self.load_active_tab_view_state();
+        self.record_mru_tab(id);
+        self.scroll_tab_into_view(idx);
         self.session_dirty = true;
         let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
         if should_focus {
@@ -40,6 +47,7 @@ impl TacetStudio {
         }
         self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
+        self.refresh_app_menus(cx);
         cx.notify();
     }
 
@@ -54,6 +62,7 @@ impl TacetStudio {
             return;
         }
         self.save_active_tab_scroll();
+        self.save_active_tab_view_state();
         self.audio.stop();
         self.header_edit = None;
         self.reset_canvas_transient_state();
@@ -66,13 +75,19 @@ impl TacetStudio {
         };
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        self.tabs
-            .push(EditorTab::from_document(id, doc, None, Some(preset)));
-        self.active_tab_idx = self.tabs.len() - 1;
+        let mut tab = EditorTab::from_document(id, doc, None, Some(preset));
+        tab.view = self.default_new_tab_view_config();
+        self.tabs.push(tab);
+        let idx = self.tabs.len() - 1;
+        self.active_tab_idx = idx;
+        self.load_active_tab_view_state();
+        self.record_mru_tab(id);
+        self.scroll_tab_into_view(idx);
         self.session_dirty = true;
         let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
         self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
+        self.refresh_app_menus(cx);
         cx.notify();
     }
 
@@ -93,7 +108,10 @@ impl TacetStudio {
             SamplePreset::MinuetTwoPart => ScoreDocument::sample_minuet_two_part(),
         };
         let tab_id = self.active_tab().id;
-        self.tabs[self.active_tab_idx] = EditorTab::from_document(tab_id, doc, None, Some(preset));
+        let view = self.active_tab().view.clone();
+        let mut replacement = EditorTab::from_document(tab_id, doc, None, Some(preset));
+        replacement.view = view;
+        self.tabs[self.active_tab_idx] = replacement;
         let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
         self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
@@ -110,20 +128,26 @@ impl TacetStudio {
             return;
         }
         self.save_active_tab_scroll();
+        self.save_active_tab_view_state();
         self.audio.stop();
         self.header_edit = None;
         self.reset_canvas_transient_state();
         self.status_toast.clear();
         self.active_tab_idx = idx;
+        self.load_active_tab_view_state();
+        let new_id = self.tabs[idx].id;
+        self.record_mru_tab(new_id);
         let restored_y = self.active_tab().scroll_offset_y;
         self.score_scroll_handle
             .set_offset(point(px(0.0), px(restored_y)));
+        self.scroll_tab_into_view(idx);
         self.session_dirty = true;
         let should_focus = !self.source_view_mode
             && self.ribbon_open
             && self.authoring_mode != AuthoringMode::VimStep;
         self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
+        self.refresh_app_menus(cx);
         cx.notify();
     }
 
@@ -164,10 +188,21 @@ impl TacetStudio {
         self.switch_to_tab(target, window, cx);
     }
 
-    /// Opens `path` in a tab (deduplicating if the file is already open).
+    /// Opens `path` in a permanent tab (deduplicating if the file is already open).
     pub(crate) fn open_path_in_tab(
         &mut self,
         path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<usize> {
+        self.open_path_in_tab_with_mode(path, OpenTabMode::Permanent, window, cx)
+    }
+
+    /// Opens `path` in either Permanent mode or Preview mode (reusing any clean unpinned Preview tab).
+    pub(crate) fn open_path_in_tab_with_mode(
+        &mut self,
+        path: PathBuf,
+        mode: OpenTabMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<usize> {
@@ -178,32 +213,58 @@ impl TacetStudio {
                 .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == canonical)
                 .unwrap_or(false)
         }) {
+            if mode == OpenTabMode::Permanent && self.tabs[existing_idx].is_preview {
+                self.tabs[existing_idx].is_preview = false;
+                self.session_dirty = true;
+            }
             self.switch_to_tab(existing_idx, window, cx);
             return Ok(existing_idx);
         }
 
         let doc = load_score_from_path(&canonical)?;
         self.save_active_tab_scroll();
+        self.save_active_tab_view_state();
         self.audio.stop();
         self.header_edit = None;
         self.reset_canvas_transient_state();
         self.status_toast.clear();
+
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        self.tabs.push(EditorTab::from_document(
-            id,
-            doc,
-            Some(canonical.clone()),
-            None,
-        ));
-        let idx = self.tabs.len() - 1;
+        let mut new_tab = EditorTab::from_document(id, doc, Some(canonical.clone()), None);
+        new_tab.is_preview = mode == OpenTabMode::Preview;
+        new_tab.view = self.default_new_tab_view_config();
+
+        let idx = if mode == OpenTabMode::Preview {
+            if let Some(preview_idx) = self
+                .tabs
+                .iter()
+                .position(|t| t.is_preview && !t.is_pinned && !t.is_dirty())
+            {
+                let old_id = self.tabs[preview_idx].id;
+                self.autosave.remove_snapshot(old_id);
+                self.tabs[preview_idx] = new_tab;
+                preview_idx
+            } else {
+                self.tabs.push(new_tab);
+                self.tabs.len() - 1
+            }
+        } else {
+            self.tabs.push(new_tab);
+            self.tabs.len() - 1
+        };
+
         self.active_tab_idx = idx;
+        self.load_active_tab_view_state();
+        self.record_mru_tab(id);
+        self.scroll_tab_into_view(idx);
         self.prefs.record_recent_file(canonical);
         self.save_prefs();
 
         let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
         self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
+        self.refresh_app_menus(cx);
         self.flush_workspace_session(Some(window));
         cx.notify();
         Ok(idx)
@@ -542,6 +603,11 @@ impl TacetStudio {
         if idx >= self.tabs.len() {
             return;
         }
+        if idx == self.active_tab_idx {
+            self.save_active_tab_scroll();
+            self.save_active_tab_view_state();
+        }
+        self.push_closed_tab_snapshot(idx);
         let closed_tab_id = self.tabs[idx].id;
         self.autosave.remove_snapshot(closed_tab_id);
         if idx == self.active_tab_idx {
@@ -554,7 +620,9 @@ impl TacetStudio {
             self.next_tab_id += 1;
             let num = self.next_untitled_num;
             self.next_untitled_num += 1;
-            self.tabs[0] = EditorTab::new_blank(id, num, self.locale);
+            let mut blank = EditorTab::new_blank(id, num, self.locale);
+            blank.view = self.default_new_tab_view_config();
+            self.tabs[0] = blank;
             self.active_tab_idx = 0;
         } else {
             self.tabs.remove(idx);
@@ -564,14 +632,20 @@ impl TacetStudio {
                 self.active_tab_idx -= 1;
             }
         }
+        self.load_active_tab_view_state();
+        self.prune_mru_tabs();
+        let active_id = self.active_tab().id;
+        self.record_mru_tab(active_id);
         let restored_y = self.active_tab().scroll_offset_y;
         self.score_scroll_handle
             .set_offset(point(px(0.0), px(restored_y)));
+        self.scroll_tab_into_view(self.active_tab_idx);
         let should_focus = !self.source_view_mode
             && self.ribbon_open
             && self.authoring_mode != AuthoringMode::VimStep;
         self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
+        self.refresh_app_menus(cx);
         self.flush_workspace_session(Some(window));
         cx.notify();
     }
