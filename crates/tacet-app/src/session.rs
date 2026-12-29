@@ -42,6 +42,10 @@ fn default_lyric_verse() -> u8 {
     1
 }
 
+fn default_split_ratio() -> f32 {
+    0.5
+}
+
 /// Serializable OS window bounds and mode (`windowed` / `maximized` / `fullscreen`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -200,6 +204,11 @@ pub struct WorkspaceSession {
     pub active_lyric_verse: u8,
     pub metronome_enabled: bool,
     pub synth_label: Option<String>,
+    pub split_direction: Option<String>,
+    #[serde(default = "default_split_ratio")]
+    pub split_ratio: f32,
+    pub focused_pane: usize,
+    pub pane_active_tab_ids: [Option<u64>; 2],
 }
 
 impl Default for WorkspaceSession {
@@ -221,6 +230,10 @@ impl Default for WorkspaceSession {
             active_lyric_verse: default_lyric_verse(),
             metronome_enabled: false,
             synth_label: None,
+            split_direction: None,
+            split_ratio: default_split_ratio(),
+            focused_pane: 0,
+            pane_active_tab_ids: [None, None],
         }
     }
 }
@@ -596,6 +609,10 @@ mod tests {
             active_lyric_verse: 2,
             metronome_enabled: true,
             synth_label: Some("macOS AudioUnit Host · Apple DLS Music Device".to_owned()),
+            split_direction: Some("horizontal".to_owned()),
+            split_ratio: 0.55,
+            focused_pane: 1,
+            pane_active_tab_ids: [Some(3), Some(4)],
         };
 
         sess.save_to(&path).expect("save session");

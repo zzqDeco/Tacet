@@ -15,11 +15,6 @@ pub(crate) enum BreadcrumbPopoverKind {
 }
 
 impl TacetStudio {
-    /// Renders the 22px breadcrumb bar for the active single pane (delegates to per-pane helper).
-    pub(super) fn render_breadcrumbs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_breadcrumbs_for_pane(0, self.active_tab_idx, cx)
-    }
-
     pub(super) fn render_breadcrumbs_for_pane(
         &self,
         pane_idx: usize,

@@ -21,15 +21,16 @@ use crate::inline_input::{Copy, Paste, SelectAll};
 use crate::prefs::UserPreferences;
 use crate::session::{restore_workspace_tabs, WorkspaceSession};
 use crate::studio::{
-    AddStaffPartAction, AppendMeasureAction, AuthoringMode, CloseSavedTabsAction, CloseTabAction,
-    CycleClefAction, CycleMeterAction, CycleRepeatAction, CycleSynthAction, CycleTheme,
-    DeleteLastMeasureAction, DismissModalOrRibbon, EditMetadataAction, HeaderEditField,
-    KeyFifthsUpAction, MruNextTabAction, NewTabAction, NextTabAction, OpenGoToMeasureAction,
-    OpenGoToSymbolAction, OpenQuickOpenAction, OpenTabMode, PaletteMode, PinActiveTabAction,
-    PlayFromStartAction, PrevTabAction, RedoAction, RemoveLastPartAction, ReopenClosedTabAction,
-    SamplePreset, SelectDialectAction, SelectLocaleAction, SelectNextMeasureAction,
-    SelectPrevMeasureAction, SelectTab1, SwitchVoiceAction, TacetStudio, TempoUpAction,
-    ToggleAboutManualAction, ToggleConcertPitchAction, ToggleFindInScoreAction,
+    AddStaffPartAction, AppendMeasureAction, AuthoringMode, CloseSavedTabsAction,
+    CloseSplitPaneAction, CloseTabAction, CycleClefAction, CycleMeterAction, CycleRepeatAction,
+    CycleSynthAction, CycleTheme, DeleteLastMeasureAction, DismissModalOrRibbon,
+    EditMetadataAction, FocusPrimaryPaneAction, HeaderEditField, KeyFifthsUpAction,
+    MruNextTabAction, NewTabAction, NextTabAction, OpenGoToMeasureAction, OpenGoToSymbolAction,
+    OpenQuickOpenAction, OpenTabMode, PaletteMode, PinActiveTabAction, PlayFromStartAction,
+    PrevTabAction, RedoAction, RemoveLastPartAction, ReopenClosedTabAction, SamplePreset,
+    SelectDialectAction, SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction,
+    SelectTab1, SplitDirection, SplitEditorRightAction, SwitchVoiceAction, TacetStudio,
+    TempoUpAction, ToggleAboutManualAction, ToggleConcertPitchAction, ToggleFindInScoreAction,
     ToggleFocusModeAction, ToggleLocaleAction, ToggleLyricsRibbonAction, ToggleMetronomeAction,
     TogglePageViewAction, TogglePlayback, ToggleSidebarAction, ToggleSourceView,
     ToggleStaccatoAction, TransposeOctaveDown, TransposeOctaveUp, TransposeStepDown,
@@ -2406,8 +2407,107 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                         "stage 22D Esc must close Find in Score bar",
                     );
 
+                    // Stage 23: Split Editor Panes (`⌘\`), Independent Per-Pane Views, Zero-Latency
+                    // Shared-Buffer Propagation, Smart Dirty Close Guard & Split Session Persistence.
+                    let bars_before_split = studio.read(cx).active_tab().document.measure_count();
+                    dispatch_studio_action(&studio, &SplitEditorRightAction, window, cx);
+                    {
+                        let s = studio.read(cx);
+                        let p0_idx = s.pane_active_tab_index(0).expect("pane 0 tab");
+                        let p1_idx = s.pane_active_tab_index(1).expect("pane 1 tab");
+                        assert_cond(
+                            s.split_direction == Some(SplitDirection::Horizontal)
+                                && s.focused_pane == 1
+                                && s.tabs[p0_idx].buffer_group_id == s.tabs[p1_idx].buffer_group_id,
+                            "stage 23A SplitEditorRightAction must open Horizontal pane 1 sharing buffer_group_id",
+                        );
+                    }
+
+                    // Set Pane 1 to Projected Source View while Pane 0 stays Engraved Staff View.
+                    dispatch_studio_action(&studio, &ToggleSourceView, window, cx);
+                    assert_cond(
+                        studio.read(cx).source_view_mode,
+                        "stage 23B Pane 1 should switch to source_view_mode",
+                    );
+                    dispatch_studio_action(&studio, &FocusPrimaryPaneAction, window, cx);
+                    {
+                        let s = studio.read(cx);
+                        let p1_idx = s.pane_active_tab_index(1).expect("pane 1 tab");
+                        assert_cond(
+                            s.focused_pane == 0
+                                && !s.source_view_mode
+                                && s.tabs[p1_idx].view.source_view_mode,
+                            "stage 23B Pane 0 and Pane 1 must maintain independent source_view_mode simultaneously",
+                        );
+                    }
+
+                    // Mutating score in Pane 0 immediately updates Pane 1 via `propagate_shared_buffer`!
+                    dispatch_studio_action(&studio, &AppendMeasureAction, window, cx);
+                    {
+                        let s = studio.read(cx);
+                        let p0_idx = s.pane_active_tab_index(0).expect("pane 0 tab");
+                        let p1_idx = s.pane_active_tab_index(1).expect("pane 1 tab");
+                        assert_cond(
+                            s.tabs[p0_idx].document.measure_count() == bars_before_split + 1
+                                && s.tabs[p1_idx].document.measure_count() == bars_before_split + 1
+                                && s.tabs[p1_idx].is_dirty(),
+                            "stage 23C editing Pane 0 must immediately sync document & dirty flag to Pane 1 sibling",
+                        );
+                    }
+
+                    // Split session roundtrip check.
+                    let stage23_stamp = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let stage23_dir =
+                        tmp_dir.with_file_name(format!("tacet-stage23-{stage23_stamp}"));
+                    let s23_prefs = stage23_dir.join("prefs.json");
+                    let s23_sess = stage23_dir.join("session.json");
+                    let s23_auto = AutosaveManager::with_dir(stage23_dir.join("autosave"));
+                    studio.update(cx, |s, _| {
+                        s.split_ratio = 0.62;
+                        s.save_workspace_state_to(&s23_prefs, &s23_sess, &s23_auto, Some(window))
+                            .expect("stage 23 save split session");
+                    });
+                    let loaded_s23 =
+                        WorkspaceSession::load_from(&s23_sess).expect("load stage 23 session");
+                    assert_cond(
+                        loaded_s23.split_direction.as_deref() == Some("horizontal")
+                            && (loaded_s23.split_ratio - 0.62).abs() < 0.01
+                            && loaded_s23.tabs.iter().any(|t| t.pane_idx == 1),
+                        "stage 23D WorkspaceSession must persist split_direction, split_ratio & pane_idx",
+                    );
+                    let _ = fs::remove_dir_all(&stage23_dir);
+
+                    // Smart dirty close guard: closing dirty linked tab in Pane 1 closes immediately
+                    // without prompting and collapses split view cleanly while Pane 0 keeps the edit!
+                    studio.update(cx, |s, cx| {
+                        let p1_idx = s.pane_active_tab_index(1).expect("pane 1 tab");
+                        s.request_close_tab(p1_idx, window, cx);
+                    });
+                    assert_cond(
+                        studio.read(cx).split_direction.is_none()
+                            && studio.read(cx).focused_pane == 0
+                            && studio.read(cx).active_tab().document.measure_count()
+                                == bars_before_split + 1,
+                        "stage 23E closing linked dirty sibling must skip modal, collapse split, and keep edits in Pane 0",
+                    );
+
+                    // Also verify CloseSplitPaneAction works cleanly from a fresh split.
+                    dispatch_studio_action(&studio, &SplitEditorRightAction, window, cx);
+                    assert_cond(
+                        studio.read(cx).split_direction.is_some(),
+                        "stage 23F re-split should succeed",
+                    );
+                    dispatch_studio_action(&studio, &CloseSplitPaneAction, window, cx);
+                    assert_cond(
+                        studio.read(cx).split_direction.is_none(),
+                        "stage 23F CloseSplitPaneAction must collapse split cleanly",
+                    );
+
                     println!(
-                        "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find verified",
+                        "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes verified",
                         env!("CARGO_PKG_VERSION")
                     );
                     cx.quit();

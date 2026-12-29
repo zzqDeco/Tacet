@@ -252,6 +252,11 @@ impl TacetStudio {
                 MenuItem::action(b.actions.toggle_sidebar.as_str(), ToggleSidebarAction)
                     .checked(self.sidebar_open),
                 MenuItem::separator(),
+                MenuItem::action(b.workbench.split_right.as_str(), SplitEditorRightAction),
+                MenuItem::action(b.workbench.split_down.as_str(), SplitEditorDownAction),
+                MenuItem::action(b.workbench.close_split_pane.as_str(), CloseSplitPaneAction),
+                MenuItem::action(b.workbench.focus_next_pane.as_str(), CycleFocusPaneAction),
+                MenuItem::separator(),
                 MenuItem::action(b.actions.zoom_in.as_str(), ZoomInAction),
                 MenuItem::action(b.actions.zoom_out.as_str(), ZoomOutAction),
                 MenuItem::action(b.actions.zoom_reset.as_str(), ZoomResetAction),

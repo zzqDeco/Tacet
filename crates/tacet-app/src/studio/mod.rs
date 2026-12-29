@@ -7,11 +7,13 @@ mod find_bar;
 mod manual_view;
 mod menus;
 mod palette;
+mod split_panes;
 mod tabs_ui;
 mod views;
 
 pub use actions::*;
 pub use palette::PaletteMode;
+pub use split_panes::SplitDirection;
 pub use tabs_ui::OpenTabMode;
 
 use std::collections::{HashMap, HashSet};
@@ -20,8 +22,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{
     canvas, div, point, prelude::*, px, App, Bounds, Context, Entity, FocusHandle, Focusable,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle,
-    Window,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle, Window,
 };
 use tacet_audio::{render_score_to_wav, AudioEngine, ExternalSynthSpec, MidiInputBridge};
 use tacet_authoring_api::{InlineSessionState, TextDialect};
@@ -37,12 +38,12 @@ use tacet_synth_protocol::{discover_adapters, DiscoveredAdapter};
 use crate::autosave::AutosaveManager;
 use crate::inline_input::{Copy, Cut, InlineInputEvent, InlineTextInput, Paste, SelectAll};
 use crate::prefs::UserPreferences;
-use crate::score_canvas::{GhostNotePreview, ScoreSystemElement};
+use crate::score_canvas::GhostNotePreview;
 use crate::session::{
     restore_workspace_tabs, PersistedTabState, PersistedWindowBounds, WorkspaceSession,
 };
 use crate::tab::EditorTab;
-use crate::theme::{prefers_serif_latin, StudioTheme};
+use crate::theme::StudioTheme;
 
 /// State driving smooth music-stand-style playback auto-scroll and page turns while
 /// yielding cleanly whenever the user manually scrolls with the trackpad or mouse wheel.
@@ -125,6 +126,15 @@ pub struct TacetStudio {
     pub(crate) tab_overflow_open: Option<usize>,
     pub(crate) closed_tabs: Vec<tabs_ui::ClosedTabEntry>,
     pub(crate) mru_tab_ids: Vec<u64>,
+    pub(crate) split_direction: Option<SplitDirection>,
+    pub(crate) split_ratio: f32,
+    pub(crate) split_dragging: bool,
+    pub(crate) focused_pane: usize,
+    pub(crate) pane_active_tab_id: [Option<u64>; 2],
+    pub(crate) secondary_scroll_handle: ScrollHandle,
+    pub(crate) secondary_tab_strip_scroll: ScrollHandle,
+    pub(crate) secondary_system_origins: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
+    pub(crate) split_container_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
 
     pub(super) registry: DialectRegistry,
     pub(crate) authoring_mode: AuthoringMode,
@@ -460,6 +470,33 @@ impl TacetStudio {
                 .unwrap_or(true)
         };
 
+        let restored_split_dir = saved_session
+            .as_ref()
+            .and_then(|s| s.split_direction.as_deref())
+            .and_then(SplitDirection::from_pref_key)
+            .filter(|_| {
+                restored.tabs.iter().any(|t| t.pane_idx == 0)
+                    && restored.tabs.iter().any(|t| t.pane_idx == 1)
+            });
+        let restored_split_ratio = saved_session
+            .as_ref()
+            .map(|s| s.split_ratio)
+            .filter(|r| r.is_finite())
+            .map(|r| r.clamp(0.2, 0.8))
+            .unwrap_or(0.5);
+        let restored_focused_pane = if restored_split_dir.is_some() {
+            saved_session
+                .as_ref()
+                .map(|s| s.focused_pane.min(1))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let restored_pane_active = saved_session
+            .as_ref()
+            .map(|s| s.pane_active_tab_ids)
+            .unwrap_or([None, None]);
+
         let mut studio = Self {
             canvas_focus: cx.focus_handle(),
             tabs: restored.tabs,
@@ -473,6 +510,15 @@ impl TacetStudio {
             tab_overflow_open: None,
             closed_tabs: Vec::new(),
             mru_tab_ids: Vec::new(),
+            split_direction: restored_split_dir,
+            split_ratio: restored_split_ratio,
+            split_dragging: false,
+            focused_pane: restored_focused_pane,
+            pane_active_tab_id: restored_pane_active,
+            secondary_scroll_handle: ScrollHandle::new(),
+            secondary_tab_strip_scroll: ScrollHandle::new(),
+            secondary_system_origins: Arc::new(Mutex::new(HashMap::new())),
+            split_container_bounds: Arc::new(Mutex::new(None)),
             registry,
             authoring_mode,
             downstream_compensation,
@@ -537,6 +583,7 @@ impl TacetStudio {
         for tab in &mut studio.tabs {
             Self::clamp_tab_selection(tab);
         }
+        studio.normalize_split_panes_after_change();
         if saved_session.is_some() {
             studio.load_active_tab_view_state();
         } else {
@@ -546,8 +593,14 @@ impl TacetStudio {
         studio.record_mru_tab(active_id);
         let restored_scroll_y = studio.active_tab().scroll_offset_y;
         studio
-            .score_scroll_handle
+            .active_scroll_handle()
             .set_offset(point(px(0.0), px(restored_scroll_y)));
+        if let Some(p1_idx) = studio.pane_active_tab_index(1) {
+            let p1_y = studio.tabs[p1_idx].scroll_offset_y;
+            studio
+                .secondary_scroll_handle
+                .set_offset(point(px(0.0), px(p1_y)));
+        }
         studio.last_flushed_scroll_y = restored_scroll_y;
 
         studio.refresh_app_menus(cx);
@@ -628,9 +681,18 @@ impl TacetStudio {
         if self.tabs.is_empty() {
             return;
         }
-        let cur_y = f32::from(self.score_scroll_handle.offset().y);
+        let cur_y = f32::from(self.active_scroll_handle().offset().y);
         if cur_y.is_finite() {
             self.active_tab_mut().scroll_offset_y = cur_y.min(0.0);
+        }
+        if self.split_direction.is_some() {
+            let other_pane = 1 - self.focused_pane;
+            if let Some(other_idx) = self.pane_active_tab_index(other_pane) {
+                let other_y = f32::from(self.pane_scroll_handle(other_pane).offset().y);
+                if other_y.is_finite() {
+                    self.tabs[other_idx].scroll_offset_y = other_y.min(0.0);
+                }
+            }
         }
     }
 
@@ -722,6 +784,10 @@ impl TacetStudio {
             active_lyric_verse: self.active_lyric_verse.max(1),
             metronome_enabled: self.audio.metronome_enabled(),
             synth_label: self.active_synth_label.clone(),
+            split_direction: self.split_direction.map(|d| d.pref_key().to_owned()),
+            split_ratio: self.split_ratio.clamp(0.2, 0.8),
+            focused_pane: self.focused_pane.min(1),
+            pane_active_tab_ids: self.pane_active_tab_id,
         };
 
         self.prefs.save_to(prefs_path)?;
@@ -812,32 +878,56 @@ impl TacetStudio {
     }
 
     pub(super) fn bump_doc_revision(&mut self, window: &mut Window) {
+        let idx = self.active_tab_idx;
         self.active_tab_mut().bump_revision();
+        self.propagate_shared_buffer(idx);
         self.sync_window_title(window);
     }
 
     pub(super) fn sync_after_mutation(&mut self, window: &mut Window) {
+        self.propagate_shared_buffer(self.active_tab_idx);
         self.session_dirty = true;
         self.sync_window_title(window);
     }
 
     pub(crate) fn ensure_engraved(&mut self, viewport_w_px: f32) -> Arc<EngravedScore> {
+        self.save_active_tab_view_state();
         let sidebar_px = if self.sidebar_open && !self.focus_mode {
             224.0
         } else {
             0.0
         };
-        // `#score-scroll` has `p_6` (24px*2 = 48px); paper card has `max_w(1160)` and `px_8` (32px*2 = 64px) + 2px border.
-        let scroll_inner_px = (viewport_w_px - sidebar_px - 56.0).max(360.0);
-        let paper_card_px = scroll_inner_px.min(1160.0);
-        let avail_px = (paper_card_px - 68.0).max(300.0);
-        let width_sp = (avail_px / self.px_per_sp).max(28.0);
-        let quantized = (width_sp * 2.0).round() as i32;
-        let theme = self.theme;
-        let view_mode = self.notation_view;
-        let concert_pitch = self.concert_pitch_mode;
+        let pane_w = if self.split_direction == Some(SplitDirection::Horizontal) {
+            let total = (viewport_w_px - sidebar_px - 4.0).max(360.0);
+            if self.focused_pane == 0 {
+                total * self.split_ratio
+            } else {
+                total * (1.0 - self.split_ratio)
+            }
+        } else {
+            (viewport_w_px - sidebar_px).max(360.0)
+        };
+        self.ensure_engraved_for_tab(self.active_tab_idx, pane_w)
+    }
 
-        let tab = self.active_tab_mut();
+    pub(crate) fn ensure_engraved_for_tab(
+        &mut self,
+        tab_idx: usize,
+        pane_w_px: f32,
+    ) -> Arc<EngravedScore> {
+        let scroll_inner_px = (pane_w_px - 56.0).max(300.0);
+        let paper_card_px = scroll_inner_px.min(1160.0);
+        let avail_px = (paper_card_px - 68.0).max(240.0);
+        let theme = self.theme;
+
+        let idx = tab_idx.min(self.tabs.len().saturating_sub(1));
+        let tab = &mut self.tabs[idx];
+        let view_mode = tab.view.notation_view;
+        let concert_pitch = tab.view.concert_pitch_mode;
+        let tab_px_per_sp = tab.view.px_per_sp.clamp(7.0, 22.0);
+        let width_sp = (avail_px / tab_px_per_sp).max(24.0);
+        let quantized = (width_sp * 2.0).round() as i32;
+
         let focused = tab
             .focused_part_idx
             .filter(|&p| p < tab.document.parts.len());
@@ -911,12 +1001,13 @@ impl TacetStudio {
         engraved
     }
 
-    pub(crate) fn ensure_paginated(&mut self) -> Arc<Vec<EngravedPage>> {
+    pub(crate) fn ensure_paginated_for_tab(&mut self, tab_idx: usize) -> Arc<Vec<EngravedPage>> {
         let theme = self.theme;
-        let view_mode = self.notation_view;
-        let concert_pitch = self.concert_pitch_mode;
+        let idx = tab_idx.min(self.tabs.len().saturating_sub(1));
+        let tab = &mut self.tabs[idx];
+        let view_mode = tab.view.notation_view;
+        let concert_pitch = tab.view.concert_pitch_mode;
 
-        let tab = self.active_tab_mut();
         let focused = tab
             .focused_part_idx
             .filter(|&p| p < tab.document.parts.len());
@@ -1056,6 +1147,9 @@ impl TacetStudio {
         if let Ok(mut map) = self.system_origins.lock() {
             map.clear();
         }
+        if let Ok(mut map) = self.secondary_system_origins.lock() {
+            map.clear();
+        }
         self.reset_playback_scroll_state();
     }
 
@@ -1064,7 +1158,8 @@ impl TacetStudio {
         self.hover_ghost = None;
         self.pending_scroll_to_selection = false;
         self.clear_system_origins();
-        self.score_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.active_scroll_handle()
+            .set_offset(point(px(0.0), px(0.0)));
     }
 
     pub(super) fn update_playback_auto_scroll(
@@ -1082,12 +1177,12 @@ impl TacetStudio {
             return;
         }
 
-        let vp = self.score_scroll_handle.bounds();
+        let vp = self.active_scroll_handle().bounds();
         if f32::from(vp.size.height) <= 80.0 {
             return;
         }
-        let cur = self.score_scroll_handle.offset();
-        let max_off = self.score_scroll_handle.max_offset();
+        let cur = self.active_scroll_handle().offset();
+        let max_off = self.active_scroll_handle().max_offset();
         let min_y = -f32::from(max_off.y).max(0.0);
         let cur_y = f32::from(cur.y);
         let now = std::time::Instant::now();
@@ -1124,7 +1219,7 @@ impl TacetStudio {
                 || self.playback_scroll.last_followed_sys != Some(sys_idx)
             {
                 let sys_bounds = self
-                    .system_origins
+                    .active_system_origins()
                     .lock()
                     .ok()
                     .and_then(|m| m.get(&sys_idx).copied());
@@ -1167,7 +1262,7 @@ impl TacetStudio {
                 let applied = if step.abs() < 1.0 { min_step } else { step };
                 (cur_y + applied).clamp(min_y, 0.0)
             };
-            self.score_scroll_handle
+            self.active_scroll_handle()
                 .set_offset(point(cur.x, px(next_y)));
             self.playback_scroll.last_observed_y = Some(next_y);
         } else {
@@ -1191,15 +1286,15 @@ impl TacetStudio {
             self.pending_scroll_to_selection = false;
             return;
         };
-        let vp = self.score_scroll_handle.bounds();
+        let vp = self.active_scroll_handle().bounds();
         if vp.size.height <= px(40.0) {
             self.pending_scroll_to_selection = false;
             return;
         }
-        let cur = self.score_scroll_handle.offset();
-        let min_y = -self.score_scroll_handle.max_offset().y.max(px(0.0));
+        let cur = self.active_scroll_handle().offset();
+        let min_y = -self.active_scroll_handle().max_offset().y.max(px(0.0));
         let sys_bounds = self
-            .system_origins
+            .active_system_origins()
             .lock()
             .ok()
             .and_then(|m| m.get(&sys_idx).copied());
@@ -1209,15 +1304,17 @@ impl TacetStudio {
             if bottom_needed > vp.bottom() {
                 let delta = bottom_needed - vp.bottom();
                 let target_y = (cur.y - delta).clamp(min_y, px(0.0));
-                self.score_scroll_handle.set_offset(point(cur.x, target_y));
+                self.active_scroll_handle()
+                    .set_offset(point(cur.x, target_y));
             } else if top_needed < vp.top() {
                 let delta = vp.top() - top_needed;
                 let target_y = (cur.y + delta).clamp(min_y, px(0.0));
-                self.score_scroll_handle.set_offset(point(cur.x, target_y));
+                self.active_scroll_handle()
+                    .set_offset(point(cur.x, target_y));
             }
             self.pending_scroll_to_selection = false;
         } else if sys_idx + 1 == engraved.systems.len() && sys_idx > 0 {
-            self.score_scroll_handle.scroll_to_bottom();
+            self.active_scroll_handle().scroll_to_bottom();
             self.pending_scroll_to_selection = false;
         }
     }
@@ -1455,49 +1552,90 @@ impl Render for TacetStudio {
             window.request_animation_frame();
         }
 
+        self.save_active_tab_view_state();
         let palette = self.theme.palette();
         let vp_w: f32 = window.viewport_size().width.into();
-        let active_event_id = self.active_selected_event_id();
-
-        let (engraved_opt, pages_opt, playback_cursor) = if self.source_view_mode {
-            self.update_playback_auto_scroll(false, None);
-            (None, None, None)
-        } else if self.page_view_mode {
-            let pages = self.ensure_paginated();
-            let cursor = if playback.is_playing {
-                pages
-                    .iter()
-                    .flat_map(|p| p.systems.iter().map(|(_, s)| s))
-                    .find_map(|sys| {
-                        sys.cursor_for_global_quarter_beat(playback.current_quarter_beat)
-                            .map(|rect| (sys.system_idx, rect))
-                    })
-            } else {
-                None
-            };
-            self.update_playback_auto_scroll(playback.is_playing, cursor.map(|(idx, _)| idx));
-            (None, Some(pages), cursor)
+        let sidebar_px = if self.sidebar_open && !self.focus_mode {
+            224.0
         } else {
-            let engraved = self.ensure_engraved(vp_w);
-            if self.pending_scroll_to_selection {
-                self.scroll_active_system_into_view(&engraved);
-            }
-            let cursor = if playback.is_playing {
-                engraved.cursor_for_global_quarter_beat(playback.current_quarter_beat)
-            } else {
-                None
+            0.0
+        };
+        let avail_editor_w = (vp_w - sidebar_px).max(360.0);
+
+        let editor_panes = if let Some(dir) = self.split_direction {
+            let ratio = self.split_ratio.clamp(0.2, 0.8);
+            let (p0_w, p1_w) = match dir {
+                SplitDirection::Horizontal => {
+                    let usable = (avail_editor_w - 4.0).max(360.0);
+                    (usable * ratio, usable * (1.0 - ratio))
+                }
+                SplitDirection::Vertical => (avail_editor_w, avail_editor_w),
             };
-            self.update_playback_auto_scroll(playback.is_playing, cursor.map(|(idx, _)| idx));
-            (Some(engraved), None, cursor)
+            let pane0 = self.render_editor_pane(0, p0_w, &playback, cx);
+            let pane1 = self.render_editor_pane(1, p1_w, &playback, cx);
+            let divider = self.render_split_divider(dir, cx);
+            let container_sink = self.split_container_bounds.clone();
+            let container_h: f32 = self
+                .split_container_bounds
+                .lock()
+                .ok()
+                .and_then(|b| b.map(|r| f32::from(r.size.height)))
+                .unwrap_or_else(|| (f32::from(window.viewport_size().height) - 24.0).max(320.0));
+            let p0_h = ((container_h - 4.0).max(200.0)) * ratio;
+
+            div()
+                .id("split-pane-container")
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .overflow_hidden()
+                .flex()
+                .when(dir == SplitDirection::Horizontal, |el| el.flex_row())
+                .when(dir == SplitDirection::Vertical, |el| el.flex_col())
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            if let Ok(mut slot) = container_sink.lock() {
+                                *slot = Some(bounds);
+                            }
+                        },
+                        |_, _, _, _| (),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .when(dir == SplitDirection::Horizontal, |el| {
+                            el.w(px(p0_w)).h_full()
+                        })
+                        .when(dir == SplitDirection::Vertical, |el| {
+                            el.w_full().h(px(p0_h))
+                        })
+                        .child(pane0),
+                )
+                .child(divider)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(pane1),
+                )
+                .into_any_element()
+        } else {
+            self.render_editor_pane(0, avail_editor_w, &playback, cx)
         };
 
         let tab = self.active_tab();
-        let selected_part = tab.selection.part_idx;
         let selected_measure = tab.selection.measure_idx;
-        let doc_title = tab.document.meta.title.clone();
-        let doc_composer = tab.document.meta.composer.clone();
-        let doc_key = tab.document.meta.initial_key;
-        let doc_time = tab.document.meta.initial_time;
         let doc_bpm = tab.document.meta.initial_tempo_bpm;
         let doc_measure_count = tab.document.measure_count();
         let tab_dirty = tab.is_dirty();
@@ -1508,395 +1646,6 @@ impl Render for TacetStudio {
             .and_then(|n| n.to_str())
             .map(str::to_owned);
         let zoom_pct = ((self.px_per_sp / 11.5) * 100.0).round() as i32;
-
-        let center_content = if self.source_view_mode {
-            self.render_projected_source_view(cx).into_any_element()
-        } else if let Some(pages) = pages_opt {
-            self.render_paginated_view(&pages, playback_cursor, cx)
-                .into_any_element()
-        } else {
-            let engraved = engraved_opt.expect("engraved score present in continuous view");
-            let selected_range = tab.selected_measure_range();
-            let mut system_blocks = Vec::with_capacity(engraved.systems.len());
-            for sys in &engraved.systems {
-                let sys_idx = sys.system_idx;
-                let sys_arc = Arc::clone(sys);
-                let contains_selected = sys.measure_range.contains(&selected_measure);
-                let active_measure_frame = if contains_selected {
-                    sys.measure_frame(selected_part, selected_measure)
-                        .map(|f| f.bounds_sp)
-                } else {
-                    None
-                };
-                let selected_measure_frames: Vec<_> =
-                    if *selected_range.start() != *selected_range.end() {
-                        sys.measure_range
-                            .clone()
-                            .filter(|m_i| selected_range.contains(m_i))
-                            .filter_map(|m_i| {
-                                sys.measure_frame(selected_part, m_i).map(|f| f.bounds_sp)
-                            })
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                let sys_cursor = playback_cursor
-                    .filter(|(idx, _)| *idx == sys_idx)
-                    .map(|(_, rect)| rect);
-
-                let sys_ghost = self
-                    .hover_ghost
-                    .filter(|g| g.system_idx == sys_idx && self.active_drag.is_none());
-                let drag_badge = self.active_drag.as_ref().and_then(|d| {
-                    if d.engaged && sys.measure_range.contains(&d.measure_idx) {
-                        Some((
-                            d.event_id,
-                            canvas_input::format_pitch_badge(d.current_pitch),
-                        ))
-                    } else {
-                        None
-                    }
-                });
-
-                let sys_elem = ScoreSystemElement {
-                    system: sys_arc,
-                    font_theme: self.theme.music_font_theme(),
-                    palette,
-                    px_per_sp: self.px_per_sp,
-                    active_measure_frame,
-                    selected_measure_frames,
-                    active_note_id: if contains_selected {
-                        active_event_id
-                    } else {
-                        None
-                    },
-                    playback_cursor_sp: sys_cursor,
-                    ghost_note: sys_ghost,
-                    drag_pitch_badge: drag_badge,
-                    system_bounds_sink: self.system_origins.clone(),
-                };
-
-                let sys_w = px(sys.width_sp * self.px_per_sp);
-                let sys_h = px(sys.height_sp * self.px_per_sp);
-
-                let interactive_sys = div()
-                    .id(("score-sys", sys_idx))
-                    .flex_none()
-                    .relative()
-                    .w(sys_w)
-                    .h(sys_h)
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            let origin = this
-                                .system_origins
-                                .lock()
-                                .ok()
-                                .and_then(|m| m.get(&sys_idx).map(|b| b.origin))
-                                .unwrap_or_else(|| point(px(0.0), px(0.0)));
-                            let local = point(ev.position.x - origin.x, ev.position.y - origin.y);
-                            this.handle_system_click(
-                                sys_idx,
-                                local,
-                                ev.click_count,
-                                ev.modifiers.alt,
-                                ev.modifiers.shift,
-                                window,
-                                cx,
-                            );
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            let origin = this
-                                .system_origins
-                                .lock()
-                                .ok()
-                                .and_then(|m| m.get(&sys_idx).map(|b| b.origin))
-                                .unwrap_or_else(|| point(px(0.0), px(0.0)));
-                            let local = point(ev.position.x - origin.x, ev.position.y - origin.y);
-                            this.handle_system_right_click(
-                                sys_idx,
-                                local,
-                                ev.modifiers.shift,
-                                window,
-                                cx,
-                            );
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
-                        let origin = this
-                            .system_origins
-                            .lock()
-                            .ok()
-                            .and_then(|m| m.get(&sys_idx).map(|b| b.origin))
-                            .unwrap_or_else(|| point(px(0.0), px(0.0)));
-                        let local = point(ev.position.x - origin.x, ev.position.y - origin.y);
-                        if this.active_drag.is_some() {
-                            let chromatic = ev.modifiers.alt || ev.modifiers.shift;
-                            this.handle_system_mouse_move(local, chromatic, window, cx);
-                        } else {
-                            this.handle_system_hover(sys_idx, local, window, cx);
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                            if this.active_drag.take().is_some() {
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .child(sys_elem);
-
-                let mut block = div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(interactive_sys);
-
-                if contains_selected
-                    && self.ribbon_open
-                    && self.authoring_mode != AuthoringMode::VimStep
-                {
-                    block = block.child(self.render_inline_ribbon(
-                        active_measure_frame,
-                        sys.width_sp,
-                        cx,
-                    ));
-                }
-
-                system_blocks.push(block);
-            }
-
-            // Direct-Click In-Place Score Paper Header (Title, Composer, Key, Meter, Tempo)
-            let b = bundle(self.locale);
-            let title_serif = prefers_serif_latin(&doc_title);
-            let composer_display = if doc_composer.is_empty() {
-                b.sidebar.untitled_composer.clone()
-            } else {
-                doc_composer
-            };
-            let composer_serif = prefers_serif_latin(&composer_display);
-            let key_label = b.key_display(doc_key.display_name());
-            let key_serif = prefers_serif_latin(&key_label);
-
-            let title_node = if self.header_edit == Some(HeaderEditField::Title) {
-                div()
-                    .w(px(420.0))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                    )
-                    .child(self.title_input.clone())
-                    .into_any_element()
-            } else {
-                div()
-                    .id("hdr-title")
-                    .px_3()
-                    .py_0p5()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|st| st.bg(palette.hover_bg))
-                    .text_2xl()
-                    .when(title_serif, |el| el.font_family("Georgia"))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(palette.text_primary)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.start_header_edit(HeaderEditField::Title, window, cx);
-                        }),
-                    )
-                    .child(doc_title)
-                    .into_any_element()
-            };
-
-            let composer_node = if self.header_edit == Some(HeaderEditField::Composer) {
-                div()
-                    .w(px(200.0))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                    )
-                    .child(self.composer_input.clone())
-                    .into_any_element()
-            } else {
-                div()
-                    .id("hdr-composer")
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|st| st.bg(palette.hover_bg))
-                    .when(composer_serif, |el| el.font_family("Georgia").italic())
-                    .text_color(palette.text_muted)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.start_header_edit(HeaderEditField::Composer, window, cx);
-                        }),
-                    )
-                    .child(composer_display)
-                    .into_any_element()
-            };
-
-            let key_node = div()
-                .id("hdr-key")
-                .px_1p5()
-                .py_0p5()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                .when(key_serif, |el| el.font_family("Georgia").italic())
-                .text_color(palette.text_muted)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        let delta = if ev.modifiers.shift { -1 } else { 1 };
-                        this.step_key_fifths(delta, window, cx);
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.step_key_fifths(-1, window, cx);
-                    }),
-                )
-                .child(key_label);
-
-            let meter_node = div()
-                .id("hdr-meter")
-                .px_1p5()
-                .py_0p5()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                .font_family("Georgia")
-                .italic()
-                .text_color(palette.text_muted)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.cycle_time_signature(!ev.modifiers.shift, window, cx);
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.cycle_time_signature(false, window, cx);
-                    }),
-                )
-                .child(doc_time.to_string());
-
-            let tempo_node = if self.header_edit == Some(HeaderEditField::Tempo) {
-                div()
-                    .w(px(76.0))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                    )
-                    .child(self.tempo_input.clone())
-                    .into_any_element()
-            } else {
-                div()
-                    .id("hdr-tempo")
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                    .font_family("Georgia")
-                    .italic()
-                    .text_color(palette.text_muted)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.start_header_edit(HeaderEditField::Tempo, window, cx);
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            let delta = if ev.modifiers.shift { 4 } else { -4 };
-                            this.step_tempo(delta, window, cx);
-                        }),
-                    )
-                    .child(format!("♩= {doc_bpm}"))
-                    .into_any_element()
-            };
-
-            let paper_header = div()
-                .w_full()
-                .mb_6()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_1()
-                .child(title_node)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .text_sm()
-                        .text_color(palette.text_muted)
-                        .child(composer_node)
-                        .child("·")
-                        .child(key_node)
-                        .child("·")
-                        .child(meter_node)
-                        .child("·")
-                        .child(tempo_node),
-                );
-
-            let paper_bounds_sink = self.last_paper_bounds.clone();
-            div()
-                .relative()
-                .w_full()
-                .max_w(px(1160.0))
-                .mx_auto()
-                .px_8()
-                .py_8()
-                .rounded_xl()
-                .shadow_md()
-                .bg(palette.page_bg)
-                .border_1()
-                .border_color(palette.border)
-                .overflow_x_hidden()
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(
-                    canvas(
-                        move |bounds, _, _| {
-                            if let Ok(mut slot) = paper_bounds_sink.lock() {
-                                *slot = Some(bounds);
-                            }
-                        },
-                        |_, _, _, _| (),
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-                .child(paper_header)
-                .children(system_blocks)
-                .into_any_element()
-        };
 
         let b = bundle(self.locale);
         let active_voice_idx = self.active_tab().selection.voice_idx;
@@ -2202,6 +1951,41 @@ impl Render for TacetStudio {
             .flex_col()
             .key_context("TacetCanvas")
             .track_focus(&self.canvas_focus)
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if !this.split_dragging {
+                    return;
+                }
+                let Some(dir) = this.split_direction else {
+                    this.split_dragging = false;
+                    return;
+                };
+                if let Some(bounds) = this.split_container_bounds.lock().ok().and_then(|b| *b) {
+                    let ratio = match dir {
+                        SplitDirection::Horizontal => {
+                            let w = f32::from(bounds.size.width).max(1.0);
+                            (f32::from(ev.position.x - bounds.origin.x) / w).clamp(0.2, 0.8)
+                        }
+                        SplitDirection::Vertical => {
+                            let h = f32::from(bounds.size.height).max(1.0);
+                            (f32::from(ev.position.y - bounds.origin.y) / h).clamp(0.2, 0.8)
+                        }
+                    };
+                    if (this.split_ratio - ratio).abs() > 0.002 {
+                        this.split_ratio = ratio;
+                        this.session_dirty = true;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.split_dragging {
+                        this.split_dragging = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(cx.listener(Self::handle_canvas_key_down))
             // System, About User Manual & Locale actions
             .on_action(cx.listener(|this, _: &ToggleAboutManualAction, _, cx| {
@@ -2899,6 +2683,27 @@ impl Render for TacetStudio {
                 this.toggle_source_view(window, cx);
                 this.session_dirty = true;
             }))
+            .on_action(cx.listener(|this, _: &SplitEditorRightAction, window, cx| {
+                this.split_editor(SplitDirection::Horizontal, None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SplitEditorDownAction, window, cx| {
+                this.split_editor(SplitDirection::Vertical, None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseSplitPaneAction, window, cx| {
+                this.close_split_pane(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrimaryPaneAction, window, cx| {
+                this.focus_pane(0, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &FocusSecondaryPaneAction, window, cx| {
+                    this.focus_pane(1, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CycleFocusPaneAction, window, cx| {
+                let next = if this.focused_pane == 0 { 1 } else { 0 };
+                this.focus_pane(next, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleConcertPitchAction, _, cx| {
                 this.concert_pitch_mode = !this.concert_pitch_mode;
                 this.session_dirty = true;
@@ -2924,12 +2729,7 @@ impl Render for TacetStudio {
                 this.session_dirty = true;
                 cx.notify();
             }))
-            // Pure Tab Strip + 23px Clickable Breadcrumb Bar (hidden in Focus Mode)
-            .when(!self.focus_mode, |el| {
-                el.child(self.render_tab_bar(cx))
-                    .child(self.render_breadcrumbs(cx))
-            })
-            // Main Workspace: Optional File Drawer + Pure Scrollable Score Paper
+            // Main Workspace: Optional File Drawer + Single or Split Editor Panes
             .child(
                 div()
                     .flex_1()
@@ -2941,49 +2741,7 @@ impl Render for TacetStudio {
                     .when(self.sidebar_open && !self.focus_mode, |el| {
                         el.child(self.render_sidebar(cx))
                     })
-                    .child(
-                        div()
-                            .id("score-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_scroll()
-                            .track_scroll(&self.score_scroll_handle)
-                            .p_6()
-                            .on_drop(cx.listener(|this, ext: &gpui::ExternalPaths, window, cx| {
-                                this.handle_external_paths_drop(ext.paths(), window, cx);
-                            }))
-                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                                if this.hover_ghost.is_some() && this.active_drag.is_none() {
-                                    let inside_any = this
-                                        .system_origins
-                                        .lock()
-                                        .ok()
-                                        .map(|m| m.values().any(|b| b.contains(&ev.position)))
-                                        .unwrap_or(false);
-                                    if !inside_any {
-                                        this.hover_ghost = None;
-                                        cx.notify();
-                                    }
-                                }
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.hover_ghost = None;
-                                    if this.header_edit.is_some() {
-                                        this.commit_header_edit(window, cx);
-                                    }
-                                    if this.ribbon_open {
-                                        this.ribbon_open = false;
-                                        window.focus(&this.canvas_focus, cx);
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .child(center_content),
-                    ),
+                    .child(editor_panes),
             )
             // Quiet Status Footer (hidden in Focus Mode)
             .when(!self.focus_mode, |el| el.child(status_bar))
