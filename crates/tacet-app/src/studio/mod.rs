@@ -1,7 +1,9 @@
 mod actions;
+mod breadcrumbs;
 mod canvas_input;
 mod editing;
 mod file_ops;
+mod find_bar;
 mod manual_view;
 mod menus;
 mod palette;
@@ -9,6 +11,7 @@ mod tabs_ui;
 mod views;
 
 pub use actions::*;
+pub use palette::PaletteMode;
 pub use tabs_ui::OpenTabMode;
 
 use std::collections::{HashMap, HashSet};
@@ -140,8 +143,16 @@ pub struct TacetStudio {
     pub(crate) about_manual_open: bool,
     pub(crate) manual_chapter_idx: usize,
     pub(crate) palette_open: bool,
+    pub(crate) palette_mode: PaletteMode,
     pub(crate) palette_selected_idx: usize,
     pub(crate) palette_input: Entity<InlineTextInput>,
+    pub(crate) recent_palette_cmd_ids: Vec<String>,
+    pub(crate) workspace_files: Vec<PathBuf>,
+    pub(crate) breadcrumb_popover: Option<(usize, breadcrumbs::BreadcrumbPopoverKind)>,
+    pub(crate) find_open: bool,
+    pub(crate) find_input: Entity<InlineTextInput>,
+    pub(crate) find_matches: Vec<find_bar::ScoreSearchHit>,
+    pub(crate) find_active_idx: usize,
     pub(crate) header_edit: Option<HeaderEditField>,
     pub(crate) clipboard_measures: Vec<ClipboardMeasure>,
     pub(super) next_paste_nonce: u64,
@@ -224,6 +235,35 @@ impl TacetStudio {
         let composer_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
         let tempo_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
         let palette_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
+        let find_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
+
+        cx.subscribe_in(
+            &find_input,
+            window,
+            |this, _entity, event: &InlineInputEvent, window, cx| match event {
+                InlineInputEvent::TextEdited { text, .. } => {
+                    this.update_find_query(text, window, cx);
+                }
+                InlineInputEvent::RequestCommit
+                | InlineInputEvent::RequestDown
+                | InlineInputEvent::RequestNextMeasure => {
+                    this.find_next_match(window, cx);
+                }
+                InlineInputEvent::RequestShiftCommit
+                | InlineInputEvent::RequestUp
+                | InlineInputEvent::RequestPrevMeasure => {
+                    this.find_prev_match(window, cx);
+                }
+                InlineInputEvent::RequestDismiss => {
+                    this.close_find_in_score(window, cx);
+                }
+                InlineInputEvent::CursorMoved { .. }
+                | InlineInputEvent::RequestStepPrevMeasureTail
+                | InlineInputEvent::RequestStepNextMeasureHead
+                | InlineInputEvent::RequestTogglePlayback => {}
+            },
+        )
+        .detach();
 
         cx.subscribe_in(
             &palette_input,
@@ -233,7 +273,7 @@ impl TacetStudio {
                     this.palette_selected_idx = 0;
                     cx.notify();
                 }
-                InlineInputEvent::RequestCommit => {
+                InlineInputEvent::RequestCommit | InlineInputEvent::RequestShiftCommit => {
                     let q = entity.read(cx).content.to_string();
                     let matches = this.filtered_palette_entries(&q);
                     if let Some(entry) = matches
@@ -248,7 +288,7 @@ impl TacetStudio {
                         this.close_command_palette(window, cx);
                     }
                 }
-                InlineInputEvent::RequestNextMeasure => {
+                InlineInputEvent::RequestNextMeasure | InlineInputEvent::RequestDown => {
                     let q = entity.read(cx).content.to_string();
                     let len = this.filtered_palette_entries(&q).len().min(12);
                     if len > 0 {
@@ -256,7 +296,7 @@ impl TacetStudio {
                     }
                     cx.notify();
                 }
-                InlineInputEvent::RequestPrevMeasure => {
+                InlineInputEvent::RequestPrevMeasure | InlineInputEvent::RequestUp => {
                     let q = entity.read(cx).content.to_string();
                     let len = this.filtered_palette_entries(&q).len().min(12);
                     if len > 0 {
@@ -449,8 +489,16 @@ impl TacetStudio {
             about_manual_open: false,
             manual_chapter_idx: 0,
             palette_open: false,
+            palette_mode: PaletteMode::Commands,
             palette_selected_idx: 0,
             palette_input,
+            recent_palette_cmd_ids: Vec::new(),
+            workspace_files: Vec::new(),
+            breadcrumb_popover: None,
+            find_open: false,
+            find_input,
+            find_matches: Vec::new(),
+            find_active_idx: 0,
             header_edit: None,
             clipboard_measures: Vec::new(),
             next_paste_nonce: 1,
@@ -726,6 +774,35 @@ impl TacetStudio {
             inp.theme = theme;
             cx.notify();
         });
+        self.find_input.update(cx, |inp, cx| {
+            inp.theme = theme;
+            cx.notify();
+        });
+    }
+
+    /// Jumps selection to `measure_idx` (and optional `part_idx`), scrolls into view, and syncs ribbon.
+    pub(crate) fn jump_to_measure_and_part(
+        &mut self,
+        part_idx: Option<usize>,
+        measure_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        {
+            let tab = self.active_tab_mut();
+            let max_m = tab.document.measure_count().saturating_sub(1);
+            tab.selection.measure_idx = measure_idx.min(max_m);
+            if let Some(p) = part_idx {
+                let max_p = tab.document.parts.len().saturating_sub(1);
+                tab.selection.part_idx = p.min(max_p);
+            }
+            tab.selection.event_idx = Some(0);
+            tab.range_anchor = None;
+        }
+        self.clamp_active_selection();
+        self.pending_scroll_to_selection = true;
+        self.sync_active_ribbon_from_ir(window, cx);
+        cx.notify();
     }
 
     pub(super) fn active_text_dialect(&self) -> Option<Arc<dyn TextDialect>> {
@@ -1830,11 +1907,34 @@ impl Render for TacetStudio {
                 .localized_label(self.locale, &self.registry)
         };
 
-        // Whisper-quiet status footer (zero guide/tutorial copy).
+        let has_transposing_parts = self
+            .active_tab()
+            .document
+            .parts
+            .iter()
+            .any(|p| p.transposition_semitones != 0);
+        let notation_short = match self.notation_view {
+            NotationViewMode::Staff => b.actions.notation_view_staff.as_str(),
+            NotationViewMode::Jianpu => b.actions.notation_view_jianpu.as_str(),
+            NotationViewMode::Dual => b.actions.notation_view_dual.as_str(),
+        };
+        let layout_short = if self.source_view_mode {
+            b.workbench.layout_source.as_str()
+        } else if self.page_view_mode {
+            b.workbench.layout_a4.as_str()
+        } else {
+            b.workbench.layout_continuous.as_str()
+        };
+        let synth_badge = self
+            .active_synth_label
+            .clone()
+            .unwrap_or_else(|| b.workbench.builtin_piano_short.clone());
+
+        // Interactive quiet status footer (zero guide/tutorial copy; clickable workbench controls).
         let status_bar = div()
             .w_full()
             .h(px(24.0))
-            .px_4()
+            .px_3()
             .bg(palette.chrome_bg)
             .border_t_1()
             .border_color(palette.border)
@@ -1850,33 +1950,201 @@ impl Render for TacetStudio {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_3()
-                    .child(b.measure_indicator(selected_measure + 1, doc_measure_count))
-                    .child(mode_badge)
-                    .when(self.page_view_mode, |el| el.child("A4"))
-                    .when(self.concert_pitch_mode, |el| {
-                        el.child(div().text_color(palette.accent).child("C"))
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .id("status-measure")
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_quick_open(":", PaletteMode::Files, window, cx);
+                                }),
+                            )
+                            .child(b.measure_indicator(selected_measure + 1, doc_measure_count)),
+                    )
+                    .child(
+                        div()
+                            .id("status-dialect")
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.set_authoring_mode(this.authoring_mode.next(), window, cx);
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_quick_open(">", PaletteMode::Commands, window, cx);
+                                }),
+                            )
+                            .child(mode_badge),
+                    )
+                    .child(
+                        div()
+                            .id("status-notation")
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.notation_view = this.notation_view.next();
+                                    this.prefs.notation_view =
+                                        this.notation_view.pref_key().to_owned();
+                                    this.save_prefs();
+                                    this.bump_doc_revision(window);
+                                    this.refresh_app_menus(cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(notation_short),
+                    )
+                    .child(
+                        div()
+                            .id("status-layout")
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(if self.page_view_mode || self.source_view_mode {
+                                palette.accent
+                            } else {
+                                palette.text_muted
+                            })
+                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.page_view_mode = !this.page_view_mode;
+                                    if this.page_view_mode {
+                                        this.source_view_mode = false;
+                                    }
+                                    this.session_dirty = true;
+                                    this.clear_system_origins();
+                                    this.refresh_app_menus(cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_source_view(window, cx);
+                                    this.session_dirty = true;
+                                }),
+                            )
+                            .child(layout_short),
+                    )
+                    .when(self.concert_pitch_mode || has_transposing_parts, |el| {
+                        el.child(
+                            div()
+                                .id("status-concert-pitch")
+                                .px_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_color(if self.concert_pitch_mode {
+                                    palette.accent
+                                } else {
+                                    palette.text_muted
+                                })
+                                .hover(|st| st.bg(palette.hover_bg))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.concert_pitch_mode = !this.concert_pitch_mode;
+                                        this.session_dirty = true;
+                                        this.refresh_app_menus(cx);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child("C"),
+                        )
                     })
                     .when(active_voice_idx > 0, |el| {
                         el.child(b.voice_indicator(active_voice_idx + 1))
                     })
-                    .when(zoom_pct != 100, |el| el.child(format!("{zoom_pct}%")))
-                    .when_some(self.active_synth_label.clone(), |el, synth_name| {
-                        el.child(
-                            div()
-                                .id("status-active-synth")
-                                .cursor_pointer()
-                                .text_color(palette.accent)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.cycle_synthesizer(window, cx);
-                                    }),
-                                )
-                                .child(format!("♪ {synth_name}")),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .id("status-zoom")
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.px_per_sp = 11.5;
+                                    this.session_dirty = true;
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.px_per_sp = if this.px_per_sp < 11.0 {
+                                        11.5
+                                    } else if this.px_per_sp < 14.0 {
+                                        14.5
+                                    } else if this.px_per_sp < 17.0 {
+                                        17.5
+                                    } else {
+                                        9.5
+                                    };
+                                    this.session_dirty = true;
+                                    cx.notify();
+                                }),
+                            )
+                            .child(format!("{zoom_pct}%")),
+                    )
+                    .child(
+                        div()
+                            .id("status-active-synth")
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(if self.active_external_synth.is_some() {
+                                palette.accent
+                            } else {
+                                palette.text_muted
+                            })
+                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.cycle_synthesizer(window, cx);
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_quick_open(
+                                        ">synth",
+                                        PaletteMode::Commands,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(format!("♪ {synth_badge}")),
+                    ),
             )
             .child(
                 div()
@@ -2592,10 +2860,32 @@ impl Render for TacetStudio {
             }))
             .on_action(
                 cx.listener(|this, _: &ToggleCommandPaletteAction, window, cx| {
-                    if this.palette_open {
+                    if this.palette_open && this.palette_mode == PaletteMode::Commands {
                         this.close_command_palette(window, cx);
                     } else {
                         this.open_command_palette(window, cx);
+                    }
+                }),
+            )
+            .on_action(cx.listener(|this, _: &OpenQuickOpenAction, window, cx| {
+                if this.palette_open && this.palette_mode == PaletteMode::Files {
+                    this.close_command_palette(window, cx);
+                } else {
+                    this.open_quick_open("", PaletteMode::Files, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenGoToMeasureAction, window, cx| {
+                this.open_quick_open(":", PaletteMode::Files, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenGoToSymbolAction, window, cx| {
+                this.open_quick_open("@", PaletteMode::Files, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleFindInScoreAction, window, cx| {
+                    if this.find_open {
+                        this.close_find_in_score(window, cx);
+                    } else {
+                        this.open_find_in_score(window, cx);
                     }
                 }),
             )
@@ -2634,8 +2924,11 @@ impl Render for TacetStudio {
                 this.session_dirty = true;
                 cx.notify();
             }))
-            // Pure Tab Strip (hidden in Focus Mode; ZERO editing toolbar row!)
-            .when(!self.focus_mode, |el| el.child(self.render_tab_bar(cx)))
+            // Pure Tab Strip + 23px Clickable Breadcrumb Bar (hidden in Focus Mode)
+            .when(!self.focus_mode, |el| {
+                el.child(self.render_tab_bar(cx))
+                    .child(self.render_breadcrumbs(cx))
+            })
             // Main Workspace: Optional File Drawer + Pure Scrollable Score Paper
             .child(
                 div()
@@ -2709,6 +3002,14 @@ impl Render for TacetStudio {
             // All-Open-Tabs Overflow Picker (`▾` on tab strip right edge)
             .when(self.tab_overflow_open.is_some(), |el| {
                 el.child(self.render_tab_overflow_popover(cx))
+            })
+            // Breadcrumb Parts / Sections Jump Popover
+            .when(self.breadcrumb_popover.is_some(), |el| {
+                el.child(self.render_breadcrumb_popover(cx))
+            })
+            // `⌘F` Find in Score Floating Bar
+            .when(self.find_open && !self.focus_mode, |el| {
+                el.child(self.render_find_in_score_bar(cx))
             })
     }
 }

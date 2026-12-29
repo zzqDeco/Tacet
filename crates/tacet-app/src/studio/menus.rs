@@ -190,6 +190,19 @@ impl TacetStudio {
                 items
             }),
             Menu::new(b.menus.view.as_str()).items([
+                MenuItem::action(b.workbench.quick_open_action.as_str(), OpenQuickOpenAction),
+                MenuItem::action(
+                    b.workbench.go_to_measure_action.as_str(),
+                    OpenGoToMeasureAction,
+                ),
+                MenuItem::action(
+                    b.workbench.go_to_symbol_action.as_str(),
+                    OpenGoToSymbolAction,
+                ),
+                MenuItem::action(
+                    b.workbench.find_in_score_action.as_str(),
+                    ToggleFindInScoreAction,
+                ),
                 MenuItem::action(
                     b.actions.command_palette.as_str(),
                     ToggleCommandPaletteAction,

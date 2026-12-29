@@ -159,7 +159,7 @@ impl TacetStudio {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InlineInputEvent::RequestCommit => {
+            InlineInputEvent::RequestCommit | InlineInputEvent::RequestShiftCommit => {
                 self.commit_header_edit(window, cx);
             }
             InlineInputEvent::RequestDismiss => {
@@ -185,6 +185,8 @@ impl TacetStudio {
             }
             InlineInputEvent::TextEdited { .. }
             | InlineInputEvent::CursorMoved { .. }
+            | InlineInputEvent::RequestUp
+            | InlineInputEvent::RequestDown
             | InlineInputEvent::RequestStepPrevMeasureTail
             | InlineInputEvent::RequestStepNextMeasureHead
             | InlineInputEvent::RequestTogglePlayback => {}
@@ -211,7 +213,9 @@ impl TacetStudio {
                         self.apply_lyrics_edit(&text, window, cx);
                     }
                 }
-                InlineInputEvent::RequestNextMeasure | InlineInputEvent::RequestCommit => {
+                InlineInputEvent::RequestNextMeasure
+                | InlineInputEvent::RequestCommit
+                | InlineInputEvent::RequestShiftCommit => {
                     self.advance_to_next_measure(false, window, cx);
                 }
                 InlineInputEvent::RequestPrevMeasure => {
@@ -232,7 +236,9 @@ impl TacetStudio {
                     self.reopen_inline_session(window, cx, true);
                     cx.notify();
                 }
-                InlineInputEvent::CursorMoved { .. } => {}
+                InlineInputEvent::CursorMoved { .. }
+                | InlineInputEvent::RequestUp
+                | InlineInputEvent::RequestDown => {}
             }
             return;
         }
@@ -304,7 +310,9 @@ impl TacetStudio {
                 }
                 cx.notify();
             }
-            InlineInputEvent::RequestNextMeasure | InlineInputEvent::RequestCommit => {
+            InlineInputEvent::RequestNextMeasure
+            | InlineInputEvent::RequestCommit
+            | InlineInputEvent::RequestShiftCommit => {
                 self.advance_to_next_measure(true, window, cx);
             }
             InlineInputEvent::RequestPrevMeasure => {
@@ -322,6 +330,7 @@ impl TacetStudio {
             InlineInputEvent::RequestDismiss => {
                 self.dismiss_top_overlay(window, cx);
             }
+            InlineInputEvent::RequestUp | InlineInputEvent::RequestDown => {}
         }
     }
 
@@ -1376,6 +1385,12 @@ impl TacetStudio {
             window.focus(&self.canvas_focus, cx);
         } else if self.tab_overflow_open.is_some() {
             self.tab_overflow_open = None;
+            window.focus(&self.canvas_focus, cx);
+        } else if self.breadcrumb_popover.is_some() {
+            self.breadcrumb_popover = None;
+            window.focus(&self.canvas_focus, cx);
+        } else if self.find_open {
+            self.find_open = false;
             window.focus(&self.canvas_focus, cx);
         } else if self.about_manual_open {
             self.about_manual_open = false;
