@@ -33,6 +33,45 @@ use self::sizing::{
     MeasureSizing, MeasureXLayout, RIGHT_MARGIN_SP, STAFF_HEIGHT_SP,
 };
 
+/// Resolves an arbitrary rhythmic beat offset within a measure to an exact horizontal X
+/// coordinate (`StaffSpaces`), linearly interpolating between bracketing note timepoints when
+/// `beat` does not coincide with a note onset (e.g. `5/16`, `7/16`, or mid-bar chord/pedal marks).
+fn resolve_measure_beat_x(
+    tp_x: &HashMap<MusicalDuration, f32>,
+    beat: MusicalDuration,
+    measure_dur: MusicalDuration,
+    start_x: f32,
+    end_x: f32,
+) -> f32 {
+    if let Some(&x) = tp_x.get(&beat) {
+        return x;
+    }
+    let zero = Ratio::new(0, 1);
+    if beat <= zero {
+        return start_x;
+    }
+    if beat >= measure_dur {
+        return end_x;
+    }
+    let mut lo = (zero, start_x);
+    let mut hi = (measure_dur, end_x);
+    for (&b, &x) in tp_x {
+        if b < beat && b > lo.0 {
+            lo = (b, x);
+        }
+        if b > beat && b < hi.0 {
+            hi = (b, x);
+        }
+    }
+    let span_q = duration_to_quarters(hi.0 - lo.0);
+    if span_q <= 1e-6 {
+        lo.1
+    } else {
+        let t = (duration_to_quarters(beat - lo.0) / span_q).clamp(0.0, 1.0) as f32;
+        lo.1 + (hi.1 - lo.1) * t
+    }
+}
+
 /// Runs the 5-stage pure-Rust SMuFL layout pipeline producing a resolution-independent `EngravedScore`.
 pub fn engrave_score(
     doc: &ScoreDocument,
@@ -651,11 +690,15 @@ fn build_system(
             ));
 
             // Queue chord symbols for the dedicated above-staff chord lane.
+            let m_dur = doc.effective_time(p_idx, m_idx).measure_duration();
             for (chord_idx, chord) in measure.chords.iter().enumerate() {
-                let ch_x = tp_x
-                    .get(&chord.beat_offset)
-                    .copied()
-                    .unwrap_or(ml.content_start_x);
+                let ch_x = resolve_measure_beat_x(
+                    tp_x,
+                    chord.beat_offset,
+                    m_dur,
+                    ml.content_start_x,
+                    ml.x_end - 0.35,
+                );
                 part_chords[p_idx].push(PendingChordLabel {
                     x_sp: ch_x,
                     text: chord.text.clone(),
@@ -1312,14 +1355,14 @@ fn build_system(
             let x_for_anchor = |m_idx: usize, beat: MusicalDuration, fallback_end: bool| -> f32 {
                 if let Some(pos) = measure_range.clone().position(|i| i == m_idx) {
                     let ml = &measure_layouts[pos];
-                    measure_tp_x[pos]
-                        .get(&beat)
-                        .copied()
-                        .unwrap_or(if fallback_end {
-                            ml.x_end - 0.35
-                        } else {
-                            ml.content_start_x
-                        })
+                    let m_dur = doc.effective_time(p_idx, m_idx).measure_duration();
+                    resolve_measure_beat_x(
+                        &measure_tp_x[pos],
+                        beat,
+                        m_dur,
+                        ml.content_start_x,
+                        ml.x_end - 0.35,
+                    )
                 } else if fallback_end {
                     actual_system_right - 0.35
                 } else {
@@ -1330,7 +1373,12 @@ fn build_system(
                 }
             };
             let x_start = x_for_anchor(sm, sp.start_beat, false);
-            let x_end = x_for_anchor(em, sp.end_beat, true).max(x_start + 1.8);
+            let min_span_w = if sp.kind == SpannerKind::Pedal {
+                0.55
+            } else {
+                1.45
+            };
+            let x_end = x_for_anchor(em, sp.end_beat, true).max(x_start + min_span_w);
             part_spanners[p_idx].push(PendingSpannerSlice {
                 kind: sp.kind,
                 x_start,
@@ -1371,7 +1419,7 @@ fn build_system(
             }
             part_max_y[p_idx] = dyn_baseline_y + 0.55;
         }
-        let hairpin_slices: Vec<_> = part_spanners[p_idx]
+        let mut hairpin_slices: Vec<_> = part_spanners[p_idx]
             .iter()
             .copied()
             .filter(|s| {
@@ -1381,9 +1429,19 @@ fn build_system(
                 )
             })
             .collect();
+        hairpin_slices.sort_by(|a, b| {
+            a.x_start
+                .partial_cmp(&b.x_start)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         if !hairpin_slices.is_empty() {
             let hp_mid_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 0.9) + 1.0;
-            for sp in hairpin_slices {
+            for i in 0..hairpin_slices.len() {
+                let sp = hairpin_slices[i];
+                let hp_end = hairpin_slices
+                    .get(i + 1)
+                    .map_or(sp.x_end, |next| sp.x_end.min(next.x_start - 0.25))
+                    .max(sp.x_start + 0.5);
                 let half_h = 0.42f32;
                 let (l_off, r_off) = if sp.kind == SpannerKind::HairpinCrescendo {
                     (0.0, half_h)
@@ -1394,8 +1452,8 @@ fn build_system(
                 p_prims.push(DrawPrimitive::FilledPath {
                     commands: vec![
                         PathCmdSp::MoveTo(PointSp::new(sp.x_start, hp_mid_y - l_off)),
-                        PathCmdSp::LineTo(PointSp::new(sp.x_end, hp_mid_y - r_off)),
-                        PathCmdSp::LineTo(PointSp::new(sp.x_end, hp_mid_y - r_off + 0.11)),
+                        PathCmdSp::LineTo(PointSp::new(hp_end, hp_mid_y - r_off)),
+                        PathCmdSp::LineTo(PointSp::new(hp_end, hp_mid_y - r_off + 0.11)),
                         PathCmdSp::LineTo(PointSp::new(sp.x_start, hp_mid_y - l_off + 0.11)),
                         PathCmdSp::Close,
                     ],
@@ -1406,8 +1464,8 @@ fn build_system(
                 p_prims.push(DrawPrimitive::FilledPath {
                     commands: vec![
                         PathCmdSp::MoveTo(PointSp::new(sp.x_start, hp_mid_y + l_off - 0.11)),
-                        PathCmdSp::LineTo(PointSp::new(sp.x_end, hp_mid_y + r_off - 0.11)),
-                        PathCmdSp::LineTo(PointSp::new(sp.x_end, hp_mid_y + r_off)),
+                        PathCmdSp::LineTo(PointSp::new(hp_end, hp_mid_y + r_off - 0.11)),
+                        PathCmdSp::LineTo(PointSp::new(hp_end, hp_mid_y + r_off)),
                         PathCmdSp::LineTo(PointSp::new(sp.x_start, hp_mid_y + l_off)),
                         PathCmdSp::Close,
                     ],
@@ -1448,15 +1506,25 @@ fn build_system(
             }
         }
 
-        // 3. BELOW-staff Pedal lane (`Ped.` ... `*` bracket).
-        let pedal_slices: Vec<_> = part_spanners[p_idx]
+        // 3. BELOW-staff Pedal lane (`Ped.` ... `*` bracket), clamped cleanly before adjacent `Ped.`.
+        let mut pedal_slices: Vec<_> = part_spanners[p_idx]
             .iter()
             .copied()
             .filter(|s| s.kind == SpannerKind::Pedal)
             .collect();
+        pedal_slices.sort_by(|a, b| {
+            a.x_start
+                .partial_cmp(&b.x_start)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         if !pedal_slices.is_empty() {
             let ped_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 1.0) + 1.45;
-            for sp in pedal_slices {
+            let ped_label_advance = estimate_text_width_sp("Ped.", 1.15).max(2.35) + 0.15;
+            for i in 0..pedal_slices.len() {
+                let sp = pedal_slices[i];
+                let clamped_x_end = pedal_slices
+                    .get(i + 1)
+                    .map_or(sp.x_end, |next| sp.x_end.min(next.x_start - 0.35));
                 let line_start = if sp.show_start_label {
                     p_prims.push(DrawPrimitive::TextLabel {
                         pos_sp: PointSp::new(sp.x_start, ped_y),
@@ -1466,19 +1534,26 @@ fn build_system(
                         italic: true,
                         role: ColorRole::Ink,
                     });
-                    sp.x_start + 2.4
+                    sp.x_start + ped_label_advance
                 } else {
                     sp.x_start
                 };
-                let line_end = (sp.x_end - 0.15).max(line_start + 0.8);
-                p_prims.push(DrawPrimitive::Rect {
-                    rect_sp: RectSp::new(line_start, ped_y - 0.15, line_end - line_start, 0.1),
-                    role: ColorRole::Ink,
-                    pixel_snap_y: true,
-                });
-                if sp.show_end_hook {
+                let line_end = (clamped_x_end - 0.12).max(line_start);
+                if line_end > line_start + 0.10 {
                     p_prims.push(DrawPrimitive::Rect {
-                        rect_sp: RectSp::new(line_end - 0.1, ped_y - 0.65, 0.1, 0.6),
+                        rect_sp: RectSp::new(line_start, ped_y - 0.15, line_end - line_start, 0.1),
+                        role: ColorRole::Ink,
+                        pixel_snap_y: true,
+                    });
+                }
+                if sp.show_end_hook && clamped_x_end > line_start + 0.05 {
+                    p_prims.push(DrawPrimitive::Rect {
+                        rect_sp: RectSp::new(
+                            (line_end - 0.1).max(line_start),
+                            ped_y - 0.65,
+                            0.1,
+                            0.6,
+                        ),
                         role: ColorRole::Ink,
                         pixel_snap_y: false,
                     });
@@ -1488,14 +1563,23 @@ fn build_system(
         }
 
         // 4. ABOVE-staff Ottava lane (`8va` / `8vb` dashed line).
-        let ottava_slices: Vec<_> = part_spanners[p_idx]
+        let mut ottava_slices: Vec<_> = part_spanners[p_idx]
             .iter()
             .copied()
             .filter(|s| matches!(s.kind, SpannerKind::OttavaUp | SpannerKind::OttavaDown))
             .collect();
+        ottava_slices.sort_by(|a, b| {
+            a.x_start
+                .partial_cmp(&b.x_start)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         if !ottava_slices.is_empty() {
             let ott_y = part_min_y[p_idx].min(-0.9) - 1.15;
-            for sp in ottava_slices {
+            for i in 0..ottava_slices.len() {
+                let sp = ottava_slices[i];
+                let ott_end = ottava_slices
+                    .get(i + 1)
+                    .map_or(sp.x_end, |next| sp.x_end.min(next.x_start - 0.25));
                 let mut dash_x = sp.x_start;
                 if sp.show_start_label {
                     let lbl = if sp.kind == SpannerKind::OttavaUp {
@@ -1513,8 +1597,8 @@ fn build_system(
                     });
                     dash_x += 2.25;
                 }
-                while dash_x + 0.35 < sp.x_end {
-                    let dw = (0.48f32).min(sp.x_end - dash_x);
+                while dash_x + 0.35 < ott_end {
+                    let dw = (0.48f32).min(ott_end - dash_x);
                     p_prims.push(DrawPrimitive::Rect {
                         rect_sp: RectSp::new(dash_x, ott_y, dw, 0.1),
                         role: ColorRole::Ink,
@@ -1522,9 +1606,9 @@ fn build_system(
                     });
                     dash_x += 0.85;
                 }
-                if sp.show_end_hook {
+                if sp.show_end_hook && ott_end > sp.x_start + 0.25 {
                     p_prims.push(DrawPrimitive::Rect {
-                        rect_sp: RectSp::new(sp.x_end - 0.1, ott_y, 0.1, 0.6),
+                        rect_sp: RectSp::new(ott_end - 0.1, ott_y, 0.1, 0.6),
                         role: ColorRole::Ink,
                         pixel_snap_y: false,
                     });
@@ -1556,6 +1640,54 @@ fn build_system(
                 });
             }
             part_min_y[p_idx] = chord_baseline_y - 1.55;
+        }
+
+        // 5b. ABOVE-staff Tempo Spanner lane (`rit. - - -` / `accel. - - -`).
+        let mut tempo_slices: Vec<_> = part_spanners[p_idx]
+            .iter()
+            .copied()
+            .filter(|s| matches!(s.kind, SpannerKind::Ritardando | SpannerKind::Accelerando))
+            .collect();
+        tempo_slices.sort_by(|a, b| {
+            a.x_start
+                .partial_cmp(&b.x_start)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if !tempo_slices.is_empty() {
+            let tempo_y = part_min_y[p_idx].min(-0.9) - 1.05;
+            for i in 0..tempo_slices.len() {
+                let sp = tempo_slices[i];
+                let end_x = tempo_slices
+                    .get(i + 1)
+                    .map_or(sp.x_end, |next| sp.x_end.min(next.x_start - 0.35));
+                let mut dash_x = sp.x_start;
+                if sp.show_start_label {
+                    let lbl = if sp.kind == SpannerKind::Ritardando {
+                        "rit."
+                    } else {
+                        "accel."
+                    };
+                    p_prims.push(DrawPrimitive::TextLabel {
+                        pos_sp: PointSp::new(sp.x_start, tempo_y + 0.35),
+                        text: lbl.to_owned(),
+                        size_sp: 1.12,
+                        bold: true,
+                        italic: true,
+                        role: ColorRole::Ink,
+                    });
+                    dash_x += estimate_text_width_sp(lbl, 1.12) + 0.45;
+                }
+                while dash_x + 0.35 < end_x {
+                    let dw = (0.45f32).min(end_x - dash_x);
+                    p_prims.push(DrawPrimitive::Rect {
+                        rect_sp: RectSp::new(dash_x, tempo_y, dw, 0.09),
+                        role: ColorRole::Ink,
+                        pixel_snap_y: true,
+                    });
+                    dash_x += 0.85;
+                }
+            }
+            part_min_y[p_idx] = tempo_y - 0.95;
         }
 
         // 6. System-level Volta endings (`1.`, `2.`) placed strictly ABOVE Part 0's chord lane!

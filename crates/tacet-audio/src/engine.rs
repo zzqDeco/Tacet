@@ -353,7 +353,8 @@ impl AudioKernel {
             .map(|(idx, seg)| {
                 (
                     idx,
-                    seg.bpm.max(30.0),
+                    seg.bpm_at_offset(self.current_beat - seg.timeline_start_beat)
+                        .max(30.0),
                     seg.timeline_start_beat,
                     seg.beat_unit_quarters.max(0.125),
                 )
@@ -411,10 +412,7 @@ impl AudioKernel {
         // Trigger scheduled notes starting within this block.
         while let Some(ev) = tl.events.get(self.next_event_idx) {
             if ev.start_beat <= next_beat {
-                let ev_bpm = tl
-                    .segment_for_timeline_beat(ev.start_beat)
-                    .map(|(_, s)| s.bpm.max(30.0))
-                    .unwrap_or(seg_bpm);
+                let ev_bpm = tl.bpm_at_timeline_beat(ev.start_beat).max(30.0);
                 let dur_sec = (ev.duration_beats / (ev_bpm / 60.0)) as f32;
                 let ch = ev.channel.min(15);
                 if self.last_program_per_ch[ch as usize] != ev.program {

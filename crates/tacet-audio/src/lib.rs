@@ -664,4 +664,313 @@ mod tests {
         assert!(engine.load_soundfont_checked(b"not-a-valid-sf2").is_err());
         engine.reset_builtin_piano();
     }
+
+    #[test]
+    fn grand_staff_couples_pedal_dynamics_and_voicing_without_cross_instrument_leakage() {
+        use tacet_ir::{
+            Clef, DiatonicStep, DynamicMark, EventKind, KeySignature, NoteData, Pitch,
+            ScoreMetadata, SpannerKind, TimeSignature, TimedEvent,
+        };
+
+        // 1. Two-part Piano Grand Staff (Treble GM 0 + Bass GM 0):
+        //    Pedal is authored ONLY on Part 1 (Bass); `@mp` is authored ONLY on Part 0 (Treble).
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Grand Staff Coupling".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 120,
+        });
+        doc.add_part("rh", "Right Hand", Clef::Treble);
+        doc.add_part("lh", "Left Hand", Clef::Bass);
+        let _rh_m0 = doc.alloc_measure(0);
+        let lh_m0 = doc.alloc_measure(1);
+
+        // RH beat 0: `@mp` chord {C5, E5, G5} eighth note, then rest.
+        let mut rh_chord = TimedEvent {
+            duration: num_rational::Ratio::new(1, 8),
+            dots: 0,
+            kind: EventKind::Chord(vec![
+                NoteData::new(Pitch::new(DiatonicStep::C, 0, 5)),
+                NoteData::new(Pitch::new(DiatonicStep::E, 0, 5)),
+                NoteData::new(Pitch::new(DiatonicStep::G, 0, 5)),
+            ]),
+            articulations: Default::default(),
+            ornaments: Default::default(),
+            grace_notes: Vec::new(),
+            dynamic: Some(DynamicMark::MP),
+            tie_to_next: false,
+            slur: Default::default(),
+        };
+        rh_chord.dynamic = Some(DynamicMark::MP);
+        doc.push_event(0, 0, 0, rh_chord);
+        doc.push_event(0, 0, 0, TimedEvent::rest(8, 0));
+        doc.push_event(
+            0,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::A, 0, 5), 4, 0),
+        );
+        doc.push_event(
+            0,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::B, 0, 5), 2, 0),
+        );
+
+        // LH: no dynamic mark; bass root C2 + mid-register G3 eighth notes.
+        doc.push_event(
+            1,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 2), 8, 0),
+        );
+        doc.push_event(
+            1,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::G, 0, 3), 8, 0),
+        );
+        doc.push_event(
+            1,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 3), 4, 0),
+        );
+        doc.push_event(
+            1,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 3), 2, 0),
+        );
+
+        // Back-to-back split pedal ONLY on LH: [0/1..1/2] and [1/2..7/8].
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            1,
+            lh_m0,
+            num_rational::Ratio::new(0, 1),
+            lh_m0,
+            num_rational::Ratio::new(1, 2),
+            false,
+        );
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            1,
+            lh_m0,
+            num_rational::Ratio::new(1, 2),
+            lh_m0,
+            num_rational::Ratio::new(7, 8),
+            false,
+        );
+
+        let tl = compile_score_timeline(&doc, 0);
+
+        // RH eighth chord at beat 0 MUST inherit LH's pedal sustain up to beat 2.0!
+        let rh_g5 = tl
+            .events
+            .iter()
+            .find(|e| e.channel == 0 && e.midi == 79)
+            .expect("RH G5");
+        let rh_c5 = tl
+            .events
+            .iter()
+            .find(|e| e.channel == 0 && e.midi == 72)
+            .expect("RH C5");
+        let rh_b5 = tl
+            .events
+            .iter()
+            .find(|e| e.channel == 0 && e.midi == 83)
+            .expect("RH B5 at beat 2.0");
+        let lh_g3 = tl
+            .events
+            .iter()
+            .find(|e| e.channel == 1 && e.midi == 55)
+            .expect("LH G3");
+
+        assert!(
+            (rh_g5.duration_beats - 2.0).abs() < 1e-4,
+            "RH note must be sustained by LH Grand Staff pedal to beat 2.0, got {}",
+            rh_g5.duration_beats
+        );
+        // RH B5 at beat 2.0 must catch the SECOND pedal [1/2..7/8] (ending at beat 3.5 -> dur 1.5, or base 1.88 >= 1.5)!
+        assert!(rh_b5.duration_beats >= 1.5);
+        // Top melody note G5 must be voiced louder than inner chord note C5 and LH accompaniment G3.
+        assert!(
+            rh_g5.velocity > rh_c5.velocity,
+            "top chord note ({}) must exceed inner note ({})",
+            rh_g5.velocity,
+            rh_c5.velocity
+        );
+        assert!(
+            rh_g5.velocity > lh_g3.velocity,
+            "RH @mp melody ({}) must exceed LH accompaniment ({}) via shared dynamic + hand balance",
+            rh_g5.velocity,
+            lh_g3.velocity
+        );
+        assert!(
+            lh_g3.velocity < DynamicMark::MP.default_velocity(),
+            "LH must inherit RH @mp (74) and attenuate below it, got {}",
+            lh_g3.velocity
+        );
+
+        // Both ch 0 and ch 1 must receive CC64=127 & CC64=0, with CC64=0 strictly before CC64=127 at beat 2.0.
+        let ch0_beat2: Vec<u8> = tl
+            .control_events
+            .iter()
+            .filter(|c| c.channel == 0 && c.controller == 64 && (c.beat - 2.0).abs() < 1e-6)
+            .map(|c| c.value)
+            .collect();
+        assert_eq!(ch0_beat2, vec![0, 127]);
+
+        // 2. Non-piano duo (Violin GM 40 + Cello GM 42) must NOT cross-couple pedal.
+        doc.parts[0].gm_program = Some(40);
+        doc.parts[1].gm_program = Some(42);
+        let tl_strings = compile_score_timeline(&doc, 0);
+        let vln_g5 = tl_strings
+            .events
+            .iter()
+            .find(|e| e.channel == 0 && e.midi == 79)
+            .expect("Violin G5");
+        assert!(
+            vln_g5.duration_beats < 0.6,
+            "Violin must NOT inherit Cello pedal, got dur {}",
+            vln_g5.duration_beats
+        );
+        assert!(
+            !tl_strings
+                .control_events
+                .iter()
+                .any(|c| c.channel == 0 && c.controller == 64),
+            "Violin channel 0 must not receive Cello's CC64"
+        );
+    }
+
+    #[test]
+    fn builtin_piano_synth_isolates_channels_honors_cc64_and_handles_dense_stealing() {
+        let mut synth = BuiltinPianoSynth::new(44_100);
+
+        // 1. Overlapping middle C on ch 0 (RH) and ch 1 (LH): releasing ch 1 must NOT cut off ch 0!
+        synth.note_on_ch(0, 60, 100, 1.5);
+        let mut l = vec![0.0f32; 1024];
+        let mut r = vec![0.0f32; 1024];
+        synth.render(&mut l, &mut r);
+        synth.note_on_ch(1, 64, 90, 1.5);
+        synth.note_off_ch(1, 60); // wrong channel for C4 -> must leave ch 0 C4 singing!
+        for _ in 0..12 {
+            synth.render(&mut l, &mut r);
+        }
+        let sustained_peak = l.iter().chain(&r).fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(
+            sustained_peak > 0.02,
+            "releasing ch 1 must not cut off ch 0's sustained note, got peak={sustained_peak}"
+        );
+
+        // 2. Live CC64 sustain holds note past note_off_ch until CC64=0.
+        let mut ped_synth = BuiltinPianoSynth::new(44_100);
+        ped_synth.control_change(0, 64, 127);
+        ped_synth.note_on_ch(0, 69, 105, 0.10);
+        ped_synth.note_off_ch(0, 69);
+        for _ in 0..15 {
+            ped_synth.render(&mut l, &mut r);
+        }
+        let held_peak = l.iter().chain(&r).fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(
+            held_peak > 0.02,
+            "CC64=127 must hold note past note_off_ch, got peak={held_peak}"
+        );
+        ped_synth.control_change(0, 64, 0);
+        for _ in 0..30 {
+            ped_synth.render(&mut l, &mut r);
+        }
+        let released_peak = l.iter().chain(&r).fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(
+            released_peak < 1e-4,
+            "CC64=0 must release held note cleanly to silence, got peak={released_peak}"
+        );
+
+        // 3. Saturating 56 notes (>48 voices) produces finite bounded audio and decays cleanly.
+        let mut dense = BuiltinPianoSynth::new(44_100);
+        for i in 0..56u8 {
+            dense.note_on_ch(i % 2, 36 + (i % 48), 95, 0.15);
+            dense.render(&mut l[..128], &mut r[..128]);
+        }
+        dense.render(&mut l, &mut r);
+        assert!(l.iter().chain(&r).all(|s| s.is_finite() && s.abs() <= 1.0));
+        dense.all_notes_off();
+        for _ in 0..35 {
+            dense.render(&mut l, &mut r);
+        }
+        let dense_tail = l.iter().chain(&r).fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(
+            dense_tail < 1e-4,
+            "dense tail must decay < 1e-4, got {dense_tail}"
+        );
+    }
+
+    #[test]
+    fn continuous_ritardando_and_accelerando_ramp_tempo_smoothly() {
+        use std::sync::Arc;
+        use tacet_ir::{
+            Clef, DiatonicStep, KeySignature, Pitch, ScoreMetadata, SpannerKind, TimeSignature,
+            TimedEvent,
+        };
+
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Rit Curve".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 120,
+        });
+        doc.add_part("p1", "Piano", Clef::Treble);
+        let m0 = doc.alloc_measure(0);
+        let m1 = doc.alloc_measure(0);
+        for m in 0..2 {
+            for _ in 0..4 {
+                doc.push_event(
+                    0,
+                    m,
+                    0,
+                    TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 4), 4, 0),
+                );
+            }
+        }
+        doc.add_spanner(
+            SpannerKind::Ritardando,
+            0,
+            m0,
+            num_rational::Ratio::new(0, 1),
+            m1,
+            num_rational::Ratio::new(1, 1),
+            false,
+        );
+
+        let tl = compile_score_timeline(&doc, 0);
+        assert!(tl.segments[0].bpm > tl.segments[0].end_bpm);
+        assert!(tl.segments[1].bpm > tl.segments[1].end_bpm);
+        assert!(
+            tl.bpm_at_timeline_beat(7.5) < 95.0,
+            "expected rit. near end to drop below 95 BPM, got {}",
+            tl.bpm_at_timeline_beat(7.5)
+        );
+
+        let clock = Arc::new(engine::SharedClock::default());
+        let mut kernel = engine::AudioKernel::new(22_050, clock.clone());
+        kernel.start_timeline(tl);
+        let mut rendered_samples = 0usize;
+        for _ in 0..200 {
+            kernel.render_block(1024);
+            rendered_samples += 1024;
+            if !clock.snapshot().is_playing {
+                break;
+            }
+        }
+        let rendered_sec = rendered_samples as f64 / 22_050.0;
+        // Flat 120 BPM for 8 beats = 4.0s; with 28% rit. across 2 bars, total must exceed 4.4s.
+        assert!(
+            rendered_sec > 4.4 && rendered_sec < 5.6,
+            "expected rit. playback duration between 4.4s and 5.6s, got {rendered_sec:.2}s"
+        );
+    }
 }

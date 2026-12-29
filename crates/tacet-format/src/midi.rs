@@ -65,32 +65,119 @@ pub fn export_midi(doc: &ScoreDocument) -> Vec<u8> {
     header.extend_from_slice(&MIDI_TPQN.to_be_bytes());
     write_chunk(&mut out, b"MThd", &header);
 
-    // Track 0: tempo, time signature, key signature, title.
-    let mut t0 = Vec::new();
-    write_vlq(&mut t0, 0);
-    t0.extend_from_slice(&[0xFF, 0x03]);
-    let title_bytes = doc.meta.title.as_bytes();
-    write_vlq(&mut t0, title_bytes.len() as u32);
-    t0.extend_from_slice(title_bytes);
+    // Track 0: tempo (initial + mid-score + smooth rit./accel. ramps), time signature, key signature, title.
+    let mut t0_events: Vec<(u32, u8, Vec<u8>)> = Vec::new();
+    {
+        let title_bytes = doc.meta.title.as_bytes();
+        let mut title_meta = vec![0xFF, 0x03];
+        write_vlq(&mut title_meta, title_bytes.len() as u32);
+        title_meta.extend_from_slice(title_bytes);
+        t0_events.push((0, 0, title_meta));
+    }
 
-    let us_per_quarter = (60_000_000u32 / doc.meta.initial_tempo_bpm.max(30) as u32).max(1);
-    write_vlq(&mut t0, 0);
-    t0.extend_from_slice(&[
-        0xFF,
-        0x51,
-        0x03,
-        ((us_per_quarter >> 16) & 0xFF) as u8,
-        ((us_per_quarter >> 8) & 0xFF) as u8,
-        (us_per_quarter & 0xFF) as u8,
-    ]);
+    let push_tempo_meta = |events: &mut Vec<(u32, u8, Vec<u8>)>, tick: u32, bpm: f64| {
+        let us_per_quarter = (60_000_000.0 / bpm.clamp(30.0, 360.0)).round().max(1.0) as u32;
+        events.push((
+            tick,
+            2,
+            vec![
+                0xFF,
+                0x51,
+                0x03,
+                ((us_per_quarter >> 16) & 0xFF) as u8,
+                ((us_per_quarter >> 8) & 0xFF) as u8,
+                (us_per_quarter & 0xFF) as u8,
+            ],
+        ));
+    };
+
+    push_tempo_meta(&mut t0_events, 0, doc.meta.initial_tempo_bpm.max(30) as f64);
 
     let den_pow = (doc.meta.initial_time.den.max(1) as f64).log2().round() as u8;
-    write_vlq(&mut t0, 0);
-    t0.extend_from_slice(&[0xFF, 0x58, 0x04, doc.meta.initial_time.num, den_pow, 24, 8]);
+    t0_events.push((
+        0,
+        1,
+        vec![0xFF, 0x58, 0x04, doc.meta.initial_time.num, den_pow, 24, 8],
+    ));
+    t0_events.push((
+        0,
+        1,
+        vec![0xFF, 0x59, 0x02, doc.meta.initial_key.fifths as u8, 0],
+    ));
 
-    write_vlq(&mut t0, 0);
-    t0.extend_from_slice(&[0xFF, 0x59, 0x02, doc.meta.initial_key.fifths as u8, 0]);
+    // Precompute measure start ticks across the score for Track 0 tempo & rit./accel. ramps.
+    let m_count = doc.measure_count();
+    let mut global_m_ticks: Vec<u32> = Vec::with_capacity(m_count + 1);
+    let mut g_tick = 0u32;
+    let mut prev_bpm = doc.meta.initial_tempo_bpm.max(30);
+    for m_idx in 0..m_count {
+        global_m_ticks.push(g_tick);
+        let eff_bpm = doc.effective_tempo(0, m_idx).max(30);
+        if m_idx > 0 && eff_bpm != prev_bpm {
+            push_tempo_meta(&mut t0_events, g_tick, eff_bpm as f64);
+            prev_bpm = eff_bpm;
+        }
+        let ts = doc.effective_time(0, m_idx);
+        let dur_t = (duration_to_quarters(ts.measure_duration()) * MIDI_TPQN as f64).round() as u32;
+        g_tick += dur_t;
+    }
+    global_m_ticks.push(g_tick);
 
+    for sp in &doc.spanners {
+        if !matches!(sp.kind, SpannerKind::Ritardando | SpannerKind::Accelerando) {
+            continue;
+        }
+        let (Some((_, sm)), Some((_, em))) = (
+            doc.locate_measure(sp.start_measure),
+            doc.locate_measure(sp.end_measure),
+        ) else {
+            continue;
+        };
+        let s_tick = global_m_ticks.get(sm).copied().unwrap_or(0)
+            + (duration_to_quarters(sp.start_beat) * MIDI_TPQN as f64).round() as u32;
+        let e_tick = global_m_ticks.get(em).copied().unwrap_or(s_tick)
+            + (duration_to_quarters(sp.end_beat) * MIDI_TPQN as f64).round() as u32;
+        if e_tick <= s_tick {
+            continue;
+        }
+        let start_bpm = doc.effective_tempo(0, sm).max(30) as f64;
+        let next_explicit = doc
+            .parts
+            .first()
+            .and_then(|p| p.measures.get(em + 1))
+            .and_then(|m| m.attributes_change)
+            .and_then(|a| a.tempo_bpm)
+            .map(|b| b as f64);
+        let target_bpm = match sp.kind {
+            SpannerKind::Ritardando => match next_explicit {
+                Some(nb) if nb < start_bpm => nb.max(30.0),
+                _ => (start_bpm * 0.72).max(30.0),
+            },
+            SpannerKind::Accelerando => match next_explicit {
+                Some(nb) if nb > start_bpm => nb.min(360.0),
+                _ => (start_bpm * 1.25).min(360.0),
+            },
+            _ => start_bpm,
+        };
+        let span_ticks = (e_tick - s_tick).max(1);
+        let steps = ((span_ticks as f64 / MIDI_TPQN as f64).ceil() as u32).max(2);
+        for step in 1..=steps {
+            let t = (step as f64) / (steps as f64);
+            let cur_tick = s_tick + ((span_ticks as f64) * t).round() as u32;
+            let cur_bpm = start_bpm + (target_bpm - start_bpm) * t;
+            push_tempo_meta(&mut t0_events, cur_tick, cur_bpm);
+        }
+    }
+
+    t0_events.sort_by_key(|(tick, order, _)| (*tick, *order));
+    let mut t0 = Vec::new();
+    let mut prev_t0_tick = 0u32;
+    for (tick, _, bytes) in t0_events {
+        let delta = tick.saturating_sub(prev_t0_tick);
+        prev_t0_tick = tick;
+        write_vlq(&mut t0, delta);
+        t0.extend_from_slice(&bytes);
+    }
     write_vlq(&mut t0, 0);
     t0.extend_from_slice(&[0xFF, 0x2F, 0x00]);
     write_chunk(&mut out, b"MTrk", &t0);
@@ -144,7 +231,7 @@ pub fn export_midi(doc: &ScoreDocument) -> Vec<u8> {
                         if let Some(off_idx) = tied_note_offs.remove(&(v_idx, midi)) {
                             scheduled[off_idx].0 = end_t;
                         } else {
-                            scheduled.push((start_t, 3, vec![0x90 | ch, midi, active_vel]));
+                            scheduled.push((start_t, 5, vec![0x90 | ch, midi, active_vel]));
                             let off_idx = scheduled.len();
                             scheduled.push((end_t, 2, vec![0x80 | ch, midi, 0]));
                             if ev.tie_to_next {
@@ -169,9 +256,11 @@ pub fn export_midi(doc: &ScoreDocument) -> Vec<u8> {
             measure_start_tick += m_ticks;
         }
 
-        // Emit CC64 sustain pedal on/off events for Pedal spanners on this part.
+        // Emit CC64 sustain pedal on/off events for Pedal spanners on this part (including
+        // coupled Piano Grand Staff partners), ordering CC64=0 (lift) strictly before CC64=127.
+        let mut seen_cc64: std::collections::HashSet<(u32, u8)> = std::collections::HashSet::new();
         for sp in &doc.spanners {
-            if sp.part_idx != p_idx || sp.kind != SpannerKind::Pedal {
+            if sp.kind != SpannerKind::Pedal || !doc.parts_share_piano_pedal(sp.part_idx, p_idx) {
                 continue;
             }
             let (Some((_, sm)), Some((_, em))) = (
@@ -182,10 +271,15 @@ pub fn export_midi(doc: &ScoreDocument) -> Vec<u8> {
             };
             let s_tick = measure_start_ticks.get(sm).copied().unwrap_or(0)
                 + (duration_to_quarters(sp.start_beat) * MIDI_TPQN as f64).round() as u32;
-            let e_tick = measure_start_ticks.get(em).copied().unwrap_or(0)
-                + (duration_to_quarters(sp.end_beat) * MIDI_TPQN as f64).round() as u32;
-            scheduled.push((s_tick, 1, vec![0xB0 | ch, 64, 127]));
-            scheduled.push((e_tick.max(s_tick + 1), 1, vec![0xB0 | ch, 64, 0]));
+            let e_tick = (measure_start_ticks.get(em).copied().unwrap_or(0)
+                + (duration_to_quarters(sp.end_beat) * MIDI_TPQN as f64).round() as u32)
+                .max(s_tick + 1);
+            if seen_cc64.insert((s_tick, 127)) {
+                scheduled.push((s_tick, 4, vec![0xB0 | ch, 64, 127]));
+            }
+            if seen_cc64.insert((e_tick, 0)) {
+                scheduled.push((e_tick, 3, vec![0xB0 | ch, 64, 0]));
+            }
         }
 
         scheduled.sort_by_key(|(tick, order, _)| (*tick, *order));

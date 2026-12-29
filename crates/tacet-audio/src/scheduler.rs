@@ -27,7 +27,7 @@ pub struct ScheduledControlEvent {
 }
 
 /// Maps a monotonic playback timeline segment back to its linear score measure beat position
-/// and carries per-measure tempo and meter metadata for accurate playback and metronome clicks.
+/// and carries per-measure tempo (including smooth `rit.` / `accel.` ramps) and meter metadata.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimelineSegment {
     pub timeline_start_beat: f64,
@@ -35,10 +35,35 @@ pub struct TimelineSegment {
     pub duration_beats: f64,
     pub beats_per_bar: u8,
     pub bpm: f64,
+    /// Target BPM at `ramp_end_offset` (equals `bpm` when no `rit.` / `accel.` is active).
+    pub end_bpm: f64,
+    /// Local beat offset within this segment where tempo ramping begins.
+    pub ramp_start_offset: f64,
+    /// Local beat offset within this segment where tempo ramping ends.
+    pub ramp_end_offset: f64,
     pub time_sig: TimeSignature,
     /// Duration of one metronome click beat in quarter-note units
     /// (e.g. `1.5` for compound `6/8` dotted-quarter, `1.0` for `4/4`, `2.0` for `2/2`, `0.5` for `3/8`).
     pub beat_unit_quarters: f64,
+}
+
+impl TimelineSegment {
+    /// Returns the instantaneous BPM at `local_offset` beats from `self.timeline_start_beat`.
+    pub fn bpm_at_offset(&self, local_offset: f64) -> f64 {
+        if (self.end_bpm - self.bpm).abs() < 1e-6 {
+            return self.bpm;
+        }
+        let span = self.ramp_end_offset - self.ramp_start_offset;
+        if span <= 1e-6 {
+            return if local_offset >= self.ramp_end_offset {
+                self.end_bpm
+            } else {
+                self.bpm
+            };
+        }
+        let t = ((local_offset - self.ramp_start_offset) / span).clamp(0.0, 1.0);
+        self.bpm + (self.end_bpm - self.bpm) * t
+    }
 }
 
 /// Returns the metronome click beat duration in quarter-note beats for simple and compound meters.
@@ -83,6 +108,15 @@ impl CompiledTimeline {
             .len()
             .checked_sub(1)
             .map(|idx| (idx, &self.segments[idx]))
+    }
+
+    /// Returns the instantaneous BPM at monotonic `timeline_beat`, honoring `rit.` / `accel.` curves.
+    pub fn bpm_at_timeline_beat(&self, timeline_beat: f64) -> f64 {
+        if let Some((_, seg)) = self.segment_for_timeline_beat(timeline_beat) {
+            seg.bpm_at_offset(timeline_beat - seg.timeline_start_beat)
+        } else {
+            self.bpm
+        }
     }
 
     /// Maps a monotonic playback timeline beat into the score's linear quarter-beat coordinate.
@@ -199,16 +233,15 @@ pub fn expand_playback_measure_order(doc: &ScoreDocument, start_measure_idx: usi
     order
 }
 
-/// Computes velocity delta from active hairpin spanners covering `(part_idx, measure_idx, beat)`.
-fn hairpin_velocity_delta(
+/// Computes velocity delta from active hairpin spanners covering `(part_idx, cur_abs)`.
+fn hairpin_velocity_delta_for_part(
     doc: &ScoreDocument,
     part_idx: usize,
-    measure_idx: usize,
-    beat_offset_q: f64,
+    cur_abs: f64,
     measure_starts: &[f64],
-) -> i16 {
-    let cur_abs = measure_starts.get(measure_idx).copied().unwrap_or(0.0) + beat_offset_q;
+) -> Option<i16> {
     let mut delta = 0i16;
+    let mut matched = false;
     for sp in &doc.spanners {
         if sp.part_idx != part_idx
             || !matches!(
@@ -230,6 +263,7 @@ fn hairpin_velocity_delta(
             measure_starts.get(em).copied().unwrap_or(0.0) + duration_to_quarters(sp.end_beat);
         let span = (e_abs - s_abs).max(0.25);
         if cur_abs >= s_abs && cur_abs <= e_abs {
+            matched = true;
             let t = ((cur_abs - s_abs) / span).clamp(0.0, 1.0);
             let amt = (t * 28.0).round() as i16;
             match sp.kind {
@@ -239,21 +273,41 @@ fn hairpin_velocity_delta(
             }
         }
     }
-    delta
+    matched.then_some(delta)
 }
 
-/// Returns the end timeline beat of an enclosing `Pedal` spanner if active at `(part_idx, measure_idx, beat)`.
-fn active_pedal_release_beat(
+/// Computes velocity delta from active hairpin spanners covering `(part_idx, measure_idx, beat)`,
+/// falling back to a coupled Piano Grand Staff partner when the part has no independent hairpin.
+fn hairpin_velocity_delta(
     doc: &ScoreDocument,
     part_idx: usize,
     measure_idx: usize,
     beat_offset_q: f64,
     measure_starts: &[f64],
-    tl_measure_start: f64,
-) -> Option<f64> {
+) -> i16 {
     let cur_abs = measure_starts.get(measure_idx).copied().unwrap_or(0.0) + beat_offset_q;
+    hairpin_velocity_delta_for_part(doc, part_idx, cur_abs, measure_starts)
+        .or_else(|| {
+            doc.piano_grand_staff_partner(part_idx).and_then(|partner| {
+                hairpin_velocity_delta_for_part(doc, partner, cur_abs, measure_starts)
+            })
+        })
+        .unwrap_or(0)
+}
+
+/// Computes `(start_bpm, end_bpm, ramp_start_offset, ramp_end_offset)` for `m_idx`,
+/// interpolating continuously across any overlapping `Ritardando` or `Accelerando` spanner.
+pub fn measure_tempo_profile(
+    doc: &ScoreDocument,
+    m_idx: usize,
+    base_bpm: f64,
+    m_dur: f64,
+    measure_starts: &[f64],
+) -> (f64, f64, f64, f64) {
+    let m_start = measure_starts.get(m_idx).copied().unwrap_or(0.0);
+    let m_end = m_start + m_dur;
     for sp in &doc.spanners {
-        if sp.part_idx != part_idx || sp.kind != SpannerKind::Pedal {
+        if !matches!(sp.kind, SpannerKind::Ritardando | SpannerKind::Accelerando) {
             continue;
         }
         let (Some((_, sm)), Some((_, em))) = (
@@ -266,12 +320,78 @@ fn active_pedal_release_beat(
             measure_starts.get(sm).copied().unwrap_or(0.0) + duration_to_quarters(sp.start_beat);
         let e_abs =
             measure_starts.get(em).copied().unwrap_or(0.0) + duration_to_quarters(sp.end_beat);
-        if cur_abs >= s_abs && cur_abs <= e_abs {
+        if e_abs <= m_start + 1e-6 || s_abs >= m_end - 1e-6 {
+            continue;
+        }
+        let span_start_bpm = doc.effective_tempo(0, sm).max(30) as f64;
+        let next_explicit = doc
+            .parts
+            .first()
+            .and_then(|p| p.measures.get(em + 1))
+            .and_then(|m| m.attributes_change)
+            .and_then(|a| a.tempo_bpm)
+            .map(|b| b as f64);
+        let span_target_bpm = match sp.kind {
+            SpannerKind::Ritardando => match next_explicit {
+                Some(nb) if nb < span_start_bpm => nb.max(30.0),
+                _ => (span_start_bpm * 0.72).max(30.0),
+            },
+            SpannerKind::Accelerando => match next_explicit {
+                Some(nb) if nb > span_start_bpm => nb.min(360.0),
+                _ => (span_start_bpm * 1.25).min(360.0),
+            },
+            _ => span_start_bpm,
+        };
+        let total_span = (e_abs - s_abs).max(0.25);
+        let cur_s = s_abs.max(m_start);
+        let cur_e = e_abs.min(m_end);
+        let t0 = ((cur_s - s_abs) / total_span).clamp(0.0, 1.0);
+        let t1 = ((cur_e - s_abs) / total_span).clamp(0.0, 1.0);
+        let bpm0 = span_start_bpm + (span_target_bpm - span_start_bpm) * t0;
+        let bpm1 = span_start_bpm + (span_target_bpm - span_start_bpm) * t1;
+        return (
+            bpm0,
+            bpm1,
+            (cur_s - m_start).max(0.0),
+            (cur_e - m_start).max(0.0),
+        );
+    }
+    (base_bpm, base_bpm, 0.0, m_dur)
+}
+
+/// Returns the furthest end timeline beat of any enclosing `Pedal` spanner active at
+/// `(part_idx, measure_idx, beat)` (including coupled Piano Grand Staff partner staves).
+fn active_pedal_release_beat(
+    doc: &ScoreDocument,
+    part_idx: usize,
+    measure_idx: usize,
+    beat_offset_q: f64,
+    measure_starts: &[f64],
+    tl_measure_start: f64,
+) -> Option<f64> {
+    let cur_abs = measure_starts.get(measure_idx).copied().unwrap_or(0.0) + beat_offset_q;
+    let mut best_end: Option<f64> = None;
+    for sp in &doc.spanners {
+        if sp.kind != SpannerKind::Pedal || !doc.parts_share_piano_pedal(sp.part_idx, part_idx) {
+            continue;
+        }
+        let (Some((_, sm)), Some((_, em))) = (
+            doc.locate_measure(sp.start_measure),
+            doc.locate_measure(sp.end_measure),
+        ) else {
+            continue;
+        };
+        let s_abs =
+            measure_starts.get(sm).copied().unwrap_or(0.0) + duration_to_quarters(sp.start_beat);
+        let e_abs =
+            measure_starts.get(em).copied().unwrap_or(0.0) + duration_to_quarters(sp.end_beat);
+        if cur_abs >= s_abs && cur_abs < e_abs - 1e-6 {
             let rel_from_m = e_abs - measure_starts.get(measure_idx).copied().unwrap_or(0.0);
-            return Some(tl_measure_start + rel_from_m.max(0.0));
+            let cand = tl_measure_start + rel_from_m.max(0.0);
+            best_end = Some(best_end.map_or(cand, |b| b.max(cand)));
         }
     }
-    None
+    best_end
 }
 
 /// Compiles all parts and voices of `ScoreDocument` from `start_measure_idx` onward into a sorted playback timeline.
@@ -323,15 +443,46 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
         let m_score_start = measure_starts.get(m_idx).copied().unwrap_or(0.0);
         let m_ts = doc.effective_time(0, m_idx);
         let m_bpm = doc.effective_tempo(0, m_idx).max(30) as f64;
+        let (seg_start_bpm, seg_end_bpm, ramp_start_offset, ramp_end_offset) =
+            measure_tempo_profile(doc, m_idx, m_bpm, m_dur, &measure_starts);
         segments.push(TimelineSegment {
             timeline_start_beat: tl_cursor,
             score_measure_start_beat: m_score_start,
             duration_beats: m_dur,
             beats_per_bar: m_ts.num.max(1),
-            bpm: m_bpm,
+            bpm: seg_start_bpm,
+            end_bpm: seg_end_bpm,
+            ramp_start_offset,
+            ramp_end_offset,
             time_sig: m_ts,
             beat_unit_quarters: metronome_beat_unit_quarters(m_ts),
         });
+
+        // Pre-scan explicit per-part dynamic markings inside this measure so Piano Grand Staff
+        // partner staves inherit shared dynamics (e.g. `@mp` on RH applies to LH too unless LH
+        // sets its own explicit dynamic).
+        let measure_part_dynamics: Vec<Vec<(Ratio<u32>, u8)>> = doc
+            .parts
+            .iter()
+            .map(|part| {
+                let mut dyns = Vec::new();
+                if let Some(measure) = part.measures.get(m_idx) {
+                    for voice in &measure.voices {
+                        let mut off = Ratio::new(0, 1);
+                        for &ev_id in &voice.events {
+                            if let Some(ev) = doc.events.get(ev_id) {
+                                if let Some(d) = ev.dynamic {
+                                    dyns.push((off, d.default_velocity()));
+                                }
+                                off += ev.duration;
+                            }
+                        }
+                    }
+                }
+                dyns.sort_by_key(|(b, _)| *b);
+                dyns
+            })
+            .collect();
 
         let any_solo = doc.parts.iter().any(|p| p.solo);
         for (p_idx, part) in doc.parts.iter().enumerate() {
@@ -344,8 +495,13 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
             };
             let part_ch = part.effective_midi_channel(p_idx);
             let part_prog = part.effective_gm_program();
+            let is_piano = part_prog <= 7;
+            let grand_partner = doc.piano_grand_staff_partner(p_idx);
+            let is_lower_piano_hand = grand_partner.is_some_and(|partner| partner < p_idx);
+
             for sp in &doc.spanners {
-                if sp.part_idx != p_idx || sp.kind != SpannerKind::Pedal {
+                if sp.kind != SpannerKind::Pedal || !doc.parts_share_piano_pedal(sp.part_idx, p_idx)
+                {
                     continue;
                 }
                 if doc.locate_measure(sp.start_measure).map(|(_, i)| i) == Some(m_idx) {
@@ -379,6 +535,19 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                     };
                     if let Some(d) = ev.dynamic {
                         active_velocities[p_idx] = d.default_velocity();
+                    } else if let Some(partner) = grand_partner {
+                        let own_has_dyn = measure_part_dynamics[p_idx]
+                            .iter()
+                            .any(|(b, _)| *b <= offset);
+                        if !own_has_dyn {
+                            if let Some(&(_, p_vel)) = measure_part_dynamics[partner]
+                                .iter()
+                                .rev()
+                                .find(|(b, _)| *b <= offset)
+                            {
+                                active_velocities[p_idx] = p_vel;
+                            }
+                        }
                     }
                     let offset_q = duration_to_quarters(offset);
                     let ev_start = tl_cursor + offset_q;
@@ -416,6 +585,35 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                         tl_cursor,
                     );
 
+                    // Musical voicing helper: balances Grand Staff hands, chord top melody vs inner
+                    // harmony tones, secondary voices, and gentle metric pulse.
+                    let voice_velocity = |midi: u8, chord_top_midi: Option<u8>| -> u8 {
+                        let mut v = ev_vel as f32;
+                        if is_lower_piano_hand {
+                            v *= if midi < 48 { 0.88 } else { 0.80 };
+                        }
+                        if is_piano && v_idx > 0 {
+                            v -= 9.0;
+                        }
+                        if let Some(top_m) = chord_top_midi {
+                            if is_piano {
+                                if !is_lower_piano_hand && midi == top_m {
+                                    v += 3.0;
+                                } else if midi < top_m {
+                                    v -= if is_lower_piano_hand { 5.0 } else { 8.0 };
+                                }
+                            }
+                        }
+                        if is_piano && m_ts.num >= 2 {
+                            if offset == Ratio::new(0, 1) {
+                                v += 2.0;
+                            } else if (offset_q * 2.0).fract().abs() > 0.1 {
+                                v -= 2.0;
+                            }
+                        }
+                        v.round().clamp(16.0, 127.0) as u8
+                    };
+
                     // Emit grace notes cleanly just before (acciaccatura) or leaning into (appoggiatura) the beat.
                     if !ev.grace_notes.is_empty() {
                         let g_count = ev.grace_notes.len() as f64;
@@ -434,12 +632,20 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                 channel: part_ch,
                                 program: part_prog,
                                 midi: g_midi,
-                                velocity: (ev_vel.saturating_sub(8)).max(24),
+                                velocity: voice_velocity(g_midi, None).saturating_sub(8).max(20),
                             });
                         }
                     }
 
                     let pitches = ev.kind.pitches();
+                    let chord_top_midi = if pitches.len() > 1 {
+                        pitches
+                            .iter()
+                            .map(|p| (p.to_midi() as i32 + ottava_semi as i32).clamp(0, 127) as u8)
+                            .max()
+                    } else {
+                        None
+                    };
                     let mut next_tied = HashSet::new();
                     if pitches.is_empty() {
                         tied_midi_skips[p_idx][v_idx].clear();
@@ -453,6 +659,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                         for (k, pitch) in pitches.iter().enumerate() {
                             let midi =
                                 (pitch.to_midi() as i32 + ottava_semi as i32).clamp(0, 127) as u8;
+                            let note_vel = voice_velocity(midi, chord_top_midi);
                             let was_tied = tied_midi_skips[p_idx][v_idx].contains(&midi);
                             if was_tied {
                                 if let Some(prev) =
@@ -473,7 +680,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                         channel: part_ch,
                                         program: part_prog,
                                         midi: if s % 2 == 0 { midi } else { upper },
-                                        velocity: ev_vel,
+                                        velocity: note_vel,
                                     });
                                 }
                             } else if ev.ornaments.contains(OrnamentSet::MORDENT) {
@@ -485,7 +692,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                     channel: part_ch,
                                     program: part_prog,
                                     midi,
-                                    velocity: ev_vel,
+                                    velocity: note_vel,
                                 });
                                 events.push(ScheduledMidiEvent {
                                     start_beat: ev_start + mord,
@@ -493,7 +700,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                     channel: part_ch,
                                     program: part_prog,
                                     midi: lower,
-                                    velocity: ev_vel.saturating_sub(6),
+                                    velocity: note_vel.saturating_sub(6),
                                 });
                                 events.push(ScheduledMidiEvent {
                                     start_beat: ev_start + 2.0 * mord,
@@ -501,7 +708,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                     channel: part_ch,
                                     program: part_prog,
                                     midi,
-                                    velocity: ev_vel,
+                                    velocity: note_vel,
                                 });
                             } else if ev.ornaments.contains(OrnamentSet::TURN) {
                                 let up = (midi as i32 + 2).clamp(0, 127) as u8;
@@ -514,7 +721,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                         channel: part_ch,
                                         program: part_prog,
                                         midi: *tm,
-                                        velocity: ev_vel,
+                                        velocity: note_vel,
                                     });
                                 }
                             } else {
@@ -532,7 +739,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                     channel: part_ch,
                                     program: part_prog,
                                     midi,
-                                    velocity: ev_vel,
+                                    velocity: note_vel,
                                 });
                             }
                             if ev.is_note_tied(k) {
@@ -557,10 +764,21 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
             .partial_cmp(&b.start_beat)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    // Sort CC events by beat, ordering CC64=0 (pedal lift) strictly before CC64=127 (re-pedal)
+    // at identical timestamps, then deduplicate identical entries across shared staves.
     control_events.sort_by(|a, b| {
         a.beat
             .partial_cmp(&b.beat)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.channel.cmp(&b.channel))
+            .then_with(|| a.controller.cmp(&b.controller))
+            .then_with(|| a.value.cmp(&b.value))
+    });
+    control_events.dedup_by(|a, b| {
+        (a.beat * 10_000.0).round() as i64 == (b.beat * 10_000.0).round() as i64
+            && a.channel == b.channel
+            && a.controller == b.controller
+            && a.value == b.value
     });
 
     let initial_score_beat = measure_starts.get(clamped_start).copied().unwrap_or(0.0);
