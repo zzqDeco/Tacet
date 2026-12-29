@@ -422,7 +422,9 @@ pub fn build_measure_patch_transaction_with_time(
         }
         if caps.target_lens.contains(LensMask::ORNAMENTS) {
             spec.ornaments = Some(draft.ornaments.unwrap_or_default());
-            spec.grace_notes = Some(draft.grace_notes.clone().unwrap_or_default());
+            if draft.grace_notes.is_some() {
+                spec.grace_notes = draft.grace_notes.clone();
+            }
         } else {
             if draft.ornaments.is_some() {
                 spec.ornaments = draft.ornaments;

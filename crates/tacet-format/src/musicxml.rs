@@ -5,17 +5,50 @@ use std::fmt::Write as _;
 use num_rational::Ratio;
 use roxmltree::{Document, Node, ParsingOptions};
 use tacet_ir::{
-    decompose_duration, decompose_tuplet, duration_from_denom_and_dots, AnchoredChordSymbol,
-    ArticulationSet, Clef, DiatonicStep, DynamicMark, EventKind, GraceNote, KeySignature,
-    LyricToken, MeasureAttributes, MeasureRepeat, NavigationMark, NoteData, OrnamentSet, Pitch,
-    ScoreDocument, ScoreMetadata, SlurRole, SpannerKind, TimeSignature, TimedEvent,
+    decompose_duration, decompose_tuplet, duration_from_denom_and_dots,
+    split_duration_into_standard_atoms, AnchoredChordSymbol, ArticulationSet, Clef, DiatonicStep,
+    DynamicMark, EventKind, GraceNote, KeySignature, LyricToken, MeasureAttributes, MeasureRepeat,
+    NavigationMark, NoteData, OrnamentSet, Pitch, ScoreDocument, ScoreMetadata, SlurRole,
+    SpannerKind, TimeSignature, TimedEvent,
 };
 
 use crate::mxl_zip::{extract_mxl_musicxml, write_mxl_archive};
 use crate::FormatError;
 
-/// Exact divisions per quarter note: cleanly divides 1/1..1/32, triplets (/3), and quintuplets (/5).
-const DIVISIONS_PER_QUARTER: u32 = 960;
+/// Base divisions per quarter note: cleanly divides 1/1..1/32, triplets (/3), and quintuplets (/5).
+const BASE_DIVISIONS_PER_QUARTER: u64 = 960;
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.max(1)
+}
+
+fn lcm_u64(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 {
+        return a.max(b).max(1);
+    }
+    let g = gcd_u64(a, b);
+    (a / g).saturating_mul(b)
+}
+
+/// Computes an exact `<divisions>` value covering every rational duration in `doc` (including
+/// septuplets `/7`, 256th/1024th notes, and Finale/Sibelius rounded triplets) without drift.
+fn compute_exact_divisions(doc: &ScoreDocument) -> u32 {
+    let mut div = BASE_DIVISIONS_PER_QUARTER;
+    for ev in doc.events.values() {
+        let q = ev.duration * Ratio::new(4, 1);
+        let q_den = (*q.denom() as u64).max(1);
+        let next = lcm_u64(div, q_den);
+        if next <= 50_000_000 {
+            div = next;
+        }
+    }
+    div.min(u32::MAX as u64 / 4) as u32
+}
 
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -25,9 +58,11 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn duration_to_divs(dur: Ratio<u32>) -> i64 {
-    let whole_divs = (DIVISIONS_PER_QUARTER * 4) as i64;
-    (*dur.numer() as i64 * whole_divs + (*dur.denom() as i64 / 2)) / (*dur.denom() as i64).max(1)
+fn duration_to_divs(dur: Ratio<u32>, divisions_per_quarter: u32) -> i64 {
+    let whole_divs = (divisions_per_quarter as i64) * 4;
+    let numer = *dur.numer() as i64;
+    let denom = (*dur.denom() as i64).max(1);
+    (numer * whole_divs + denom / 2) / denom
 }
 
 fn divs_to_duration(divs: u32, divisions: u32) -> (Ratio<u32>, u8) {
@@ -84,6 +119,7 @@ fn write_clef_xml(out: &mut String, clef: Clef) {
 
 /// Exports a `ScoreDocument` as a MusicXML 4.0 `<score-partwise>` document.
 pub fn export_musicxml(doc: &ScoreDocument) -> String {
+    let divisions_per_quarter = compute_exact_divisions(doc);
     let mut out = String::with_capacity(16 * 1024);
     let _ = writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
     let _ = writeln!(
@@ -153,7 +189,7 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                 if m_idx == 0 {
                     let _ = writeln!(
                         out,
-                        "        <divisions>{DIVISIONS_PER_QUARTER}</divisions>"
+                        "        <divisions>{divisions_per_quarter}</divisions>"
                     );
                 }
                 if m_idx == 0 || attrs_chg.key.is_some() {
@@ -343,7 +379,7 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                         );
                     }
 
-                    let divs = duration_to_divs(ev.duration).max(1);
+                    let divs = duration_to_divs(ev.duration, divisions_per_quarter).max(1);
                     let (base_denom, dots, tuplet_opt) =
                         if let Some((d, dt)) = decompose_duration(ev.duration) {
                             (d, dt, None)
@@ -692,14 +728,64 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
             .get(&pid)
             .cloned()
             .unwrap_or_else(|| format!("Part {}", p_idx + 1));
-        let added_p_idx = doc.add_part(pid.clone(), pname, Clef::Treble);
-        doc.parts[added_p_idx].midi_channel = part_midi_channels.get(&pid).copied();
-        doc.parts[added_p_idx].gm_program = part_gm_programs.get(&pid).copied();
-        let mut set_part_clef = false;
+
+        // Pre-scan `<staves>` and `<note><staff>` to split multi-staff parts (e.g. Piano Grand Staff
+        // `<staves>2</staves>`) cleanly into consecutive Tacet `Part`s.
+        let mut max_staves: usize = 1;
+        for node in part_node.descendants() {
+            if node.has_tag_name("staves") {
+                if let Some(n) = node.text().and_then(|s| s.trim().parse::<usize>().ok()) {
+                    max_staves = max_staves.max(n);
+                }
+            } else if node.has_tag_name("staff")
+                && node
+                    .parent()
+                    .is_some_and(|par| par.has_tag_name("note") || par.has_tag_name("direction"))
+            {
+                if let Some(n) = node.text().and_then(|s| s.trim().parse::<usize>().ok()) {
+                    max_staves = max_staves.max(n);
+                }
+            }
+        }
+        let staff_count = max_staves.clamp(1, 4);
+        let mut staff_part_indices = Vec::with_capacity(staff_count);
+        for s in 0..staff_count {
+            let (s_id, s_name, default_clef, ch) = if s == 0 {
+                (
+                    pid.clone(),
+                    pname.clone(),
+                    Clef::Treble,
+                    part_midi_channels.get(&pid).copied(),
+                )
+            } else {
+                let suffix = if staff_count == 2 {
+                    "LH".to_owned()
+                } else {
+                    format!("Staff {}", s + 1)
+                };
+                (
+                    format!("{pid}-s{}", s + 1),
+                    format!("{pname} {suffix}"),
+                    Clef::Bass,
+                    None, // distinct channel per hand prevents cross-hand note_off cutoff
+                )
+            };
+            let idx = doc.add_part(s_id, s_name, default_clef);
+            doc.parts[idx].midi_channel = ch;
+            doc.parts[idx].gm_program = part_gm_programs.get(&pid).copied();
+            staff_part_indices.push(idx);
+        }
+
+        let mut set_staff_clef = vec![false; staff_count];
+        let mut pending_next_clef: Vec<Option<Clef>> = vec![None; staff_count];
         let mut divisions: u32 = 4;
-        let mut open_wedge: Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)> = None;
-        let mut open_pedal: Option<(tacet_ir::MeasureId, Ratio<u32>)> = None;
-        let mut open_ottava: Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)> = None;
+        let mut active_volta: Option<u8> = None;
+        let mut open_wedge: Vec<Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)>> =
+            vec![None; staff_count];
+        let mut open_pedal: Vec<Option<(tacet_ir::MeasureId, Ratio<u32>)>> =
+            vec![None; staff_count];
+        let mut open_ottava: Vec<Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)>> =
+            vec![None; staff_count];
         let mut open_tempo_span: Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)> = None;
 
         for (m_idx, m_node) in part_node
@@ -707,24 +793,48 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
             .filter(|n| n.has_tag_name("measure"))
             .enumerate()
         {
-            doc.alloc_measure(added_p_idx);
-            if m_node.attribute("implicit") == Some("yes") {
-                doc.parts[added_p_idx].measures[m_idx].is_pickup = true;
-            }
-            if let Some(num) = m_node
+            let implicit_pickup = m_node.attribute("implicit") == Some("yes");
+            let parsed_num = m_node
                 .attribute("number")
-                .and_then(|s| s.parse::<u32>().ok())
-            {
-                doc.parts[added_p_idx].measures[m_idx].number = num;
+                .and_then(|s| s.parse::<u32>().ok());
+            for &sp_idx in &staff_part_indices {
+                doc.alloc_measure(sp_idx);
+                if implicit_pickup || (m_idx == 0 && parsed_num == Some(0)) {
+                    doc.parts[sp_idx].measures[m_idx].is_pickup = true;
+                }
+                if let Some(num) = parsed_num {
+                    doc.parts[sp_idx].measures[m_idx].number = num;
+                }
             }
 
-            let mut m_attrs = MeasureAttributes::default();
+            let mut m_attrs = vec![MeasureAttributes::default(); staff_count];
+            for s in 0..staff_count {
+                if let Some(clef) = pending_next_clef[s].take() {
+                    if m_idx > 0 && clef != doc.effective_clef(staff_part_indices[s], m_idx) {
+                        m_attrs[s].clef = Some(clef);
+                    }
+                }
+            }
             let mut m_repeat = MeasureRepeat::default();
+            if let Some(v) = active_volta {
+                m_repeat.volta = Some(v);
+            }
+
             let mut cursor_divs: i64 = 0;
-            let mut pending_dynamic: Option<DynamicMark> = None;
-            let mut pending_graces: Vec<GraceNote> = Vec::new();
-            let mut last_event_by_voice: std::collections::HashMap<usize, tacet_ir::EventId> =
+            let mut max_cursor_divs: i64 = 0;
+            let mut staff_has_notes = vec![false; staff_count];
+            let mut voice_keys: Vec<Vec<String>> = vec![Vec::new(); staff_count];
+            let mut voice_written_divs: Vec<Vec<i64>> = vec![Vec::new(); staff_count];
+            let mut pending_dynamic_by_staff: Vec<Option<DynamicMark>> = vec![None; staff_count];
+            let mut pending_graces: std::collections::HashMap<(usize, String), Vec<GraceNote>> =
                 std::collections::HashMap::new();
+            let mut last_event_by_staff_voice: std::collections::HashMap<
+                (usize, String),
+                tacet_ir::EventId,
+            > = std::collections::HashMap::new();
+            let mut last_event_by_staff: Vec<Option<tacet_ir::EventId>> = vec![None; staff_count];
+            let mut last_non_chord_info: Option<(usize, i64, Ratio<u32>, u8, i64)> = None;
+            let mut chord_event_by_staff: Vec<Option<tacet_ir::EventId>> = vec![None; staff_count];
 
             for child in m_node.children().filter(|n| n.is_element()) {
                 match child.tag_name().name() {
@@ -735,49 +845,82 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                         {
                             divisions = d;
                         }
-                        if let Some(k) = child
-                            .children()
-                            .find(|n| n.has_tag_name("key"))
-                            .and_then(|kn| child_text(kn, "fifths"))
-                            .and_then(|s| s.trim().parse::<i8>().ok())
-                        {
-                            let ks = KeySignature::new(k);
-                            if !set_initial_meta && m_idx == 0 {
-                                doc.meta.initial_key = ks;
-                            } else if m_idx > 0 {
-                                m_attrs.key = Some(ks);
+                        for kn in child.children().filter(|n| n.has_tag_name("key")) {
+                            if let Some(k) =
+                                child_text(kn, "fifths").and_then(|s| s.trim().parse::<i8>().ok())
+                            {
+                                let ks = KeySignature::new(k);
+                                if !set_initial_meta && m_idx == 0 {
+                                    doc.meta.initial_key = ks;
+                                } else if m_idx > 0 || (p_idx > 0 && ks != doc.meta.initial_key) {
+                                    if let Some(num) = kn
+                                        .attribute("number")
+                                        .and_then(|s| s.trim().parse::<usize>().ok())
+                                    {
+                                        let s = num.saturating_sub(1).min(staff_count - 1);
+                                        m_attrs[s].key = Some(ks);
+                                    } else {
+                                        for attr in &mut m_attrs {
+                                            attr.key = Some(ks);
+                                        }
+                                    }
+                                }
                             }
                         }
                         if let Some(tn) = child.children().find(|n| n.has_tag_name("time")) {
                             let beats = child_text(tn, "beats")
-                                .and_then(|s| s.trim().parse::<u8>().ok())
+                                .map(|s| {
+                                    let sum: u32 = s
+                                        .split('+')
+                                        .filter_map(|p| p.trim().parse::<u32>().ok())
+                                        .sum();
+                                    sum.clamp(1, 32) as u8
+                                })
+                                .filter(|&b| b > 0)
                                 .unwrap_or(4);
                             let beat_type = child_text(tn, "beat-type")
                                 .and_then(|s| s.trim().parse::<u8>().ok())
+                                .filter(|&d| matches!(d, 1 | 2 | 4 | 8 | 16 | 32 | 64))
                                 .unwrap_or(4);
-                            let ts = TimeSignature::new(beats, beat_type);
+                            let ts = if tn.children().any(|n| n.has_tag_name("senza-misura")) {
+                                TimeSignature::new(4, 4)
+                            } else {
+                                TimeSignature::new(beats, beat_type)
+                            };
                             if !set_initial_meta && m_idx == 0 {
                                 doc.meta.initial_time = ts;
                             } else if m_idx > 0 {
-                                m_attrs.time = Some(ts);
+                                for attr in &mut m_attrs {
+                                    attr.time = Some(ts);
+                                }
                             }
                         }
-                        if let Some(cn) = child.children().find(|n| n.has_tag_name("clef")) {
+                        for cn in child.children().filter(|n| n.has_tag_name("clef")) {
+                            let s_idx = cn
+                                .attribute("number")
+                                .and_then(|s| s.trim().parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .saturating_sub(1)
+                                .min(staff_count - 1);
                             let sign = child_text(cn, "sign").unwrap_or_else(|| "G".to_owned());
                             let clef = match sign.trim() {
                                 "F" => Clef::Bass,
                                 "C" => Clef::Alto,
                                 _ => Clef::Treble,
                             };
-                            if !set_part_clef {
-                                doc.parts[added_p_idx].initial_clef = clef;
-                                set_part_clef = true;
-                            } else if m_idx > 0 {
-                                m_attrs.clef = Some(clef);
+                            if !staff_has_notes[s_idx] {
+                                if !set_staff_clef[s_idx] && m_idx == 0 {
+                                    doc.parts[staff_part_indices[s_idx]].initial_clef = clef;
+                                    set_staff_clef[s_idx] = true;
+                                } else if m_idx > 0 {
+                                    m_attrs[s_idx].clef = Some(clef);
+                                    pending_next_clef[s_idx] = None;
+                                }
+                            } else {
+                                // Courtesy or mid-measure clef after notes on this staff:
+                                // carry onto the following measure boundary.
+                                pending_next_clef[s_idx] = Some(clef);
                             }
-                        }
-                        if m_idx == 0 {
-                            set_initial_meta = true;
                         }
                     }
                     "sound" => {
@@ -788,56 +931,76 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             if m_idx == 0 && p_idx == 0 {
                                 doc.meta.initial_tempo_bpm = bpm_u16;
                             } else if m_idx > 0 {
-                                m_attrs.tempo_bpm = Some(bpm_u16);
+                                for attr in &mut m_attrs {
+                                    attr.tempo_bpm = Some(bpm_u16);
+                                }
                             }
                         }
                     }
                     "direction" => {
-                        let cur_m_id = doc.parts[added_p_idx].measures[m_idx].id;
-                        let cur_beat = Ratio::new(cursor_divs.max(0) as u32, divisions.max(1) * 4);
+                        let explicit_dir_staff = child_text(child, "staff")
+                            .and_then(|s| s.trim().parse::<usize>().ok())
+                            .map(|n| n.saturating_sub(1).min(staff_count - 1));
+                        let dir_staff = explicit_dir_staff.unwrap_or(0);
+                        let target_p_idx = staff_part_indices[dir_staff];
+                        let cur_m_id = doc.parts[target_p_idx].measures[m_idx].id;
+                        let dir_offset_divs = child_text(child, "offset")
+                            .and_then(|s| s.trim().parse::<i64>().ok())
+                            .unwrap_or(0);
+                        let dir_divs = (cursor_divs + dir_offset_divs).max(0);
+                        let cur_beat = Ratio::new(dir_divs as u32, divisions.max(1) * 4);
+
                         if let Some(dyn_node) = child
                             .descendants()
                             .find(|n| n.has_tag_name("dynamics"))
                             .and_then(|d| d.children().find(|c| c.is_element()))
                         {
-                            pending_dynamic = DynamicMark::from_name(dyn_node.tag_name().name());
+                            pending_dynamic_by_staff[dir_staff] =
+                                DynamicMark::from_name(dyn_node.tag_name().name());
                         }
                         if child.descendants().any(|n| n.has_tag_name("segno")) {
-                            doc.parts[added_p_idx].measures[m_idx]
+                            doc.parts[staff_part_indices[0]].measures[m_idx]
                                 .navigation
                                 .push(NavigationMark::Segno);
                         }
                         if child.descendants().any(|n| n.has_tag_name("coda")) {
-                            doc.parts[added_p_idx].measures[m_idx]
+                            doc.parts[staff_part_indices[0]].measures[m_idx]
                                 .navigation
                                 .push(NavigationMark::Coda);
                         }
                         for w in child.descendants().filter(|n| n.has_tag_name("words")) {
                             if let Some(txt) = w.text() {
                                 if let Some(nav) = NavigationMark::from_name(txt) {
-                                    doc.parts[added_p_idx].measures[m_idx].navigation.push(nav);
+                                    doc.parts[staff_part_indices[0]].measures[m_idx]
+                                        .navigation
+                                        .push(nav);
                                 }
                             }
                         }
                         if let Some(wedge) = child.descendants().find(|n| n.has_tag_name("wedge")) {
                             match wedge.attribute("type") {
                                 Some("crescendo") => {
-                                    open_wedge =
+                                    open_wedge[dir_staff] =
                                         Some((SpannerKind::HairpinCrescendo, cur_m_id, cur_beat));
                                 }
                                 Some("diminuendo") => {
-                                    open_wedge =
+                                    open_wedge[dir_staff] =
                                         Some((SpannerKind::HairpinDiminuendo, cur_m_id, cur_beat));
                                 }
                                 Some("stop") => {
-                                    if let Some((kind, sm, sb)) = open_wedge.take() {
+                                    if let Some((kind, sm, sb)) = open_wedge[dir_staff].take() {
+                                        let end_b = if sm == cur_m_id && cur_beat < sb {
+                                            sb
+                                        } else {
+                                            cur_beat
+                                        };
                                         doc.add_spanner(
                                             kind,
-                                            added_p_idx,
+                                            target_p_idx,
                                             sm,
                                             sb,
                                             cur_m_id,
-                                            cur_beat,
+                                            end_b,
                                             false,
                                         );
                                     }
@@ -846,19 +1009,46 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             }
                         }
                         if let Some(ped) = child.descendants().find(|n| n.has_tag_name("pedal")) {
+                            let ped_staff = explicit_dir_staff.unwrap_or(staff_count - 1);
+                            let ped_p_idx = staff_part_indices[ped_staff];
+                            let ped_m_id = doc.parts[ped_p_idx].measures[m_idx].id;
                             match ped.attribute("type") {
                                 Some("start") => {
-                                    open_pedal = Some((cur_m_id, cur_beat));
+                                    open_pedal[ped_staff] = Some((ped_m_id, cur_beat));
                                 }
-                                Some("stop") => {
-                                    if let Some((sm, sb)) = open_pedal.take() {
+                                Some("change") => {
+                                    if let Some((sm, sb)) = open_pedal[ped_staff].take() {
+                                        let end_b = if sm == ped_m_id && cur_beat < sb {
+                                            sb
+                                        } else {
+                                            cur_beat
+                                        };
                                         doc.add_spanner(
                                             SpannerKind::Pedal,
-                                            added_p_idx,
+                                            ped_p_idx,
                                             sm,
                                             sb,
-                                            cur_m_id,
-                                            cur_beat,
+                                            ped_m_id,
+                                            end_b,
+                                            false,
+                                        );
+                                    }
+                                    open_pedal[ped_staff] = Some((ped_m_id, cur_beat));
+                                }
+                                Some("stop") => {
+                                    if let Some((sm, sb)) = open_pedal[ped_staff].take() {
+                                        let end_b = if sm == ped_m_id && cur_beat < sb {
+                                            sb
+                                        } else {
+                                            cur_beat
+                                        };
+                                        doc.add_spanner(
+                                            SpannerKind::Pedal,
+                                            ped_p_idx,
+                                            sm,
+                                            sb,
+                                            ped_m_id,
+                                            end_b,
                                             false,
                                         );
                                     }
@@ -871,8 +1061,8 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             if let Some(t) = reh.text() {
                                 let trimmed = t.trim();
                                 if !trimmed.is_empty() {
-                                    doc.parts[added_p_idx].measures[m_idx].rehearsal_mark =
-                                        Some(trimmed.to_owned());
+                                    doc.parts[staff_part_indices[0]].measures[m_idx]
+                                        .rehearsal_mark = Some(trimmed.to_owned());
                                 }
                             }
                         }
@@ -881,21 +1071,27 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                         {
                             match oct.attribute("type") {
                                 Some("down") => {
-                                    open_ottava = Some((SpannerKind::OttavaUp, cur_m_id, cur_beat));
+                                    open_ottava[dir_staff] =
+                                        Some((SpannerKind::OttavaUp, cur_m_id, cur_beat));
                                 }
                                 Some("up") => {
-                                    open_ottava =
+                                    open_ottava[dir_staff] =
                                         Some((SpannerKind::OttavaDown, cur_m_id, cur_beat));
                                 }
                                 Some("stop") => {
-                                    if let Some((kind, sm, sb)) = open_ottava.take() {
+                                    if let Some((kind, sm, sb)) = open_ottava[dir_staff].take() {
+                                        let end_b = if sm == cur_m_id && cur_beat < sb {
+                                            sb
+                                        } else {
+                                            cur_beat
+                                        };
                                         doc.add_spanner(
                                             kind,
-                                            added_p_idx,
+                                            target_p_idx,
                                             sm,
                                             sb,
                                             cur_m_id,
-                                            cur_beat,
+                                            end_b,
                                             false,
                                         );
                                     }
@@ -921,20 +1117,15 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                     None
                                 }
                             });
+                        let top_p_idx = staff_part_indices[0];
+                        let top_m_id = doc.parts[top_p_idx].measures[m_idx].id;
                         if let Some(kind) = tempo_word_kind {
                             if dashes_type == Some("start") {
-                                open_tempo_span = Some((kind, cur_m_id, cur_beat));
+                                open_tempo_span = Some((kind, top_m_id, cur_beat));
                             } else {
-                                let end_b =
-                                    doc.effective_time(added_p_idx, m_idx).measure_duration();
+                                let end_b = doc.effective_time(top_p_idx, m_idx).measure_duration();
                                 doc.add_spanner(
-                                    kind,
-                                    added_p_idx,
-                                    cur_m_id,
-                                    cur_beat,
-                                    cur_m_id,
-                                    end_b,
-                                    false,
+                                    kind, top_p_idx, top_m_id, cur_beat, top_m_id, end_b, false,
                                 );
                             }
                         } else if dashes_type == Some("stop") {
@@ -942,9 +1133,9 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 let end_b = if cur_beat > Ratio::new(0, 1) {
                                     cur_beat
                                 } else {
-                                    doc.effective_time(added_p_idx, m_idx).measure_duration()
+                                    doc.effective_time(top_p_idx, m_idx).measure_duration()
                                 };
-                                doc.add_spanner(kind, added_p_idx, sm, sb, cur_m_id, end_b, false);
+                                doc.add_spanner(kind, top_p_idx, sm, sb, top_m_id, end_b, false);
                             }
                         }
                         if let Some(bpm) = child
@@ -957,7 +1148,9 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             if m_idx == 0 && p_idx == 0 {
                                 doc.meta.initial_tempo_bpm = bpm_u16;
                             } else if m_idx > 0 {
-                                m_attrs.tempo_bpm = Some(bpm_u16);
+                                for attr in &mut m_attrs {
+                                    attr.tempo_bpm = Some(bpm_u16);
+                                }
                             }
                         }
                     }
@@ -989,7 +1182,7 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             });
                         let beat_offset =
                             Ratio::new(cursor_divs.max(0) as u32, divisions.max(1) * 4);
-                        doc.parts[added_p_idx].measures[m_idx]
+                        doc.parts[staff_part_indices[0]].measures[m_idx]
                             .chords
                             .push(AnchoredChordSymbol {
                                 beat_offset,
@@ -1005,12 +1198,28 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             }
                         }
                         if let Some(end) = child.children().find(|n| n.has_tag_name("ending")) {
-                            if let Some(num) = end
+                            let parsed_volta = end
                                 .attribute("number")
                                 .and_then(|s| s.split(',').next())
-                                .and_then(|s| s.trim().parse::<u8>().ok())
-                            {
-                                m_repeat.volta = Some(num);
+                                .and_then(|s| s.trim().parse::<u8>().ok());
+                            match end.attribute("type") {
+                                Some("start") => {
+                                    if let Some(num) = parsed_volta {
+                                        m_repeat.volta = Some(num);
+                                        active_volta = Some(num);
+                                    }
+                                }
+                                Some("stop") | Some("discontinue") => {
+                                    if let Some(num) = parsed_volta {
+                                        m_repeat.volta = Some(num);
+                                    }
+                                    active_volta = None;
+                                }
+                                _ => {
+                                    if let Some(num) = parsed_volta {
+                                        m_repeat.volta = Some(num);
+                                    }
+                                }
                             }
                         }
                     }
@@ -1025,13 +1234,20 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             .and_then(|s| s.trim().parse::<i64>().ok())
                             .unwrap_or(0);
                         cursor_divs += d;
+                        max_cursor_divs = max_cursor_divs.max(cursor_divs);
                     }
                     "note" => {
                         let is_chord = child.children().any(|n| n.has_tag_name("chord"));
-                        let voice_num = child_text(child, "voice")
+                        let staff_idx = child_text(child, "staff")
                             .and_then(|s| s.trim().parse::<usize>().ok())
-                            .unwrap_or(1);
-                        let v_idx = voice_num.saturating_sub(1).min(3);
+                            .unwrap_or(1)
+                            .saturating_sub(1)
+                            .min(staff_count - 1);
+                        let target_p_idx = staff_part_indices[staff_idx];
+                        let raw_voice = child_text(child, "voice")
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "1".to_owned());
 
                         let is_rest = child.children().any(|n| n.has_tag_name("rest"));
                         let pitch_opt = if is_rest {
@@ -1045,10 +1261,11 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                     let step = DiatonicStep::from_char(step_ch)?;
                                     let alter = child_text(p, "alter")
                                         .and_then(|s| s.trim().parse::<f32>().ok())
-                                        .map(|f| f.round() as i8)
+                                        .map(|f| (f.round() as i8).clamp(-2, 2))
                                         .unwrap_or(0);
                                     let oct = child_text(p, "octave")
                                         .and_then(|s| s.trim().parse::<i8>().ok())
+                                        .map(|o| o.clamp(-1, 9))
                                         .unwrap_or(4);
                                     Some(Pitch::new(step, alter, oct))
                                 })
@@ -1058,7 +1275,10 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                         if let Some(gr_node) = is_grace {
                             if let Some(pitch) = pitch_opt {
                                 let slashed = gr_node.attribute("slash") == Some("yes");
-                                pending_graces.push(GraceNote { pitch, slashed });
+                                pending_graces
+                                    .entry((staff_idx, raw_voice))
+                                    .or_default()
+                                    .push(GraceNote { pitch, slashed });
                             }
                             continue;
                         }
@@ -1067,33 +1287,136 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             let chord_tie_start = child.children().any(|n| {
                                 n.has_tag_name("tie") && n.attribute("type") == Some("start")
                             });
-                            if let (Some(pitch), Some(&prev_id)) =
-                                (pitch_opt, last_event_by_voice.get(&v_idx))
-                            {
-                                if let Some(prev_ev) = doc.events.get_mut(prev_id) {
-                                    let new_note = NoteData::with_tie(pitch, chord_tie_start);
-                                    match &mut prev_ev.kind {
-                                        EventKind::Note(existing) => {
-                                            let first = *existing;
-                                            prev_ev.kind = EventKind::Chord(vec![first, new_note]);
+                            if let Some(pitch) = pitch_opt {
+                                if let Some(prev_id) = chord_event_by_staff[staff_idx] {
+                                    if let Some(prev_ev) = doc.events.get_mut(prev_id) {
+                                        let new_note = NoteData::with_tie(pitch, chord_tie_start);
+                                        match &mut prev_ev.kind {
+                                            EventKind::Note(existing) => {
+                                                let first = *existing;
+                                                prev_ev.kind =
+                                                    EventKind::Chord(vec![first, new_note]);
+                                            }
+                                            EventKind::Chord(notes) => {
+                                                notes.push(new_note);
+                                            }
+                                            EventKind::Rest => {}
                                         }
-                                        EventKind::Chord(notes) => {
-                                            notes.push(new_note);
+                                        if chord_tie_start {
+                                            prev_ev.tie_to_next = true;
                                         }
-                                        EventKind::Rest => {}
                                     }
-                                    if chord_tie_start {
-                                        prev_ev.tie_to_next = true;
+                                } else if let Some((_, c_onset, c_dur, c_dots, c_adv)) =
+                                    last_non_chord_info
+                                {
+                                    // Cross-staff chord note: emit on `staff_idx` at exact `c_onset`.
+                                    let v_idx = if let Some(free_lane) = voice_written_divs
+                                        [staff_idx]
+                                        .iter()
+                                        .position(|&w| w <= c_onset)
+                                    {
+                                        free_lane
+                                    } else {
+                                        let new_idx = voice_keys[staff_idx].len();
+                                        voice_keys[staff_idx]
+                                            .push(format!("{raw_voice}#x{new_idx}"));
+                                        voice_written_divs[staff_idx].push(0);
+                                        new_idx
+                                    };
+                                    let written = voice_written_divs[staff_idx][v_idx];
+                                    if c_onset > written {
+                                        let gap_divs = (c_onset - written) as u32;
+                                        let gap_ratio = Ratio::new(gap_divs, divisions.max(1) * 4);
+                                        for (atom, atom_dots) in
+                                            split_duration_into_standard_atoms(gap_ratio)
+                                        {
+                                            doc.push_event(
+                                                target_p_idx,
+                                                m_idx,
+                                                v_idx,
+                                                TimedEvent {
+                                                    duration: atom,
+                                                    dots: atom_dots,
+                                                    kind: EventKind::Rest,
+                                                    articulations: ArticulationSet::empty(),
+                                                    ornaments: OrnamentSet::empty(),
+                                                    grace_notes: Vec::new(),
+                                                    dynamic: None,
+                                                    tie_to_next: false,
+                                                    slur: SlurRole::None,
+                                                },
+                                            );
+                                        }
+                                        voice_written_divs[staff_idx][v_idx] = c_onset;
+                                    }
+                                    let ev_id = doc.push_event(
+                                        target_p_idx,
+                                        m_idx,
+                                        v_idx,
+                                        TimedEvent {
+                                            duration: c_dur,
+                                            dots: c_dots,
+                                            kind: EventKind::Note(NoteData::with_tie(
+                                                pitch,
+                                                chord_tie_start,
+                                            )),
+                                            articulations: ArticulationSet::empty(),
+                                            ornaments: OrnamentSet::empty(),
+                                            grace_notes: Vec::new(),
+                                            dynamic: None,
+                                            tie_to_next: chord_tie_start,
+                                            slur: SlurRole::None,
+                                        },
+                                    );
+                                    staff_has_notes[staff_idx] = true;
+                                    voice_written_divs[staff_idx][v_idx] += c_adv;
+                                    chord_event_by_staff[staff_idx] = Some(ev_id);
+                                    last_event_by_staff[staff_idx] = Some(ev_id);
+                                } else if let Some(prev_id) = last_event_by_staff_voice
+                                    .get(&(staff_idx, raw_voice))
+                                    .copied()
+                                    .or(last_event_by_staff[staff_idx])
+                                {
+                                    if let Some(prev_ev) = doc.events.get_mut(prev_id) {
+                                        let new_note = NoteData::with_tie(pitch, chord_tie_start);
+                                        match &mut prev_ev.kind {
+                                            EventKind::Note(existing) => {
+                                                let first = *existing;
+                                                prev_ev.kind =
+                                                    EventKind::Chord(vec![first, new_note]);
+                                            }
+                                            EventKind::Chord(notes) => {
+                                                notes.push(new_note);
+                                            }
+                                            EventKind::Rest => {}
+                                        }
+                                        if chord_tie_start {
+                                            prev_ev.tie_to_next = true;
+                                        }
                                     }
                                 }
                             }
                             continue;
                         }
 
+                        let onset_divs = cursor_divs;
                         let dur_divs = child_text(child, "duration")
-                            .and_then(|s| s.trim().parse::<u32>().ok());
-                        let (duration, dots) = if let Some(dd) = dur_divs {
-                            divs_to_duration(dd, divisions)
+                            .and_then(|s| s.trim().parse::<u32>().ok())
+                            .filter(|&d| d > 0);
+                        let is_whole_bar_rest = child.children().any(|n| {
+                            n.has_tag_name("rest") && n.attribute("measure") == Some("yes")
+                        });
+                        let (duration, dots, adv_divs) = if let Some(dd) = dur_divs {
+                            let (r, dt) = divs_to_duration(dd, divisions);
+                            (r, dt, dd as i64)
+                        } else if is_whole_bar_rest {
+                            let r = doc
+                                .effective_time(staff_part_indices[0], m_idx)
+                                .measure_duration();
+                            let dt = decompose_duration(r).map(|(_, d)| d).unwrap_or(0);
+                            let approx = ((*r.numer() as i64) * (divisions as i64) * 4)
+                                / (*r.denom() as i64).max(1);
+                            (r, dt, approx.max(1))
                         } else {
                             let denom = child_text(child, "type")
                                 .map(|s| xml_type_to_denom(&s))
@@ -1103,9 +1426,65 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 .filter(|n| n.has_tag_name("dot"))
                                 .count()
                                 .min(2) as u8;
-                            (duration_from_denom_and_dots(denom, dot_cnt), dot_cnt)
+                            let r = duration_from_denom_and_dots(denom, dot_cnt);
+                            let approx = ((*r.numer() as i64) * (divisions as i64) * 4)
+                                / (*r.denom() as i64).max(1);
+                            (r, dot_cnt, approx.max(1))
                         };
-                        cursor_divs += dur_divs.unwrap_or(divisions) as i64;
+                        cursor_divs += adv_divs;
+                        max_cursor_divs = max_cursor_divs.max(cursor_divs);
+
+                        // Map `(staff_idx, raw_voice)` cleanly to a compact per-staff voice lane,
+                        // allocating a fresh lane if `<backup>` rewound within the same voice tag.
+                        let v_idx = if let Some(existing) =
+                            voice_keys[staff_idx].iter().position(|k| k == &raw_voice)
+                        {
+                            if voice_written_divs[staff_idx][existing] <= onset_divs {
+                                existing
+                            } else if let Some(free_lane) = voice_written_divs[staff_idx]
+                                .iter()
+                                .position(|&w| w <= onset_divs)
+                            {
+                                free_lane
+                            } else {
+                                let new_idx = voice_keys[staff_idx].len();
+                                voice_keys[staff_idx].push(format!("{raw_voice}#{new_idx}"));
+                                voice_written_divs[staff_idx].push(0);
+                                new_idx
+                            }
+                        } else {
+                            let new_idx = voice_keys[staff_idx].len();
+                            voice_keys[staff_idx].push(raw_voice.clone());
+                            voice_written_divs[staff_idx].push(0);
+                            new_idx
+                        };
+
+                        // Pad any `<forward>` or mid-measure voice entry gap with exact rests so
+                        // this note's rational beat onset matches MusicXML Ground Truth 100%.
+                        let written = voice_written_divs[staff_idx][v_idx];
+                        if onset_divs > written {
+                            let gap_divs = (onset_divs - written) as u32;
+                            let gap_ratio = Ratio::new(gap_divs, divisions.max(1) * 4);
+                            for (atom, atom_dots) in split_duration_into_standard_atoms(gap_ratio) {
+                                doc.push_event(
+                                    target_p_idx,
+                                    m_idx,
+                                    v_idx,
+                                    TimedEvent {
+                                        duration: atom,
+                                        dots: atom_dots,
+                                        kind: EventKind::Rest,
+                                        articulations: ArticulationSet::empty(),
+                                        ornaments: OrnamentSet::empty(),
+                                        grace_notes: Vec::new(),
+                                        dynamic: None,
+                                        tie_to_next: false,
+                                        slur: SlurRole::None,
+                                    },
+                                );
+                            }
+                            voice_written_divs[staff_idx][v_idx] = onset_divs;
+                        }
 
                         let tie_to_next = child
                             .children()
@@ -1183,6 +1562,14 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             }
                         }
 
+                        let graces = pending_graces
+                            .remove(&(staff_idx, raw_voice.clone()))
+                            .unwrap_or_default();
+                        let dyn_mark = if pitch_opt.is_some() {
+                            pending_dynamic_by_staff[staff_idx].take()
+                        } else {
+                            None
+                        };
                         let ev = TimedEvent {
                             duration,
                             dots,
@@ -1192,38 +1579,83 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             },
                             articulations,
                             ornaments,
-                            grace_notes: std::mem::take(&mut pending_graces),
-                            dynamic: pending_dynamic.take(),
+                            grace_notes: graces,
+                            dynamic: dyn_mark,
                             tie_to_next,
                             slur,
                         };
-                        let ev_idx = doc.parts[added_p_idx].measures[m_idx]
+                        let ev_idx = doc.parts[target_p_idx].measures[m_idx]
                             .voices
                             .get(v_idx)
                             .map(|v| v.events.len())
                             .unwrap_or(0);
-                        let ev_id = doc.push_event(added_p_idx, m_idx, v_idx, ev);
-                        last_event_by_voice.insert(v_idx, ev_id);
+                        let ev_id = doc.push_event(target_p_idx, m_idx, v_idx, ev);
+                        staff_has_notes[staff_idx] = true;
+                        voice_written_divs[staff_idx][v_idx] += adv_divs;
+                        last_event_by_staff_voice.insert((staff_idx, raw_voice), ev_id);
+                        last_event_by_staff[staff_idx] = Some(ev_id);
+                        last_non_chord_info =
+                            Some((staff_idx, onset_divs, duration, dots, adv_divs));
+                        chord_event_by_staff.fill(None);
+                        chord_event_by_staff[staff_idx] = Some(ev_id);
 
-                        if v_idx == 0 {
-                            for lyr_node in child.children().filter(|n| n.has_tag_name("lyric")) {
-                                if let Some(txt) = child_text(lyr_node, "text") {
-                                    let verse = lyr_node
-                                        .attribute("number")
-                                        .and_then(|s| s.parse::<u8>().ok())
-                                        .unwrap_or(1)
-                                        .max(1);
-                                    let syll = child_text(lyr_node, "syllabic").unwrap_or_default();
-                                    let hyphenated = syll == "begin" || syll == "middle";
-                                    doc.parts[added_p_idx].measures[m_idx].lyrics.push(
-                                        LyricToken::new(
-                                            ev_idx,
-                                            txt.trim().to_owned(),
-                                            hyphenated,
-                                            verse,
-                                        ),
-                                    );
+                        for lyr_node in child.children().filter(|n| n.has_tag_name("lyric")) {
+                            let mut combined = String::new();
+                            for c in lyr_node.children() {
+                                if c.has_tag_name("text") || c.has_tag_name("elision") {
+                                    if let Some(t) = c.text() {
+                                        combined.push_str(t);
+                                    }
                                 }
+                            }
+                            let trimmed_lyr = combined.trim();
+                            if !trimmed_lyr.is_empty() {
+                                let mut verse = lyr_node
+                                    .attribute("number")
+                                    .and_then(|s| s.parse::<u8>().ok())
+                                    .unwrap_or(1)
+                                    .max(1);
+                                let syll = child_text(lyr_node, "syllabic").unwrap_or_default();
+                                let hyphenated = syll == "begin" || syll == "middle";
+                                let attach_idx = if v_idx == 0 {
+                                    ev_idx
+                                } else {
+                                    doc.parts[target_p_idx].measures[m_idx]
+                                        .voices
+                                        .first()
+                                        .map(|v| {
+                                            let mut acc = Ratio::new(0, 1);
+                                            let target_off = Ratio::new(
+                                                onset_divs.max(0) as u32,
+                                                divisions.max(1) * 4,
+                                            );
+                                            let mut best_i = 0usize;
+                                            for (i, &eid) in v.events.iter().enumerate() {
+                                                if acc <= target_off {
+                                                    best_i = i;
+                                                }
+                                                if let Some(e0) = doc.events.get(eid) {
+                                                    acc += e0.duration;
+                                                }
+                                            }
+                                            best_i
+                                        })
+                                        .unwrap_or(0)
+                                };
+                                let existing_lyrics =
+                                    &mut doc.parts[target_p_idx].measures[m_idx].lyrics;
+                                while existing_lyrics
+                                    .iter()
+                                    .any(|l| l.event_index == attach_idx && l.verse == verse)
+                                {
+                                    verse = verse.saturating_add(1);
+                                }
+                                existing_lyrics.push(LyricToken::new(
+                                    attach_idx,
+                                    trimmed_lyr.to_owned(),
+                                    hyphenated,
+                                    verse,
+                                ));
                             }
                         }
                     }
@@ -1231,15 +1663,96 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                 }
             }
 
-            if m_attrs.clef.is_some()
-                || m_attrs.key.is_some()
-                || m_attrs.time.is_some()
-                || m_attrs.tempo_bpm.is_some()
-            {
-                doc.parts[added_p_idx].measures[m_idx].attributes_change = Some(m_attrs);
+            if m_idx == 0 {
+                set_initial_meta = true;
             }
-            if !m_repeat.is_empty() {
-                doc.parts[added_p_idx].measures[m_idx].repeat = m_repeat;
+
+            // Attach any trailing end-of-measure after-grace notes (Nachschlag / trill terminations)
+            // onto the preceding event in the matching voice/staff so they are never dropped.
+            if !pending_graces.is_empty() {
+                for ((g_staff, g_voice), graces) in pending_graces.drain() {
+                    if let Some(prev_id) = last_event_by_staff_voice
+                        .get(&(g_staff, g_voice))
+                        .copied()
+                        .or(last_event_by_staff[g_staff])
+                    {
+                        if let Some(prev_ev) = doc.events.get_mut(prev_id) {
+                            prev_ev.grace_notes.extend(graces);
+                        }
+                    }
+                }
+            }
+
+            // Detect pickup / incomplete split measures (ignoring bars padded to full length by `<forward>`).
+            let max_written_divs = voice_written_divs
+                .iter()
+                .flat_map(|v| v.iter().copied())
+                .max()
+                .unwrap_or(0);
+            let effective_bar_divs = max_cursor_divs.max(max_written_divs);
+            let expected_dur = doc
+                .effective_time(staff_part_indices[0], m_idx)
+                .measure_duration();
+            let actual_dur = if effective_bar_divs > 0 {
+                Ratio::new(effective_bar_divs as u32, divisions.max(1) * 4)
+            } else {
+                expected_dur
+            };
+            let auto_pickup = effective_bar_divs > 0
+                && actual_dur < expected_dur
+                && (m_idx == 0
+                    || implicit_pickup
+                    || parsed_num == Some(0)
+                    || m_repeat.start
+                    || m_repeat.end);
+            if auto_pickup {
+                for &sp_idx in &staff_part_indices {
+                    doc.parts[sp_idx].measures[m_idx].is_pickup = true;
+                }
+            }
+
+            // Ensure every staff in a multi-staff part has at least a full-bar rest if silent.
+            let fill_dur = if doc.parts[staff_part_indices[0]].measures[m_idx].is_pickup {
+                actual_dur
+            } else {
+                expected_dur
+            };
+            for (s, &sp_idx) in staff_part_indices.iter().enumerate() {
+                if doc.parts[sp_idx].measures[m_idx]
+                    .voices
+                    .first()
+                    .is_none_or(|v| v.events.is_empty())
+                {
+                    for (atom, atom_dots) in split_duration_into_standard_atoms(fill_dur) {
+                        doc.push_event(
+                            sp_idx,
+                            m_idx,
+                            0,
+                            TimedEvent {
+                                duration: atom,
+                                dots: atom_dots,
+                                kind: EventKind::Rest,
+                                articulations: ArticulationSet::empty(),
+                                ornaments: OrnamentSet::empty(),
+                                grace_notes: Vec::new(),
+                                dynamic: None,
+                                tie_to_next: false,
+                                slur: SlurRole::None,
+                            },
+                        );
+                    }
+                }
+                let attrs = m_attrs[s];
+                if attrs.clef.is_some()
+                    || attrs.key.is_some()
+                    || attrs.time.is_some()
+                    || attrs.tempo_bpm.is_some()
+                {
+                    doc.parts[sp_idx].measures[m_idx].attributes_change = Some(attrs);
+                }
+                if !m_repeat.is_empty() {
+                    doc.parts[sp_idx].measures[m_idx].repeat = m_repeat;
+                }
             }
         }
     }

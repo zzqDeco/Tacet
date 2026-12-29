@@ -22,3 +22,6 @@ tacet-authoring-api.workspace = true
 tacet-ir.workspace = true
 toml.workspace = true
 wasmi.workspace = true
+
+[dev-dependencies]
+tacet-format.workspace = true

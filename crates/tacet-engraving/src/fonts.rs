@@ -44,6 +44,9 @@ pub struct EngravingMetrics {
     pub notehead_half_width: f32,
     pub notehead_whole_width: f32,
     pub accidental_col_width: f32,
+    /// Minimum vertical staff-position separation (in diatonic steps, `1 step = 0.5 sp`) required
+    /// for two accidentals to share the same horizontal column without bounding-box overlap.
+    pub accidental_min_step_gap: i32,
     pub stem_up_se: (f32, f32),
     pub stem_down_nw: (f32, f32),
 }
@@ -68,6 +71,17 @@ impl EngravingMetrics {
                 })
                 .unwrap_or(fallback)
         };
+
+        let height_of = |g: Glyph, fallback: f32| -> f32 {
+            meta.bounding_boxes
+                .get(g)
+                .map(|bb| (bb.ne.y().0 - bb.sw.y().0) as f32)
+                .unwrap_or(fallback)
+        };
+        let max_acc_h = height_of(Glyph::AccidentalSharp, 2.8)
+            .max(height_of(Glyph::AccidentalNatural, 2.8))
+            .max(height_of(Glyph::AccidentalFlat, 2.5));
+        let accidental_min_step_gap = ((max_acc_h * 2.0).ceil() as i32).max(6);
 
         let black_anchors = meta.anchors.get(Glyph::NoteheadBlack);
         let stem_up_se = black_anchors
@@ -95,6 +109,7 @@ impl EngravingMetrics {
             accidental_col_width: width_of(Glyph::AccidentalSharp, 1.02)
                 .max(width_of(Glyph::AccidentalFlat, 0.92))
                 + 0.18,
+            accidental_min_step_gap,
             stem_up_se,
             stem_down_nw,
         }

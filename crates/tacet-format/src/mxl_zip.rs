@@ -233,7 +233,7 @@ pub fn extract_mxl_musicxml(bytes: &[u8]) -> Result<String, FormatError> {
         .find(|e| e.name.eq_ignore_ascii_case("META-INF/container.xml"))
     {
         if let Ok(raw_container) = inflate_entry(bytes, container_entry) {
-            if let Ok(text) = String::from_utf8(raw_container) {
+            if let Ok(text) = decode_xml_bytes(&raw_container) {
                 if let Ok(xml) = roxmltree::Document::parse_with_options(
                     &text,
                     roxmltree::ParsingOptions {
@@ -263,5 +263,32 @@ pub fn extract_mxl_musicxml(bytes: &[u8]) -> Result<String, FormatError> {
         .ok_or_else(|| FormatError::Parse("no MusicXML score entry inside .mxl".to_owned()))?;
 
     let raw_xml = inflate_entry(bytes, target)?;
-    String::from_utf8(raw_xml).map_err(|e| FormatError::Parse(format!("invalid XML UTF-8: {e}")))
+    decode_xml_bytes(&raw_xml)
+}
+
+/// Decodes UTF-8 (with optional BOM), UTF-16 LE (`FF FE`), or UTF-16 BE (`FE FF`) XML bytes.
+fn decode_xml_bytes(raw: &[u8]) -> Result<String, FormatError> {
+    if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+        let units: Vec<u16> = raw[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect();
+        return String::from_utf16(&units)
+            .map_err(|e| FormatError::Parse(format!("invalid XML UTF-16LE: {e}")));
+    }
+    if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
+        let units: Vec<u16> = raw[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_be_bytes(*b))
+            .collect();
+        return String::from_utf16(&units)
+            .map_err(|e| FormatError::Parse(format!("invalid XML UTF-16BE: {e}")));
+    }
+    let slice = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
+    String::from_utf8(slice.to_vec())
+        .map_err(|e| FormatError::Parse(format!("invalid XML UTF-8: {e}")))
 }

@@ -637,18 +637,50 @@ impl ScoreDocument {
         (visual_steps, audio_semitones)
     }
 
+    /// Returns the effective musical duration of `measure_idx`: for pickup / incomplete
+    /// measures (`is_pickup == true`), returns the actual spanned voice duration across all
+    /// parts when strictly between `0` and the nominal time-signature bar length; otherwise
+    /// returns the nominal time-signature bar duration.
+    pub fn effective_measure_duration(&self, measure_idx: usize) -> MusicalDuration {
+        let nominal = self.effective_time(0, measure_idx).measure_duration();
+        let is_pickup = self
+            .parts
+            .first()
+            .and_then(|p| p.measures.get(measure_idx))
+            .is_some_and(|m| m.is_pickup);
+        if is_pickup {
+            let mut max_actual = MusicalDuration::new(0, 1);
+            for (p_idx, part) in self.parts.iter().enumerate() {
+                if let Some(m) = part.measures.get(measure_idx) {
+                    for v_idx in 0..m.voices.len() {
+                        let d = self.measure_voice_duration(p_idx, measure_idx, v_idx);
+                        if d > max_actual {
+                            max_actual = d;
+                        }
+                    }
+                }
+            }
+            if max_actual > MusicalDuration::new(0, 1) && max_actual < nominal {
+                return max_actual;
+            }
+        }
+        nominal
+    }
+
     /// Returns the partner part index if `part_idx` belongs to a coupled keyboard Grand Staff
-    /// pair (`Treble` upper staff + `Bass` lower staff sharing the same piano/keyboard GM program
-    /// `0..=7`). Scans greedily from part `0` so multi-instrument scores (e.g. Violin + Piano,
-    /// Two Pianos, or Violin + Cello) pair accurately without cross-instrument leakage.
+    /// pair (`Treble` upper staff + `Bass` lower staff, or split multi-staff `<id>` + `<id>-s2`,
+    /// sharing the same piano/keyboard GM program `0..=7`). Scans greedily from part `0` so
+    /// multi-instrument scores (e.g. Voice + Piano, Two Pianos, or Violin + Cello) pair
+    /// accurately without cross-instrument leakage.
     pub fn piano_grand_staff_partner(&self, part_idx: usize) -> Option<usize> {
         let mut p = 0usize;
         while p + 1 < self.parts.len() {
             let pa = &self.parts[p];
             let pb = &self.parts[p + 1];
             let prog_a = pa.effective_gm_program();
-            if pa.initial_clef == Clef::Treble
-                && pb.initial_clef == Clef::Bass
+            let same_split_grand = pb.id == format!("{}-s2", pa.id);
+            let clef_grand = pa.initial_clef == Clef::Treble && pb.initial_clef == Clef::Bass;
+            if (clef_grand || same_split_grand)
                 && prog_a <= 7
                 && pb.effective_gm_program() == prog_a
             {

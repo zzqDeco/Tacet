@@ -22,3 +22,6 @@ smufl.workspace = true
 tacet-ir.workspace = true
 thiserror.workspace = true
 ttf-parser.workspace = true
+
+[dev-dependencies]
+tacet-format.workspace = true

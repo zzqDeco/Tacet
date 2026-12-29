@@ -345,27 +345,47 @@ impl TextDialect for JianpuDialect {
                 }
             }
 
-            // Sustain dash `-` extends the previous note by +1 quarter beat (merging `1 -` -> half, `1 - -` -> dotted half, `1 - - -` -> whole).
-            if tok == "-" {
-                if let Some(last) = events.last_mut() {
-                    let ext = quarter();
-                    last.duration += ext;
-                    last.dots = decompose_duration(last.duration)
-                        .map(|(_, d)| d)
-                        .unwrap_or(0);
-                    last.source_span.end = span.end;
-                    if let Some((last_span, _)) = span_map.last_mut() {
-                        last_span.end = span.end;
+            // Sustain dash `-` (optionally carrying trailing `~`, `(`, `)`, `()`) extends the
+            // previous note by +1 quarter beat (`1 -` -> half, `1 - -` -> dotted half, `1 -~` -> tied half).
+            if let Some(after_dash) = tok.strip_prefix('-') {
+                let valid_tail = after_dash.chars().all(|c| matches!(c, '~' | '(' | ')'));
+                if valid_tail {
+                    if let Some(last) = events.last_mut() {
+                        let ext = quarter();
+                        last.duration += ext;
+                        last.dots = decompose_duration(last.duration)
+                            .map(|(_, d)| d)
+                            .unwrap_or(0);
+                        if after_dash.contains('~') {
+                            last.tie_to_next = true;
+                        }
+                        if after_dash.contains("()") {
+                            last.slur = SlurRole::StartAndEnd;
+                        } else if after_dash.contains('(') {
+                            last.slur = match last.slur {
+                                SlurRole::End => SlurRole::StartAndEnd,
+                                _ => SlurRole::Start,
+                            };
+                        } else if after_dash.contains(')') {
+                            last.slur = match last.slur {
+                                SlurRole::Start => SlurRole::StartAndEnd,
+                                _ => SlurRole::End,
+                            };
+                        }
+                        last.source_span.end = span.end;
+                        if let Some((last_span, _)) = span_map.last_mut() {
+                            last_span.end = span.end;
+                        }
+                        total_duration += ext;
+                    } else {
+                        diagnostics.push(DialectDiagnostic::new(
+                            span,
+                            DiagnosticSeverity::Error,
+                            DiagnosticKind::SustainDashWithoutNote,
+                        ));
                     }
-                    total_duration += ext;
-                } else {
-                    diagnostics.push(DialectDiagnostic::new(
-                        span,
-                        DiagnosticSeverity::Error,
-                        DiagnosticKind::SustainDashWithoutNote,
-                    ));
+                    continue;
                 }
-                continue;
             }
 
             match parse_jianpu_event(tok, ctx, span.clone()) {
@@ -562,8 +582,8 @@ fn parse_jianpu_event(
         let mut dots: u8 = 0;
         for ch in tail.chars() {
             match ch {
-                '_' => denom = if denom == 4 { 8 } else { (denom * 2).min(32) },
-                '=' => denom = 16,
+                '_' => denom = if denom == 4 { 8 } else { (denom * 2).min(64) },
+                '=' => denom = if denom < 16 { 16 } else { (denom * 2).min(64) },
                 '.' => dots = (dots + 1).min(2),
                 other => {
                     return Err(DiagnosticKind::UnexpectedJianpuSuffix {
@@ -634,8 +654,8 @@ fn parse_jianpu_event(
     let mut dots: u8 = 0;
     for ch in tail.chars() {
         match ch {
-            '_' => denom = if denom == 4 { 8 } else { (denom * 2).min(32) },
-            '=' => denom = 16,
+            '_' => denom = if denom == 4 { 8 } else { (denom * 2).min(64) },
+            '=' => denom = if denom < 16 { 16 } else { (denom * 2).min(64) },
             '.' => dots = (dots + 1).min(2),
             other => {
                 return Err(DiagnosticKind::UnexpectedJianpuSuffix {

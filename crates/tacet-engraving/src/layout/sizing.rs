@@ -58,13 +58,13 @@ pub(crate) fn estimate_text_width_sp(text: &str, size_sp: f32) -> f32 {
 
 /// Assigns non-overlapping accidental columns (right-to-left: col 0 closest to notehead)
 /// for a sorted list of staff positions that need explicit accidentals.
-pub(super) fn assign_accidental_columns(staff_positions: &[i32]) -> Vec<usize> {
+pub(super) fn assign_accidental_columns(staff_positions: &[i32], min_step_gap: i32) -> Vec<usize> {
     let mut col_last_pos: Vec<Vec<i32>> = Vec::new();
     let mut cols = Vec::with_capacity(staff_positions.len());
     for &pos in staff_positions {
         let mut chosen = None;
         for (c_idx, occupied) in col_last_pos.iter_mut().enumerate() {
-            if occupied.iter().all(|&p| (p - pos).abs() >= 6) {
+            if occupied.iter().all(|&p| (p - pos).abs() >= min_step_gap) {
                 occupied.push(pos);
                 chosen = Some(c_idx);
                 break;
@@ -155,7 +155,10 @@ pub(super) fn size_measure(
                         }
                     }
                     if !acc_positions.is_empty() {
-                        let cols = assign_accidental_columns(&acc_positions);
+                        let cols = assign_accidental_columns(
+                            &acc_positions,
+                            metrics.accidental_min_step_gap,
+                        );
                         let num_cols = cols.into_iter().max().unwrap_or(0) + 1;
                         left_pad += (num_cols as f32) * metrics.accidental_col_width + 0.12;
                     }
