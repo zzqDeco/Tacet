@@ -182,24 +182,57 @@ impl KeySignature {
 
     pub fn from_name(s: &str) -> Result<Self, IrError> {
         let trimmed = s.trim();
-        let fifths = match trimmed {
-            "C" | "Am" | "Cmaj" | "Amin" => 0,
-            "G" | "Em" | "Gmaj" | "Emin" => 1,
-            "D" | "Bm" | "Dmaj" | "Bmin" => 2,
-            "A" | "F#m" | "Amaj" => 3,
-            "E" | "C#m" | "Emaj" => 4,
-            "B" | "G#m" | "Bmaj" => 5,
-            "F#" | "D#m" => 6,
-            "C#" | "A#m" => 7,
-            "F" | "Dm" | "Fmaj" | "Dmin" => -1,
-            "Bb" | "Gm" | "Bbmaj" | "Gmin" => -2,
-            "Eb" | "Cm" | "Ebmaj" | "Cmin" => -3,
-            "Ab" | "Fm" | "Abmaj" | "Fmin" => -4,
-            "Db" | "Bbm" | "Dbmaj" => -5,
-            "Gb" | "Ebm" => -6,
-            "Cb" | "Abm" => -7,
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+            return Ok(Self { fifths: 0 });
+        }
+        if trimmed.eq_ignore_ascii_case("hp") {
+            return Ok(Self { fifths: 2 });
+        }
+        let mut chars = trimmed.chars().peekable();
+        let root_ch = chars
+            .next()
+            .ok_or_else(|| IrError::InvalidKeySignature(trimmed.to_owned()))?;
+        let base_major_fifths: i8 = match root_ch.to_ascii_uppercase() {
+            'C' => 0,
+            'G' => 1,
+            'D' => 2,
+            'A' => 3,
+            'E' => 4,
+            'B' => 5,
+            'F' => -1,
             _ => return Err(IrError::InvalidKeySignature(trimmed.to_owned())),
         };
+        let mut acc_shift: i8 = 0;
+        if let Some(&c) = chars.peek() {
+            match c {
+                '#' | '♯' => {
+                    acc_shift = 7;
+                    chars.next();
+                }
+                'b' | '♭' => {
+                    acc_shift = -7;
+                    chars.next();
+                }
+                _ => {}
+            }
+        }
+        let mode_raw: String = chars.collect();
+        let mode_lo = mode_raw.trim().to_ascii_lowercase();
+        let mode_token = mode_lo.split_whitespace().next().unwrap_or("");
+        let mode_shift: i8 = match mode_token {
+            "" | "maj" | "major" | "ion" | "ionian" => 0,
+            "m" | "min" | "minor" | "aeo" | "aeolian" => -3,
+            "dor" | "dorian" => -2,
+            "phr" | "phrygian" => -4,
+            "lyd" | "lydian" => 1,
+            "mix" | "mixolydian" => -1,
+            "loc" | "locrian" => -5,
+            _ => return Err(IrError::InvalidKeySignature(trimmed.to_owned())),
+        };
+        let fifths = base_major_fifths + acc_shift + mode_shift;
+        if !(-7..=7).contains(&fifths) {
+            return Err(IrError::InvalidKeySignature(trimmed.to_owned()));
+        }
         Ok(Self { fifths })
     }
 
@@ -300,7 +333,7 @@ impl TimeSignature {
 
     pub fn from_str_meter(s: &str) -> Result<Self, IrError> {
         let s = s.trim();
-        if s == "C" {
+        if s == "C" || s.eq_ignore_ascii_case("none") {
             return Ok(Self::new(4, 4));
         }
         if s == "C|" {
@@ -317,7 +350,7 @@ impl TimeSignature {
             .trim()
             .parse()
             .map_err(|_| IrError::InvalidTimeSignature(s.to_owned()))?;
-        if num == 0 || !matches!(den, 1 | 2 | 4 | 8 | 16) {
+        if num == 0 || !matches!(den, 1 | 2 | 4 | 8 | 16 | 32 | 64) {
             return Err(IrError::InvalidTimeSignature(s.to_owned()));
         }
         Ok(Self { num, den })

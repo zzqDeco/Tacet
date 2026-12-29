@@ -287,24 +287,20 @@ pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<V
             }
         }
 
-        // 4. FermataAbove must float strictly above its staff's top line and never collide with stems/noteheads.
+        // 4. FermataAbove must float strictly outside every 5-line staff band `[sy, sy + 4.0]`
+        //    and never collide with stems/noteheads.
         for fbb in &fermata_boxes {
-            // Find the nearest staff top line below or near this fermata.
-            let nearest_staff_top = part_staff_tops.values().copied().min_by(|a, b| {
-                (a - fbb.y)
-                    .abs()
-                    .partial_cmp(&(b - fbb.y).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            if let Some(sy) = nearest_staff_top {
-                if fbb.y + fbb.h > sy + 0.05 {
+            for &sy in part_staff_tops.values() {
+                if fbb.y + fbb.h > sy + 0.05 && fbb.y < sy + 4.0 {
                     violations.push(VisualViolation {
                         system_idx: sys.system_idx,
                         kind: "fermata_inside_staff",
                         detail: format!(
-                            "Fermata bottom {:.2} enters staff top {:.2}",
+                            "Fermata ({:.2}..{:.2}) enters staff band ({:.2}..{:.2})",
+                            fbb.y,
                             fbb.y + fbb.h,
-                            sy
+                            sy,
+                            sy + 4.0
                         ),
                     });
                 }
@@ -326,12 +322,17 @@ pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<V
             }
         }
 
-        // 5. Chord adjacent-second displacement check: no two noteheads in a chord overlap deeply in BOTH X and Y.
+        // 5. Chord adjacent-second displacement check: no two noteheads at the same or adjacent
+        //    staff position (unison/second, center-to-center Y < 0.85 sp) may overlap deeply in
+        //    both X and Y. Stacked thirds (center-to-center Y == 1.0 sp) legitimately sit in the
+        //    same column even in taller handwritten fonts such as Petaluma.
         for (eid, heads) in &chord_noteheads {
             for i in 0..heads.len() {
                 for j in (i + 1)..heads.len() {
                     let (ox, oy) = rect_overlap_size(heads[i], heads[j]);
-                    if ox > 0.38 && oy > 0.35 {
+                    let cy_i = heads[i].y + heads[i].h * 0.5;
+                    let cy_j = heads[j].y + heads[j].h * 0.5;
+                    if ox > 0.38 && oy > 0.35 && (cy_i - cy_j).abs() < 0.85 {
                         violations.push(VisualViolation {
                             system_idx: sys.system_idx,
                             kind: "chord_notehead_overlap",
@@ -362,43 +363,47 @@ pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<V
             }
         }
 
-        // 7. Mid-system clef/key/time change presence check!
-        for m_idx in sys.measure_range.clone() {
-            if m_idx == sys.measure_range.start {
-                continue;
-            }
-            for (p_idx, part) in doc.parts.iter().enumerate() {
-                let Some(attrs) = part.measures.get(m_idx).and_then(|m| m.attributes_change) else {
+        // 7. Mid-system clef/key/time change presence check (applies to five-line staff systems;
+        //    pure Jianpu numbered notation has no staff clefs).
+        if !staff_line_ys.is_empty() {
+            for m_idx in sys.measure_range.clone() {
+                if m_idx == sys.measure_range.start {
                     continue;
-                };
-                let Some(frame) = sys.measure_frame(p_idx, m_idx) else {
-                    continue;
-                };
-                if let Some(expected_clef) = attrs.clef {
-                    let expected_glyph = match expected_clef {
-                        Clef::Treble => Glyph::GClef,
-                        Clef::Bass => Glyph::FClef,
-                        Clef::Alto => Glyph::CClef,
+                }
+                for (p_idx, part) in doc.parts.iter().enumerate() {
+                    let Some(attrs) = part.measures.get(m_idx).and_then(|m| m.attributes_change)
+                    else {
+                        continue;
                     };
-                    let found = sys.primitives.iter().any(|pr| {
-                        matches!(
-                            pr,
-                            DrawPrimitive::SmuflGlyph { glyph, pos_sp, .. }
-                                if *glyph == expected_glyph
-                                    && pos_sp.x >= frame.bounds_sp.x - 0.2
-                                    && pos_sp.x <= frame.bounds_sp.x + frame.bounds_sp.w
-                                    && (pos_sp.y - frame.staff_top_y_sp).abs() <= 4.5
-                        )
-                    });
-                    if !found {
-                        violations.push(VisualViolation {
-                            system_idx: sys.system_idx,
-                            kind: "missing_mid_system_clef",
-                            detail: format!(
-                                "part {p_idx} measure {} mid-system clef {expected_clef:?} not drawn",
-                                m_idx + 1
-                            ),
+                    let Some(frame) = sys.measure_frame(p_idx, m_idx) else {
+                        continue;
+                    };
+                    if let Some(expected_clef) = attrs.clef {
+                        let expected_glyph = match expected_clef {
+                            Clef::Treble => Glyph::GClef,
+                            Clef::Bass => Glyph::FClef,
+                            Clef::Alto => Glyph::CClef,
+                        };
+                        let found = sys.primitives.iter().any(|pr| {
+                            matches!(
+                                pr,
+                                DrawPrimitive::SmuflGlyph { glyph, pos_sp, .. }
+                                    if *glyph == expected_glyph
+                                        && pos_sp.x >= frame.bounds_sp.x - 0.2
+                                        && pos_sp.x <= frame.bounds_sp.x + frame.bounds_sp.w
+                                        && (pos_sp.y - frame.staff_top_y_sp).abs() <= 4.5
+                            )
                         });
+                        if !found {
+                            violations.push(VisualViolation {
+                                system_idx: sys.system_idx,
+                                kind: "missing_mid_system_clef",
+                                detail: format!(
+                                    "part {p_idx} measure {} mid-system clef {expected_clef:?} not drawn",
+                                    m_idx + 1
+                                ),
+                            });
+                        }
                     }
                 }
             }

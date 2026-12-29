@@ -139,13 +139,12 @@ pub fn engrave_score_with_mm_rests(
         };
     }
 
-    // Precompute global quarter-beat start offset for every measure.
+    // Precompute global quarter-beat start offset for every measure (honoring pickup/incomplete bars).
     let mut measure_start_quarters = Vec::with_capacity(measure_count + 1);
     let mut running_quarters = 0.0f64;
     for m_idx in 0..measure_count {
         measure_start_quarters.push(running_quarters);
-        let ts = doc.effective_time(0, m_idx);
-        running_quarters += duration_to_quarters(ts.measure_duration());
+        running_quarters += duration_to_quarters(doc.effective_measure_duration(m_idx));
     }
     measure_start_quarters.push(running_quarters);
 
@@ -319,7 +318,7 @@ pub fn engrave_score_incremental(
     let mut running_quarters = 0.0f64;
     for m_idx in 0..measure_count {
         measure_start_quarters.push(running_quarters);
-        running_quarters += duration_to_quarters(doc.effective_time(0, m_idx).measure_duration());
+        running_quarters += duration_to_quarters(doc.effective_measure_duration(m_idx));
     }
     measure_start_quarters.push(running_quarters);
 
@@ -466,7 +465,10 @@ fn build_system(
     } else {
         1.0
     };
-    let stretch = if is_only_system {
+    let stretch = if measure_range.len() == 1 && raw_stretch < 0.85 {
+        // Compress oversized single-measure systems cleanly inside the viewport width.
+        raw_stretch.max(0.28)
+    } else if is_only_system {
         // On single-system short scores (e.g. a 1–3 bar blank lead sheet), fill the staff gracefully.
         raw_stretch.clamp(0.85, 6.0)
     } else if is_last_system && raw_stretch > 1.38 {
@@ -500,17 +502,26 @@ fn build_system(
             .get(m_idx)
             .map(|m| m.repeat)
             .unwrap_or_default();
-        let rep_left_pad = if rep.start { 1.55 } else { 0.0 };
+        let pad_scale = stretch.min(1.0);
+        let rep_left_pad = if rep.start { 1.55 * pad_scale } else { 0.0 };
         let content_start_x = x_start
-            + attr_w
+            + attr_w * pad_scale
             + rep_left_pad
-            + sizing.first_slot_left_pad_sp
+            + sizing.first_slot_left_pad_sp * pad_scale
             + 1.0 * stretch.min(1.1);
+        let max_slot_x = (x_end - 1.55).max(content_start_x);
+        let raw_slots_span: f32 = sizing.slot_widths_sp.iter().sum::<f32>() * stretch;
+        let avail_slots_span = (max_slot_x - content_start_x).max(0.5);
+        let slot_scale = if raw_slots_span > avail_slots_span && sizing.timepoints.len() > 1 {
+            avail_slots_span / raw_slots_span
+        } else {
+            1.0
+        };
         let mut tp_x = HashMap::new();
         let mut slot_x = content_start_x;
         for (tp, slot_w) in sizing.timepoints.iter().zip(&sizing.slot_widths_sp) {
-            tp_x.insert(*tp, slot_x);
-            slot_x += slot_w * stretch;
+            tp_x.insert(*tp, slot_x.min(max_slot_x));
+            slot_x += slot_w * stretch * slot_scale;
         }
 
         measure_layouts.push(MeasureXLayout {
@@ -953,7 +964,10 @@ fn build_system(
                             if !needed_accs.is_empty() {
                                 let acc_pos_list: Vec<i32> =
                                     needed_accs.iter().map(|(p, _)| *p).collect();
-                                let cols = assign_accidental_columns(&acc_pos_list);
+                                let cols = assign_accidental_columns(
+                                    &acc_pos_list,
+                                    metrics.accidental_min_step_gap,
+                                );
                                 for ((pos, alter), col) in needed_accs.into_iter().zip(cols) {
                                     let acc_glyph = accidental_glyph(alter);
                                     let acc_x = min_head_x
@@ -1320,9 +1334,29 @@ fn build_system(
                 }
             }
 
-            // Draw Fermatas strictly above the top staff line and above all stems/noteheads.
+            // Draw Fermatas strictly above the top staff line and above all stems/noteheads
+            // across all voices near `f.center_x`.
             for f in pending_fermatas {
-                let fermata_y = f.event_min_y.min(0.0) - 0.85;
+                let mut local_top_y = f.event_min_y.min(0.0);
+                let fx_min = f.center_x - 1.45;
+                let fx_max = f.center_x + 1.45;
+                for pr in p_prims.iter() {
+                    let (px0, px1, py0) = match pr {
+                        DrawPrimitive::Rect { rect_sp, role, .. }
+                            if *role == ColorRole::Ink && rect_sp.h <= 6.5 =>
+                        {
+                            (rect_sp.x, rect_sp.x + rect_sp.w, rect_sp.y)
+                        }
+                        DrawPrimitive::SmuflGlyph { pos_sp, .. } => {
+                            (pos_sp.x - 0.6, pos_sp.x + 1.4, pos_sp.y - 0.6)
+                        }
+                        _ => continue,
+                    };
+                    if px1 >= fx_min && px0 <= fx_max {
+                        local_top_y = local_top_y.min(py0);
+                    }
+                }
+                let fermata_y = local_top_y - 0.9;
                 p_prims.push(DrawPrimitive::SmuflGlyph {
                     pos_sp: PointSp::new(f.center_x - 0.72, fermata_y),
                     glyph: Glyph::FermataAbove,
@@ -1620,10 +1654,38 @@ fn build_system(
         // 5. ABOVE-staff Chord Symbol lane!
         if !part_chords[p_idx].is_empty() {
             let chord_baseline_y = part_min_y[p_idx].min(-0.85) - 0.85;
+            part_chords[p_idx].sort_by(|a, b| {
+                a.x_sp
+                    .partial_cmp(&b.x_sp)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let mut lane_right_x: Vec<f32> = Vec::new();
+            let mut drawn_chords: Vec<(f32, String)> = Vec::new();
+            let mut top_baseline_y = chord_baseline_y;
             for ch in &part_chords[p_idx] {
-                let cw = estimate_text_width_sp(&ch.text, 1.4).max(1.6);
+                if drawn_chords
+                    .iter()
+                    .any(|(px, pt)| (px - ch.x_sp).abs() < 0.35 && pt == &ch.text)
+                {
+                    continue;
+                }
+                drawn_chords.push((ch.x_sp, ch.text.clone()));
+                let text_w = estimate_text_width_sp(&ch.text, 1.4).max(0.35);
+                let hit_w = text_w.max(1.6);
+                let lane_idx = match lane_right_x.iter().position(|&rx| ch.x_sp >= rx) {
+                    Some(idx) => {
+                        lane_right_x[idx] = ch.x_sp + text_w + 0.30;
+                        idx
+                    }
+                    None => {
+                        lane_right_x.push(ch.x_sp + text_w + 0.30);
+                        lane_right_x.len() - 1
+                    }
+                };
+                let y = chord_baseline_y - (lane_idx as f32) * 1.70;
+                top_baseline_y = top_baseline_y.min(y);
                 part_hits[p_idx].push((
-                    RectSp::new(ch.x_sp - 0.15, chord_baseline_y - 1.4, cw + 0.3, 1.7),
+                    RectSp::new(ch.x_sp - 0.15, y - 1.4, hit_w + 0.3, 1.7),
                     HitTarget::ChordSymbol {
                         part_idx: p_idx,
                         measure_idx: ch.measure_idx,
@@ -1631,7 +1693,7 @@ fn build_system(
                     },
                 ));
                 p_prims.push(DrawPrimitive::TextLabel {
-                    pos_sp: PointSp::new(ch.x_sp, chord_baseline_y),
+                    pos_sp: PointSp::new(ch.x_sp, y),
                     text: ch.text.clone(),
                     size_sp: 1.4,
                     bold: true,
@@ -1639,7 +1701,7 @@ fn build_system(
                     role: ColorRole::ChordSymbol,
                 });
             }
-            part_min_y[p_idx] = chord_baseline_y - 1.55;
+            part_min_y[p_idx] = top_baseline_y - 1.55;
         }
 
         // 5b. ABOVE-staff Tempo Spanner lane (`rit. - - -` / `accel. - - -`).
@@ -1856,7 +1918,7 @@ fn build_system(
         }
     }
 
-    // Left system barline spanning all parts + brace for Grand Staff.
+    // Left system barline spanning all parts + curly braces strictly on coupled Piano Grand Staff pairs.
     primitives.push(DrawPrimitive::Rect {
         rect_sp: RectSp::new(
             left_indent,
@@ -1868,11 +1930,26 @@ fn build_system(
         pixel_snap_y: false,
     });
     if part_count > 1 {
-        primitives.push(build_grand_staff_brace(
-            left_indent - 0.35,
-            top_staff_y,
-            bottom_staff_y,
-        ));
+        let mut drew_pair_brace = false;
+        for p_idx in 0..part_count {
+            if let Some(partner) = doc.piano_grand_staff_partner(p_idx) {
+                if partner == p_idx + 1 {
+                    primitives.push(build_grand_staff_brace(
+                        left_indent - 0.35,
+                        staff_tops[p_idx],
+                        staff_tops[partner] + STAFF_HEIGHT_SP,
+                    ));
+                    drew_pair_brace = true;
+                }
+            }
+        }
+        if !drew_pair_brace && part_count == 2 {
+            primitives.push(build_grand_staff_brace(
+                left_indent - 0.35,
+                top_staff_y,
+                bottom_staff_y,
+            ));
+        }
     }
 
     // 2. Shift and emit all part-local primitives, hit regions, and measure frames.

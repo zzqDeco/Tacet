@@ -21,6 +21,10 @@ num-rational.workspace = true
 tacet-ir.workspace = true
 tacet-synth-protocol.workspace = true
 
+[dev-dependencies]
+tacet-engraving.workspace = true
+tacet-format.workspace = true
+
 [[test]]
 name = "tsp_e2e"
 harness = false

@@ -175,9 +175,39 @@ pub fn expand_playback_measure_order(doc: &ScoreDocument, start_measure_idx: usi
         if rep.start {
             repeat_start = idx;
         }
-        // Skip 1st ending (`volta == Some(1)`) on the repeated pass.
-        if rep.volta == Some(1) && pass_count[idx] >= 1 {
-            idx += 1;
+        // Skip entire 1st ending (`volta == Some(1)`, including multi-bar endings) on the repeated pass.
+        if rep.volta == Some(1) && (pass_count[idx] >= 1 || pass_count[repeat_start] >= 2) {
+            let mut skip = idx;
+            while skip < measure_count {
+                let s_rep = first_part
+                    .and_then(|p| p.measures.get(skip))
+                    .map(|m| m.repeat)
+                    .unwrap_or_default();
+                if s_rep.volta == Some(2) {
+                    break;
+                }
+                skip += 1;
+                if s_rep.end {
+                    break;
+                }
+                let next_volta = first_part
+                    .and_then(|p| p.measures.get(skip))
+                    .and_then(|m| m.repeat.volta);
+                if next_volta != Some(1) && s_rep.volta == Some(1) && !s_rep.end {
+                    // Continue scanning only if a later bar still closes this 1st ending before volta 2.
+                    let closes_later = (skip..measure_count.min(skip + 8)).any(|k| {
+                        let kr = first_part
+                            .and_then(|p| p.measures.get(k))
+                            .map(|m| m.repeat)
+                            .unwrap_or_default();
+                        kr.volta == Some(1) || kr.end
+                    });
+                    if !closes_later {
+                        break;
+                    }
+                }
+            }
+            idx = skip;
             continue;
         }
 
@@ -195,9 +225,25 @@ pub fn expand_playback_measure_order(doc: &ScoreDocument, start_measure_idx: usi
             }
         }
 
-        if rep.end && pass_count[idx] == 1 {
-            idx = repeat_start;
-            continue;
+        if rep.end {
+            if pass_count[idx] == 1 {
+                idx = repeat_start;
+                continue;
+            } else {
+                // After completing a backward repeat's second pass, advance implicit repeat anchor
+                // to the following measure so a subsequent section ending with `:|` without an
+                // explicit `|:` repeats from this boundary rather than measure 0.
+                repeat_start = idx + 1;
+            }
+        } else if rep.volta == Some(2) {
+            let next_is_v2 = first_part
+                .and_then(|p| p.measures.get(idx + 1))
+                .is_some_and(|m| m.repeat.volta == Some(2));
+            if !next_is_v2 {
+                // Exiting a 2nd ending completes the repeated section; advance implicit repeat
+                // anchor so a following repeated strain without explicit `|:` repeats cleanly.
+                repeat_start = idx + 1;
+            }
         }
 
         if !jumped_back {
@@ -402,23 +448,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
     let mut acc_beats = 0.0f64;
     for m_idx in 0..measure_count {
         measure_starts.push(acc_beats);
-        let ts = doc.effective_time(0, m_idx);
-        let is_pickup = doc
-            .parts
-            .first()
-            .and_then(|p| p.measures.get(m_idx))
-            .map(|m| m.is_pickup)
-            .unwrap_or(false);
-        let m_dur = if is_pickup {
-            let actual = doc.measure_voice_duration(0, m_idx, 0);
-            if actual > Ratio::new(0, 1) && actual < ts.measure_duration() {
-                actual
-            } else {
-                ts.measure_duration()
-            }
-        } else {
-            ts.measure_duration()
-        };
+        let m_dur = doc.effective_measure_duration(m_idx);
         let dur_q = duration_to_quarters(m_dur);
         measure_durations.push(dur_q);
         acc_beats += dur_q;

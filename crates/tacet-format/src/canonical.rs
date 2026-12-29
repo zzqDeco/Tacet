@@ -116,7 +116,7 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
                             "{}/{}:{}",
                             c.beat_offset.numer(),
                             c.beat_offset.denom(),
-                            c.text
+                            escape_inline_field(&c.text, false)
                         )
                     })
                     .collect();
@@ -130,11 +130,12 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
                     .lyrics
                     .iter()
                     .map(|l| {
+                        let escaped = escape_inline_field(&l.text, !l.hyphenated);
                         let suffix = if l.hyphenated { "-" } else { "" };
                         if l.verse <= 1 {
-                            format!("{}:{}{}", l.event_index, l.text, suffix)
+                            format!("{}:{}{}", l.event_index, escaped, suffix)
                         } else {
-                            format!("v{}:{}:{}{}", l.verse, l.event_index, l.text, suffix)
+                            format!("v{}:{}:{}{}", l.verse, l.event_index, escaped, suffix)
                         }
                     })
                     .collect();
@@ -334,9 +335,10 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
                     if let Some((offset_str, label)) = tok.split_once(':') {
                         let offset =
                             parse_ratio_offset(offset_str).unwrap_or_else(|| Ratio::new(0, 1));
+                        let (unescaped, _) = unescape_inline_field(label);
                         chords.push(AnchoredChordSymbol {
                             beat_offset: offset,
-                            text: label.to_owned(),
+                            text: unescaped,
                         });
                     }
                 }
@@ -352,8 +354,7 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
                                 (v_s.parse::<u8>(), rest.split_once(':'))
                             {
                                 if let Ok(event_index) = idx_s.parse::<usize>() {
-                                    let hyphenated = raw.ends_with('-');
-                                    let text = raw.trim_end_matches('-').to_owned();
+                                    let (text, hyphenated) = unescape_inline_field(raw);
                                     lyrics.push(LyricToken::new(
                                         event_index,
                                         text,
@@ -367,8 +368,7 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
                     }
                     if let Some((idx_s, raw)) = tok.split_once(':') {
                         if let Ok(event_index) = idx_s.parse::<usize>() {
-                            let hyphenated = raw.ends_with('-');
-                            let text = raw.trim_end_matches('-').to_owned();
+                            let (text, hyphenated) = unescape_inline_field(raw);
                             lyrics.push(LyricToken::new(event_index, text, hyphenated, 1));
                         }
                     }
@@ -399,6 +399,62 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
     }
 
     Ok(doc)
+}
+
+fn escape_inline_field(s: &str, escape_trailing_hyphen: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch == '\\' {
+            out.push_str("\\\\");
+        } else if ch.is_whitespace() {
+            out.push_str("\\_");
+        } else if escape_trailing_hyphen && ch == '-' && idx + 1 == chars.len() {
+            out.push_str("\\-");
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn unescape_inline_field(raw: &str) -> (String, bool) {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut trailing_unescaped_hyphen = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('_') => {
+                    out.push(' ');
+                    trailing_unescaped_hyphen = false;
+                }
+                Some('-') => {
+                    out.push('-');
+                    trailing_unescaped_hyphen = false;
+                }
+                Some('\\') => {
+                    out.push('\\');
+                    trailing_unescaped_hyphen = false;
+                }
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                    trailing_unescaped_hyphen = false;
+                }
+                None => {
+                    out.push('\\');
+                    trailing_unescaped_hyphen = false;
+                }
+            }
+        } else if ch == '-' && chars.peek().is_none() {
+            trailing_unescaped_hyphen = true;
+        } else {
+            out.push(ch);
+            trailing_unescaped_hyphen = false;
+        }
+    }
+    (out, trailing_unescaped_hyphen)
 }
 
 fn parse_ratio_offset(s: &str) -> Option<MusicalDuration> {

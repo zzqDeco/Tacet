@@ -1,0 +1,1202 @@
+[
+  {
+    "filename": "011_bach_bwv1_6.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV1.6",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv1.6.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 7187,
+    "sha256": "54915cba7b1dd0e2a10e973d2365c0342e1ed3616ca28b5e54fd6c5c2c20c6d4"
+  },
+  {
+    "filename": "012_bach_bwv10_7.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV10.7",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv10.7.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4666,
+    "sha256": "6dc6f5dc66f895c99d762032b89d3d39a959e57ad6dd22bea1c436f177b69c92"
+  },
+  {
+    "filename": "013_bach_bwv101_7.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV101.7",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv101.7.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4449,
+    "sha256": "2bbdabf8c1059e9887834797a5aa216a86787795563019edf78c50f28811d652"
+  },
+  {
+    "filename": "014_bach_bwv102_7.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV102.7",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv102.7.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4605,
+    "sha256": "c380c3259e57e4543fa6ad7af6d745da13b3080d06363d40093bd36d816dadf8"
+  },
+  {
+    "filename": "015_bach_bwv103_6.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV103.6",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv103.6.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 5451,
+    "sha256": "a4d3b71d96fd3ad5190ee6be4739e67365d816197c1a795e4d8a2fd20fc52edd"
+  },
+  {
+    "filename": "016_bach_bwv104_6.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV104.6",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv104.6.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4444,
+    "sha256": "c3c293c2a626f2b51e7231501ccd1f32c6be2494b4778110bce2c32ab2a9085e"
+  },
+  {
+    "filename": "017_bach_bwv108_6.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV108.6",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv108.6.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 5289,
+    "sha256": "88f77ee050bb90af656c887a53254e55143abcbbcf4bf440f8d44ab4fd415038"
+  },
+  {
+    "filename": "018_bach_bwv11_6.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV11.6",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv11.6.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 5411,
+    "sha256": "3aa18ec6b8c9eb61c82e519dcca7dc28d012a9a4c0e0e5346b435f19fff091eb"
+  },
+  {
+    "filename": "019_bach_bwv110_7.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV110.7",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv110.7.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4305,
+    "sha256": "4cdecb4c8675d7645528e34527080a2889fd3d10059ed727d152515e3d530bac"
+  },
+  {
+    "filename": "01_bach_bwv66_6.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV 66.6",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv66.6.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 2346,
+    "sha256": "4fd93bb11683771d5d3bc1f89768f5398f6ff72aae0c04e4f25bfb533d4ccd0e"
+  },
+  {
+    "filename": "020_bach_bwv111_6.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV111.6",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv111.6.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 3236,
+    "sha256": "5522178df57d3ae266c39bad744cff2b7a92e3e8c467ed6ffcf0c589f0e6ae3f"
+  },
+  {
+    "filename": "021_bach_bwv112_5.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV112.5",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv112.5.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 2907,
+    "sha256": "2f893a1d71b6c49ef8a7a741c955562a7844d22be68924c01d295487f82ed5bc"
+  },
+  {
+    "filename": "022_bach_bwv113_8.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV113.8",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv113.8.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 5457,
+    "sha256": "43fa1efb74347f9e28634a3ffd635da7073b9817e6788127b62933746c773c37"
+  },
+  {
+    "filename": "023_bach_bwv114_7.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV114.7",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv114.7.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4594,
+    "sha256": "6a674128aec24b43d6c5126f1422fa0b7ee4091828168b6b378d2f8d04c4399e"
+  },
+  {
+    "filename": "024_bach_bwv115_6.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV115.6",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv115.6.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4008,
+    "sha256": "a2b0861ea963ec7aa5fef77b4dcc57de3118b96984949e781b2d60e31d4a465a"
+  },
+  {
+    "filename": "025_cpebach_h186.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "C.P.E. Bach — Solfeggietto in C minor, H. 186",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/cpebach/h186.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 39678,
+    "sha256": "39462c924adce2ebb29a86cbdfe88e0f5d4f23d1c7c537b06853d55f81571a59"
+  },
+  {
+    "filename": "026_handel_lascia.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "G.F. Handel — Lascia ch'io pianga (Rinaldo)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/handel/rinaldo/Lascia_chio_pianga.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 7717,
+    "sha256": "e41299096f92837d9fadbc67c13e0e8c7336549d97777009b383447332709346"
+  },
+  {
+    "filename": "027_corelli_op3n1.xml",
+    "category": "Baroque & Renaissance",
+    "work": "A. Corelli — Trio Sonata Op. 3 No. 1 (Grave)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/corelli/opus3no1/1grave.xml",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 102397,
+    "sha256": "aec1ffc19a401f73d3ff406d9bed3b76b1db1f4e5ecd23ae5b31c02009d7f79d"
+  },
+  {
+    "filename": "028_monteverdi_3_1.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "C. Monteverdi — Madrigal Book 3 No. 1",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/monteverdi/madrigal.3.1.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 23408,
+    "sha256": "d4f7bb23242f3a0992d56ab56c4baf803cbd431cadc6af40ef04ace2337af94a"
+  },
+  {
+    "filename": "029_monteverdi_3_2.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "C. Monteverdi — Madrigal Book 3 No. 2",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/monteverdi/madrigal.3.2.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 13963,
+    "sha256": "bb4d148539f5588378565f74d32d2d31257c1cd00a8be0409a60e78861e8741e"
+  },
+  {
+    "filename": "02_mozart_k545_expo.mxl",
+    "category": "Solo Piano & Modern",
+    "work": "W.A. Mozart — Piano Sonata K. 545 I (Exposition)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/mozart/k545/movement1_exposition.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4238,
+    "sha256": "5b72d6c0ad5aa935865e30e80fc91422b5a131d3f72caf8303cc75d00c5a1556"
+  },
+  {
+    "filename": "030_clara_polonaise_2.mxl",
+    "category": "Solo Piano & Modern",
+    "work": "Clara Schumann — Polonaise Op. 1 No. 2",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/schumann_clara/polonaise_op1n2.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 11388,
+    "sha256": "a9b78af1396d6af005d56b44c816a14aea90801509b72aca167708be44f8b591"
+  },
+  {
+    "filename": "031_clara_polonaise_3.mxl",
+    "category": "Solo Piano & Modern",
+    "work": "Clara Schumann — Polonaise Op. 1 No. 3",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/schumann_clara/polonaise_op1n3.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 16845,
+    "sha256": "f7bda70f1de9f0ffe33404d8d144bf2866a9fd7039542dc3c5a55d81d3faa5c4"
+  },
+  {
+    "filename": "032_clara_polonaise_4.mxl",
+    "category": "Solo Piano & Modern",
+    "work": "Clara Schumann — Polonaise Op. 1 No. 4",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/schumann_clara/polonaise_op1n4.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 11297,
+    "sha256": "207159a96daad0ed20ab05e9bcfe1b7c3aa866e70e506bbc81093c624223095d"
+  },
+  {
+    "filename": "033_clara_op17_mvt3.xml",
+    "category": "Solo Piano & Modern",
+    "work": "Clara Schumann — Piano Trio Op. 17 III",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/schumann_clara/opus17/movement3.xml",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 888238,
+    "sha256": "16e7dc2960797418dc078b781edd42980b3d4d997c7946045726446ea4ccf7dd"
+  },
+  {
+    "filename": "034_schoenberg_op19_2.mxl",
+    "category": "Solo Piano & Modern",
+    "work": "A. Schoenberg — 6 Little Piano Pieces Op. 19 No. 2",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/schoenberg/opus19/movement2.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 5091,
+    "sha256": "99b51a60b16ba85f4303ebe0ad294a2ceb330a26b4475157880ac09e48acf35a"
+  },
+  {
+    "filename": "035_schoenberg_op19_6.mxl",
+    "category": "Solo Piano & Modern",
+    "work": "A. Schoenberg — 6 Little Piano Pieces Op. 19 No. 6",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/schoenberg/opus19/movement6.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4324,
+    "sha256": "0753b4467a581f5de8c1d2dc5e2171b3ed03347129db41dc13e0324bd1530289"
+  },
+  {
+    "filename": "036_webern_op16_2.mxl",
+    "category": "Solo Piano & Modern",
+    "work": "A. Webern — Dormi Jesu, Op. 16 No. 2",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/webern/webern_dormi_jesu_op_16_no_2.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 6862,
+    "sha256": "b7713bca5ff353c760c89058b87c3e219fd1c6e423f2c54190a6662e2ea0600e"
+  },
+  {
+    "filename": "037_weber_clarinet.mxl",
+    "category": "Solo Piano & Modern",
+    "work": "C.M. von Weber — Clarinet Concertino",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/weber/concertino_clarinet.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 69892,
+    "sha256": "344a87bde10672d391e8de38da09a7270fc4cbebc36832617c035b6f75fbde08"
+  },
+  {
+    "filename": "038_verdi_donna.mxl",
+    "category": "Solo Piano & Modern",
+    "work": "G. Verdi — La donna e mobile (Rigoletto)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/verdi/laDonnaEMobile.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 7842,
+    "sha256": "5e7ebb833c29d4ac7f194e0b0f6f3437d413532882b601cfdd1be5224158b026"
+  },
+  {
+    "filename": "039_mozart_k155_2.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "W.A. Mozart — String Quartet K. 155 II",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/mozart/k155/movement2.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 9639,
+    "sha256": "b16d9cf1ab7f406dc9fc83bf06deedc506463ad0c4071d164b5468b29aa3cca8"
+  },
+  {
+    "filename": "03_clara_schumann_polonaise_op1n1.mxl",
+    "category": "Solo Piano & Modern",
+    "work": "Clara Schumann — Polonaise Op. 1 No. 1",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/schumann_clara/polonaise_op1n1.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 13974,
+    "sha256": "e0d33236955c4336fcd896f6b45d3365dd602878c62cab819956ca437edcda4a"
+  },
+  {
+    "filename": "040_mozart_k155_3.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "W.A. Mozart — String Quartet K. 155 III",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/mozart/k155/movement3.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 10604,
+    "sha256": "34e20547143385e89fe2aed4a48a98f5ecefe7b41442d322946245f789966141"
+  },
+  {
+    "filename": "041_mozart_k156_1.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "W.A. Mozart — String Quartet K. 156 I",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/mozart/k156/movement1.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 13420,
+    "sha256": "60ed74409a2195611f5e1e1ed3e8d77ff8073ed872958decf8cdb13cc1ac964c"
+  },
+  {
+    "filename": "042_mozart_k156_2.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "W.A. Mozart — String Quartet K. 156 II",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/mozart/k156/movement2.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 11398,
+    "sha256": "ac0e6c60a75a7319529f6dcf97510e0b997eac2bd299847a58e5c8808942746a"
+  },
+  {
+    "filename": "043_mozart_k80_1.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "W.A. Mozart — String Quartet K. 80 I",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/mozart/k80/movement1.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 12175,
+    "sha256": "2a915c8817649f393230f146c5b8732dacf3d84ec1875a0419df7d36912d5cc3"
+  },
+  {
+    "filename": "044_mozart_k80_2.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "W.A. Mozart — String Quartet K. 80 II",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/mozart/k80/movement2.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 11160,
+    "sha256": "6db2fa50b3ec2adcc87278993d782fbff6f7b1e593aca59b4ad0f70c3522c0d5"
+  },
+  {
+    "filename": "045_haydn_op1n1_1.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "J. Haydn — String Quartet Op. 1 No. 1 I",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/haydn/opus1no1/movement1.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 15547,
+    "sha256": "329800ad77e5ed25d62c6d9da355c5cc3b2dc31caec61f996d0e75e8f24292fa"
+  },
+  {
+    "filename": "046_haydn_op1n1_2.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "J. Haydn — String Quartet Op. 1 No. 1 II",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/haydn/opus1no1/movement2.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 6204,
+    "sha256": "695c447791407eb17afdc424fe466e50299b38db2d8d04343c8c4f866b98d48f"
+  },
+  {
+    "filename": "047_haydn_op1n1_3.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "J. Haydn — String Quartet Op. 1 No. 1 III",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/haydn/opus1no1/movement3.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 15006,
+    "sha256": "b4376c8749f567477642eed24d2364b6f7b561e4f4ffaeea462479b293389837"
+  },
+  {
+    "filename": "048_haydn_op1n1_4.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "J. Haydn — String Quartet Op. 1 No. 1 IV",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/haydn/opus1no1/movement4.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 5642,
+    "sha256": "8ae1b2abdd1616380fa22db3faface347b252abb0b308a177c8d9383b9f7f6b7"
+  },
+  {
+    "filename": "049_rschumann_op41_1.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "R. Schumann — String Quartet Op. 41 No. 1 I",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/schumann_robert/opus41no1/movement1.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 39403,
+    "sha256": "babf353f0fac2d5f874038f95659abbb2cf642c9201be86e5d09549776d386b2"
+  },
+  {
+    "filename": "04_joplin_maple_leaf_rag.mxl",
+    "category": "Solo Piano & Modern",
+    "work": "Scott Joplin — Maple Leaf Rag",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/joplin/maple_leaf_rag.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 21974,
+    "sha256": "5fe979be991095d18bb9ee3394bf70d26237e37903ab7e751ee32e30b8e6460a"
+  },
+  {
+    "filename": "050_rschumann_op41_2.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "R. Schumann — String Quartet Op. 41 No. 1 II",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/schumann_robert/opus41no1/movement2.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 14163,
+    "sha256": "24729d8380f43fdc5f53a44af49dd0d5f23f1b76958fa0f0ac53d31165cce1a2"
+  },
+  {
+    "filename": "051_os_sq_mozart_sq7070781.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "OpenScore Quartet — Mozart (sq7070781)",
+    "repo": "OpenScore/StringQuartets",
+    "path": "scores/Mozart,_Wolfgang_Amadeus/String_Quartet_No.18_in_A_major,_K.464_(Op._10,_No._5)/sq7070781.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore StringQuartets)",
+    "bytes": 21934,
+    "sha256": "40deb66d70b8fc68cbaf9159f44e4290104f500a19fc08cf14d4eac6d516d80e"
+  },
+  {
+    "filename": "052_os_sq_mayer_sq7070319.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "OpenScore Quartet — Mayer (sq7070319)",
+    "repo": "OpenScore/StringQuartets",
+    "path": "scores/Mayer,_Emilie/String_Quartet_in_G_minor,_Op.14/sq7070319.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore StringQuartets)",
+    "bytes": 26535,
+    "sha256": "881ed1e646923e3f6e48f9b2c7f71f685129af32e96a455e3adfad82b48bdd93"
+  },
+  {
+    "filename": "053_os_sq_dvo_k_sq26037754.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "OpenScore Quartet — Dvořák (sq26037754)",
+    "repo": "OpenScore/StringQuartets",
+    "path": "scores/Dvořák,_Antonín/Echo_of_Songs,_B.152/sq26037754.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore StringQuartets)",
+    "bytes": 13612,
+    "sha256": "aad3c6660648e68c31b388eb00e28245997cb8143b123449a31afb2f82431377"
+  },
+  {
+    "filename": "054_os_sq_dvo_k_sq24883141.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "OpenScore Quartet — Dvořák (sq24883141)",
+    "repo": "OpenScore/StringQuartets",
+    "path": "scores/Dvořák,_Antonín/Echo_of_Songs,_B.152/sq24883141.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore StringQuartets)",
+    "bytes": 18612,
+    "sha256": "593a05fcc0bfd519bbdb2f05effc1c47a24e8da4d62feed6c50aa701d99726a8"
+  },
+  {
+    "filename": "055_os_sq_dvo_k_sq24619027.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "OpenScore Quartet — Dvořák (sq24619027)",
+    "repo": "OpenScore/StringQuartets",
+    "path": "scores/Dvořák,_Antonín/Echo_of_Songs,_B.152/sq24619027.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore StringQuartets)",
+    "bytes": 20458,
+    "sha256": "c7d36c23b8ffb8e77bbb949b35d058fbed21993253e5e041cdb5a34a7afeb3f7"
+  },
+  {
+    "filename": "056_schubert_lindenbaum.xml",
+    "category": "Art Songs & Lieder",
+    "work": "F. Schubert — Der Lindenbaum (Winterreise)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/schubert/Lindenbaum.xml",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 808790,
+    "sha256": "c21685d0697e512aa522bbfdb1f1056fd7521f29035d50b2813b587b2423e977"
+  },
+  {
+    "filename": "057_rschumann_dichterliebe2.xml",
+    "category": "Art Songs & Lieder",
+    "work": "R. Schumann — Dichterliebe Op. 48 No. 2",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/schumann_robert/dichterliebe_no2.xml",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 122482,
+    "sha256": "dc61c2c89539bd9f0ae93ad2af3808e99fa4622a18a5332661789a43a2f564d8"
+  },
+  {
+    "filename": "058_beach_prayer.musicxml",
+    "category": "Art Songs & Lieder",
+    "work": "Amy Beach — Prayer of a Tired Child",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/beach/prayer_of_a_tired_child.musicxml",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 473836,
+    "sha256": "fed47b8946dbe79dbd1e0f529b41c3a377695a03003d3350ec50f622e6e18c60"
+  },
+  {
+    "filename": "059_lied_chopin_lc30707789.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Chopin: 1_Życzenie",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Chopin,_Frédéric/Op.74/1_Życzenie/lc30707789.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 8860,
+    "sha256": "5d9efef7770cfa0a9c1dfb210a148a34d4c59152e1fd2f805b1b72105a6a7a2a"
+  },
+  {
+    "filename": "05_mozart_quartet_k155_mvt1.mxl",
+    "category": "String Quartets & Chamber",
+    "work": "W.A. Mozart — String Quartet K. 155 I",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/mozart/k155/movement1.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 18428,
+    "sha256": "5cf25b53e4cea60bcd7e7a7f32f8226c7b43b4bf25550bd782d21ac10c056941"
+  },
+  {
+    "filename": "060_lied_chopin_lc30888260.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Chopin: 2_Wiosna",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Chopin,_Frédéric/Op.74/2_Wiosna/lc30888260.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 13771,
+    "sha256": "2f7e9895514fd2736d7cca3decb14f666e310effd54fc47908630b95f0aeb453"
+  },
+  {
+    "filename": "061_lied_debussy_lc7163829.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Debussy: 1_L’âme_évaporée",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Debussy,_Claude/2_Romances/1_L’âme_évaporée/lc7163829.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 7999,
+    "sha256": "97efb5c2831a41058e20f539c6c8d68da2750e9e2658f03ac022609c1a229089"
+  },
+  {
+    "filename": "062_lied_debussy_lc7086632.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Debussy: 2_Les_cloches",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Debussy,_Claude/2_Romances/2_Les_cloches/lc7086632.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 8312,
+    "sha256": "e7fee385374995fbbdde34813d81536bbca748371e305d2a3aef74771ea14311"
+  },
+  {
+    "filename": "063_lied_debussy_lc5060924.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Debussy: 3_L’ombre_des_arbres",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Debussy,_Claude/Ariettes_Oubliées/3_L’ombre_des_arbres/lc5060924.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 8476,
+    "sha256": "638a7b419ea55ea8e83a37e80cf54d50a23fba505c7636f764302e203248a651"
+  },
+  {
+    "filename": "064_lied_debussy_lc5060943.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Debussy: 6_Aquarelles_II._Spleen",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Debussy,_Claude/Ariettes_Oubliées/6_Aquarelles_II._Spleen/lc5060943.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 11682,
+    "sha256": "c4299ac985cc360dd4fe6284f66a1615614ff66977bca6f949f3294728225fea"
+  },
+  {
+    "filename": "065_lied_debussy_lc5060910.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Debussy: 1_C’est_l’extase_langoureuse",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Debussy,_Claude/Ariettes_Oubliées/1_C’est_l’extase_langoureuse/lc5060910.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 12694,
+    "sha256": "4693babeedceca67f9f413311b8218f37f01fe0986e02912d4c660bc0c9f862f"
+  },
+  {
+    "filename": "066_lied_brahms_lc5069028.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Brahms: 2_Scheiden_und_Meiden",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Brahms,_Johannes/5_Poems,_Op.19/2_Scheiden_und_Meiden/lc5069028.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 4212,
+    "sha256": "cee38930a239fa3e13567cd86889a2a55570126d8f916d7c37820b357206f385"
+  },
+  {
+    "filename": "067_lied_brahms_lc5098625.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Brahms: 5_Die_Trauernde",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Brahms,_Johannes/6_Songs,_Op.7/5_Die_Trauernde/lc5098625.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 4291,
+    "sha256": "2486b4248ad150c398e9a70a183d944dffbfb218d37dcc77571884e152e99b52"
+  },
+  {
+    "filename": "068_lied_brahms_lc5654485.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Brahms: 4_Der_Schmied",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Brahms,_Johannes/5_Poems,_Op.19/4_Der_Schmied/lc5654485.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 4346,
+    "sha256": "44bb45129a7e0ee2be6907457edda39efb1c326655cebd61ca87af04d968ae8b"
+  },
+  {
+    "filename": "069_lied_schubert_lc5004731.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Schubert: 01_Das_Wandern",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Schubert,_Franz/Die_schöne_Müllerin,_D.795/01_Das_Wandern/lc5004731.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 4329,
+    "sha256": "380d5fe74a98c456292565d9be8f51877fa0b34a424ebdd11471cd7f2f6001b2"
+  },
+  {
+    "filename": "06_foster_jeanie_lead_sheet.mxl",
+    "category": "Lead Sheets & Chords",
+    "work": "Stephen Foster — Jeanie with the Light Brown Hair",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/leadSheet/fosterBrownHair.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4852,
+    "sha256": "d41e7d26d2d300a2dcbbeee97714474baa65d8e38e7875ea8cc97727659e1b8a"
+  },
+  {
+    "filename": "070_lied_schubert_lc6486443.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Schubert: 3_Wandrers_Nachtlied,_D.768",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Schubert,_Franz/4_Lieder,_Op.96/3_Wandrers_Nachtlied,_D.768/lc6486443.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 5002,
+    "sha256": "3cf1014f865ccb62be3ea3ef59195a656f7bb0ba65917929d468ec63a14e4ea0"
+  },
+  {
+    "filename": "071_lied_schubert_lc4985932.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Schubert: 09_Des_Müllers_Blumen",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Schubert,_Franz/Die_schöne_Müllerin,_D.795/09_Des_Müllers_Blumen/lc4985932.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 5126,
+    "sha256": "4336a2af945a88088e2dbff89de11df586c1d194b832604dec53599fafebe790"
+  },
+  {
+    "filename": "072_lied_schumann_lc4976769.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Schumann: 02_Aus_meinen_Tränen_sprießen",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Schumann,_Robert/Dichterliebe,_Op.48/02_Aus_meinen_Tränen_sprießen/lc4976769.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 4729,
+    "sha256": "6d9c7c9ed0b0a8bdf71e8e80f98b1433da57fdc50d8eadd3c8b1b216c90c5b57"
+  },
+  {
+    "filename": "073_lied_schumann_lc6915753.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Schumann: 12_Lieder_der_Braut_II_(Lass_mich_ihm_am_Busen_hangen)",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Schumann,_Robert/Myrthen,_Op.25/12_Lieder_der_Braut_II_(Lass_mich_ihm_am_Busen_hangen)/lc6915753.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 5040,
+    "sha256": "39fb000629f72d0c1287274afa83338918bfecdd186396a4ab782a40e0e90103"
+  },
+  {
+    "filename": "074_lied_boulanger_lc5901950.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Boulanger: 12_Je_garde_une_médaille_d’elle",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Boulanger,_Lili/Clairières_dans_le_ciel/12_Je_garde_une_médaille_d’elle/lc5901950.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 5913,
+    "sha256": "5404ff817d1ba76258d00567c5e04bd6a6403405e7348106cc43804dfe2f7d26"
+  },
+  {
+    "filename": "075_lied_boulanger_lc5861752.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Boulanger: 06_Si_tout_ceci_n’est_qu’un_pauvre_rêve",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Boulanger,_Lili/Clairières_dans_le_ciel/06_Si_tout_ceci_n’est_qu’un_pauvre_rêve/lc5861752.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 8810,
+    "sha256": "891c5ac0c91b061d8c865751748b51a845f40fc078fc7864dc7f5f6d9e86ed73"
+  },
+  {
+    "filename": "076_lied_bizet_lc6898141.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Bizet: 10_Sérénade",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Bizet,_Georges/20_Mélodies,_Op.21/10_Sérénade/lc6898141.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 7912,
+    "sha256": "5de9ea7c0572a5a0371c98e2ad778ac0cb01ed0fdcf821830de668dc296c0308"
+  },
+  {
+    "filename": "077_lied_beach_lc6564767.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Beach: 2_Take,_O_Take_those_Lips_Away",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Beach,_Amy/3_Shakespeare_Songs,_Op.37/2_Take,_O_Take_those_Lips_Away/lc6564767.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 8738,
+    "sha256": "131ba4ebdaf79bc4678214b7b6b348193f66cbb7f86c446e21bb676db88d7efe"
+  },
+  {
+    "filename": "078_lied_butterworth_lc6379750.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Butterworth: 5_With_Rue_my_Heart_is_Laden",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Butterworth,_George/Bredon_Hill_and_Other_Songs/5_With_Rue_my_Heart_is_Laden/lc6379750.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 5325,
+    "sha256": "f022a5235f914a3e911bf3c67f1a519483c1d2bee100aa8df5e03974178e7ca4"
+  },
+  {
+    "filename": "079_lied_beethoven_lc5121692.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Beethoven: 5_Gottes_Macht_und_Vorsehung",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Beethoven,_Ludwig_van/6_Lieder,_Op.48/5_Gottes_Macht_und_Vorsehung/lc5121692.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 3630,
+    "sha256": "de665a004f7c55d30bf648b2b5ad17ab3afff16713a960f9441dce8ddce5b0ad"
+  },
+  {
+    "filename": "07_beethoven_op48_n1_bitten.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "L. van Beethoven — Bitten, Op. 48 No. 1",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Beethoven,_Ludwig_van/6_Lieder,_Op.48/1_Bitten/lc5115311.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 5920,
+    "sha256": "e211bc4cb7e974c802fefc6835ab015db57983239d33b141ec1043714e6891f2"
+  },
+  {
+    "filename": "080_berlin_ragtime.mxl",
+    "category": "Lead Sheets & Chords",
+    "work": "Irving Berlin — Alexander's Ragtime Band",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/leadSheet/berlinAlexandersRagtime.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4788,
+    "sha256": "57000e483dc724bc9e40819508cd0dc6a05998b701e3b0f58118dcbd0cc0637b"
+  },
+  {
+    "filename": "081_liliuokalani_aloha.mxl",
+    "category": "Lead Sheets & Chords",
+    "work": "Queen Liliuokalani — Aloha Oe",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/liliuokalani/aloha_oe.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 11891,
+    "sha256": "2730b6a7bb5f47364045d445ef704f7d9a646473e337e1c695c655f684412379"
+  },
+  {
+    "filename": "082_johnson_lift_voice.mxl",
+    "category": "Lead Sheets & Chords",
+    "work": "J. Rosamond Johnson — Lift Every Voice and Sing",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/johnson_j_r/lift_every_voice.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 15779,
+    "sha256": "7606a3f0797dc1c3917627411146af82fd1a161dae7ae5c1616bdc5615a600fb"
+  },
+  {
+    "filename": "083_m21_chord_symbols.mxl",
+    "category": "Lead Sheets & Chords",
+    "work": "music21 — Comprehensive Chord Symbols Test",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/demos/ComprehensiveChordSymbolsTestFile.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 2615,
+    "sha256": "00f04c652e52679e539a78976587a3956102760180a6ea1fd2454afc5c691c88"
+  },
+  {
+    "filename": "084_m21_triads.mxl",
+    "category": "Lead Sheets & Chords",
+    "work": "music21 — Triad Theory Exercise",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/theoryExercises/TriadExercise.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 2444,
+    "sha256": "93718140562778cb441cbe966b0cceb2e5e6cd0c2677b73b999824f7dc8a579f"
+  },
+  {
+    "filename": "085_w3c_01a_pitches.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 01a-Pitches-Pitches",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/01a-Pitches-Pitches.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 30624,
+    "sha256": "ca77d3d279175451411b3c1730a05d375072a92fe2e1d68be7ce77afe1a0bc17"
+  },
+  {
+    "filename": "086_w3c_46d_pickup.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 46d-PickupMeasure-ImplicitMeasures",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/46d-PickupMeasure-ImplicitMeasures.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 3674,
+    "sha256": "4b2967a9ae59902e9d9b75cae887c04c2f0d380783aec4447284f8f21296b1b0"
+  },
+  {
+    "filename": "087_w3c_03a_rhythm.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 03a-Rhythm-Durations",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/03a-Rhythm-Durations.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 11749,
+    "sha256": "2ffa3b72ee544da943215c6e04a7f8d7970801dfb5765ce7515468373839122b"
+  },
+  {
+    "filename": "088_w3c_03b_backup.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 03b-Rhythm-Backup",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/03b-Rhythm-Backup.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 2004,
+    "sha256": "6a03c9a2f22997145f45695dc03bb2a6ef790dded508d9f8e133e02b9af58bda"
+  },
+  {
+    "filename": "089_w3c_03d_dotted.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 03d-DottedDurations",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/03d-Rhythm-DottedDurations-Factors.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 7925,
+    "sha256": "1a84fcdae4bb6ee04ba19ec6a506ef40d2a85e6ad2f1996bbae398067d91ce34"
+  },
+  {
+    "filename": "08a_nottingham_cuckoos_nest.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Nottingham — Cuckoo's Nest (X:80)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/nottingham-dataset/reelsa-c.abc (X:80)",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 516,
+    "sha256": "9bdadcd2a41ebe87f4c5ccc84fa239c61dbcd9a565050e569fe0a8ddced6d2df"
+  },
+  {
+    "filename": "08b_nottingham_little_czech.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Nottingham — Little Czech Number (X:81)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/nottingham-dataset/reelsa-c.abc (X:81)",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 314,
+    "sha256": "4afd55b5145e88f6e81a3d007f3475c042272bae8c7b2ea935ecf6796a1c539b"
+  },
+  {
+    "filename": "090_w3c_12a_clefs.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 12a-Clefs",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/12a-Clefs.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 8666,
+    "sha256": "ef439e5debbf5f9abeb5aaf03c53426dd61f94a98698d89872dc32af366b65e3"
+  },
+  {
+    "filename": "091_w3c_13a_keys.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 13a-KeySignatures",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/13a-KeySignatures.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 17799,
+    "sha256": "7e7abc0c164ac5d8835f92989f2dfc896a6fff1b43c32478d5d5823e56baba81"
+  },
+  {
+    "filename": "092_w3c_21a_chord.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 21a-Chord-Basic",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/21a-Chord-Basic.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 1440,
+    "sha256": "c915fc752d4e2e942489e6e499e7c85227a8d939b60957bbd384572fbac078d9"
+  },
+  {
+    "filename": "093_w3c_23a_tuplets.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 23a-Tuplets",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/23a-Tuplets.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 12688,
+    "sha256": "4abf43cb9d119047fc138f0b4768deb5b3805cb4120b7c34c13266d7b2b66f10"
+  },
+  {
+    "filename": "094_w3c_24a_graces.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 24a-GraceNotes",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/24a-GraceNotes.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 8143,
+    "sha256": "872293a5844f5983351cf1836e227b94e0f68bcf9e7228591ff250537fde760e"
+  },
+  {
+    "filename": "095_w3c_33c_slurs.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 33c-Spanners-Slurs",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/33c-Spanners-Slurs.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 5533,
+    "sha256": "103a6a750f7de792d5dd7684a7f724278327ebe78f94a57d58f4d45b5e21fcda"
+  },
+  {
+    "filename": "096_w3c_43a_piano.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 43a-PianoStaff",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/43a-PianoStaff.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 1596,
+    "sha256": "820450630ce05ea3bbc53c5ac63c0a8ac6597d7db4c232201d54f0ca162d1503"
+  },
+  {
+    "filename": "097_w3c_45b_voltas.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 45b-RepeatWithAlternatives",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/45b-RepeatWithAlternatives.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 2784,
+    "sha256": "2dd2a4bc1c25ad01e6e1856692ff01f06703204e1e27da9fbb48139f5a43c24c"
+  },
+  {
+    "filename": "098_ryan_42dhighlandregimentstrathspey.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Ryan's Mammoth — 42dHighlandRegimentStrathspey",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/ryansMammoth/42dHighlandRegimentStrathspey.abc",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 918,
+    "sha256": "ec8d4de71eef2320ba5c84b48f844e22a778d602212a32b03558fa9ce07e347d"
+  },
+  {
+    "filename": "099_ryan_7thregimentreel.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Ryan's Mammoth — 7thRegimentReel",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/ryansMammoth/7thRegimentReel.abc",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 494,
+    "sha256": "0e9e95e82cf074531a814400313450fd3694e773f8afee3cc89c0005151b209e"
+  },
+  {
+    "filename": "09_w3c_03f_rhythm_forward.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 03f-Rhythm-Forward",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/03f-Rhythm-Forward.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 2019,
+    "sha256": "22d6f261c21208b3690241a1f37fe3790ef2c66f42be242213279077536006c1"
+  },
+  {
+    "filename": "100_ryan_awilliewehavemissdyoustrathspey.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Ryan's Mammoth — AWillieWeHaveMissdYouStrathspey",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/ryansMammoth/AWillieWeHaveMissdYouStrathspey.abc",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 620,
+    "sha256": "6797de6b43ca7053d8eab9fff0983c625e4bd3a101d8a66ad7902933aacd4bb0"
+  },
+  {
+    "filename": "101_ryan_abithamugginsfavoritereel.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Ryan's Mammoth — AbithaMugginsFavoriteReel",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/ryansMammoth/AbithaMugginsFavoriteReel.abc",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 358,
+    "sha256": "d186b6fef11cd7552710ec44eec027b2bc221c462eefe714e3f559fc4d9766af"
+  },
+  {
+    "filename": "102_ryan_acaciareel.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Ryan's Mammoth — AcaciaReel",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/ryansMammoth/AcaciaReel.abc",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 403,
+    "sha256": "bcf4735143edf3f1fcc537fb8e619921c16b121a843225e77352a529660e0df6"
+  },
+  {
+    "filename": "103_ryan_acrobatshornpipe.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Ryan's Mammoth — AcrobatsHornpipe",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/ryansMammoth/AcrobatsHornpipe.abc",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 539,
+    "sha256": "d65626e45af640705830d2f69cde4838b68c4d28be59337d85e6ccdbac942320"
+  },
+  {
+    "filename": "104_ryan_admiralshornpipe.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Ryan's Mammoth — AdmiralsHornpipe",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/ryansMammoth/AdmiralsHornpipe.abc",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 449,
+    "sha256": "76e6424b5560ad8e11054c7ff7cd28a2e139f0ee4dcb0965084fc8d6c2cfd08e"
+  },
+  {
+    "filename": "105_ryan_aftertheharereel.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Ryan's Mammoth — AfterTheHareReel",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/ryansMammoth/AfterTheHareReel.abc",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 415,
+    "sha256": "081b7df5121859317f2fe6fa7160a12cb2278e9196126302af88f2b4d836a7be"
+  },
+  {
+    "filename": "106_ryan_albemarlehornpipe.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Ryan's Mammoth — AlbemarleHornpipe",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/ryansMammoth/AlbemarleHornpipe.abc",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 319,
+    "sha256": "32de8f8b8af36056889a75048b5c334c2deae6d30fbcaa82afc57c5c0131345a"
+  },
+  {
+    "filename": "107_ryan_aldridgeshornpipe.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Ryan's Mammoth — AldridgesHornpipe",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/ryansMammoth/AldridgesHornpipe.abc",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 320,
+    "sha256": "ec9a8f384ae7f9d6232c46538690bdbb18d3a9766d51d2f129ee77e28d688a37"
+  },
+  {
+    "filename": "108_essen_altdeu10_das_hildebrandslied.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Essen (altdeu10) — Das Hildebrandslied (X:1)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/essenFolksong/altdeu10.abc (X:1)",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 319,
+    "sha256": "278c94bbac9c9afcd284c842b1b935046c3d49522aea0d8b4e35009362944ac5"
+  },
+  {
+    "filename": "109_essen_altdeu20_jan_borluut.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Essen (altdeu20) — Jan Borluut (X:1)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/essenFolksong/altdeu20.abc (X:1)",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 375,
+    "sha256": "d0b1fcd39df2f65d743652bba5355c4742520f741aa8561b6cb49ffb7845d4ae"
+  },
+  {
+    "filename": "10_w3c_33d_spanners_octave_shifts.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 33d-Spanners-OctaveShifts",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/33d-Spanners-OctaveShifts.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 4614,
+    "sha256": "d85004755a25dab51838884037ff49ac3275fee46d6a1f1f895c20c8bca96a1c"
+  },
+  {
+    "filename": "110_essen_ballad10_braut_werbung_hildesage.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Essen (ballad10) — Braut - Werbung (Hildesage) (X:3)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/essenFolksong/ballad10.abc (X:3)",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 260,
+    "sha256": "7f0f3f3503f1eb6d83f59b7e3a4e966c711192aaf3af4312e3099060d81e2a40"
+  },
+  {
+    "filename": "111_essen_ballad20_der_keusche_dienstknecht.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Essen (ballad20) — Der keusche Dienstknecht (X:2)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/essenFolksong/ballad20.abc (X:2)",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 251,
+    "sha256": "72d37326bca979cb195224df37449e6b356a0b5d53e13c00ca384160bbf0694c"
+  },
+  {
+    "filename": "112_essen_ballad30_ritter_und_magd.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Essen (ballad30) — Ritter und Magd (X:2)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/essenFolksong/ballad30.abc (X:2)",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 347,
+    "sha256": "04a22a538a1394363c58264d137ed178f48d7e6df208d44ebbabad495432f3a1"
+  },
+  {
+    "filename": "113_essen_ballad40_die_wiedergefundene_schwester_suedeli_ball.abc",
+    "category": "Canonical ABC Corpora",
+    "work": "Essen (ballad40) — Die wiedergefundene Schwester (Suedeli - Ballade) (X:2)",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/essenFolksong/ballad40.abc (X:2)",
+    "license": "Public Domain (music21 ABC Corpus)",
+    "bytes": 284,
+    "sha256": "c584af57049217c9c0d6079e5d9ba6694ae5f31badc1b82f4fb00426803d8dc6"
+  },
+  {
+    "filename": "114_w3c_61a_lyrics.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 61a-Lyrics",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/61a-Lyrics.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 4838,
+    "sha256": "4128f432175b1a9d30e08459c68fc3321b378fba854fcb80668e42233b922d80"
+  },
+  {
+    "filename": "115_w3c_71a_chords.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 71a-Chordnames",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/71a-Chordnames.musicxml",
+    "license": "W3C Community Final Spec / MIT (musicxml-test-suite)",
+    "bytes": 4673,
+    "sha256": "770401c947622ee1b7b3ae5ae00f6b9bfd10a4b2939db8d5d2c394a16274ae50"
+  },
+  {
+    "filename": "116_bach_bwv116_6.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV116.6",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv116.6.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 3838,
+    "sha256": "98a88994e5a00ea7f0f9f5a7b1b0ecfaee8a6ae11a8d08d50a33cdc1fcef6e02"
+  },
+  {
+    "filename": "117_bach_bwv117_4.mxl",
+    "category": "Baroque & Renaissance",
+    "work": "J.S. Bach — Chorale BWV117.4",
+    "repo": "cuthbertLab/music21",
+    "path": "music21/corpus/bach/bwv117.4.mxl",
+    "license": "BSD-3-Clause / Public Domain (music21)",
+    "bytes": 4606,
+    "sha256": "5c1af0ac5abe6a39d1f2665c599fb6242bac3b48cf65b3b0126cf674e5d31d03"
+  },
+  {
+    "filename": "118_lied_faur_lc6772888.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Fauré: 3_Barcarolle",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Fauré,_Gabriel/3_Songs,_Op.7/3_Barcarolle/lc6772888.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 9577,
+    "sha256": "c65bbd329ea1a40acd42a70e7a64b49ab062ad7b8bdfcdb3e089cf5bda6fabed"
+  },
+  {
+    "filename": "119_lied_faur_lc6141092.mxl",
+    "category": "Art Songs & Lieder",
+    "work": "OpenScore Lied — Fauré: 3_Spleen",
+    "repo": "OpenScore/Lieder",
+    "path": "scores/Fauré,_Gabriel/4_Songs,_Op.51/3_Spleen/lc6141092.mxl",
+    "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
+    "bytes": 11010,
+    "sha256": "a41b932322ea90da33ffdbd3c818f3a874a501b3c526b01c57557bef539f6efc"
+  }
+]

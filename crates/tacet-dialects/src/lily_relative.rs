@@ -189,6 +189,7 @@ impl TextDialect for LilyRelativeDialect {
                             }
                             EventKind::Chord(notes) => {
                                 text.push('<');
+                                let mut chord_ref = ref_pitch;
                                 for (idx, note) in notes.iter().enumerate() {
                                     if idx > 0 {
                                         text.push(' ');
@@ -198,10 +199,13 @@ impl TextDialect for LilyRelativeDialect {
                                         is_first_pitched = false;
                                     } else {
                                         text.push_str(&format_relative_pitch(
-                                            ref_pitch, note.pitch,
+                                            chord_ref, note.pitch,
                                         ));
                                     }
-                                    ref_pitch = note.pitch;
+                                    if idx == 0 {
+                                        ref_pitch = note.pitch;
+                                    }
+                                    chord_ref = note.pitch;
                                 }
                                 text.push('>');
                             }
@@ -214,6 +218,40 @@ impl TextDialect for LilyRelativeDialect {
                         }
                         if tev.tie_to_next {
                             text.push('~');
+                        }
+                        match tev.slur {
+                            SlurRole::None => {}
+                            SlurRole::Start => text.push('('),
+                            SlurRole::End => text.push(')'),
+                            SlurRole::StartAndEnd => text.push_str("()"),
+                        }
+                        if tev.articulations.contains(ArticulationSet::STACCATO) {
+                            text.push_str("-.");
+                        }
+                        if tev.articulations.contains(ArticulationSet::ACCENT) {
+                            text.push_str("->");
+                        }
+                        if tev.articulations.contains(ArticulationSet::TENUTO) {
+                            text.push_str("--");
+                        }
+                        if tev.articulations.contains(ArticulationSet::FERMATA) {
+                            text.push_str("-^");
+                        }
+                        if tev.ornaments.contains(OrnamentSet::TRILL) {
+                            text.push_str("\\tr");
+                        }
+                        if tev.ornaments.contains(OrnamentSet::MORDENT) {
+                            text.push_str("\\mordent");
+                        }
+                        if tev.ornaments.contains(OrnamentSet::TURN) {
+                            text.push_str("\\turn");
+                        }
+                        if tev.ornaments.contains(OrnamentSet::ARPEGGIO) {
+                            text.push_str("\\arp");
+                        }
+                        if let Some(d) = tev.dynamic {
+                            text.push('\\');
+                            text.push_str(d.as_str());
                         }
                         let end_byte = text.len();
                         token_anchors.push((start_byte..end_byte, tid));
@@ -255,6 +293,7 @@ impl TextDialect for LilyRelativeDialect {
                 }
                 EventKind::Chord(notes) => {
                     text.push('<');
+                    let mut chord_ref = ref_pitch;
                     for (idx, note) in notes.iter().enumerate() {
                         if idx > 0 {
                             text.push(' ');
@@ -263,9 +302,12 @@ impl TextDialect for LilyRelativeDialect {
                             text.push_str(&format_anchored_pitch(note.pitch));
                             is_first_pitched = false;
                         } else {
-                            text.push_str(&format_relative_pitch(ref_pitch, note.pitch));
+                            text.push_str(&format_relative_pitch(chord_ref, note.pitch));
                         }
-                        ref_pitch = note.pitch;
+                        if idx == 0 {
+                            ref_pitch = note.pitch;
+                        }
+                        chord_ref = note.pitch;
                     }
                     text.push('>');
                 }
@@ -802,7 +844,7 @@ fn parse_event_token(
         let mut chord_notes = Vec::new();
         let mut chord_ref = *ref_pitch;
         for (idx, part) in inner.split_whitespace().enumerate() {
-            let (pitch, leftover) = parse_pitch_head(part, chord_ref)?;
+            let (pitch, leftover) = parse_pitch_head_ex(part, chord_ref, true)?;
             if !leftover.is_empty() {
                 return Err(DiagnosticKind::UnexpectedChordSuffix {
                     suffix: leftover.to_owned(),
@@ -850,6 +892,14 @@ fn parse_event_token(
 }
 
 fn parse_pitch_head(s: &str, ref_pitch: Pitch) -> Result<(Pitch, &str), DiagnosticKind> {
+    parse_pitch_head_ex(s, ref_pitch, false)
+}
+
+fn parse_pitch_head_ex(
+    s: &str,
+    ref_pitch: Pitch,
+    allow_all_octave_digits: bool,
+) -> Result<(Pitch, &str), DiagnosticKind> {
     let mut chars = s.chars();
     let first = chars.next().ok_or(DiagnosticKind::EmptyNoteToken)?;
     let step =
@@ -907,13 +957,17 @@ fn parse_pitch_head(s: &str, ref_pitch: Pitch) -> Result<(Pitch, &str), Diagnost
                     return Ok((Pitch::new(step, alter, oct as i8), after_slash));
                 }
             }
-            // If digit is `0, 3, 5, 6, 7` followed by non-digit (e.g. `c5`, `c5.`, `e3`), treat as inline absolute octave anchor!
+            // Inside `<...>` chords (where durations never appear), any single trailing digit
+            // `0..=9` is an explicit octave anchor (`<a4 f>4`); outside chords, `0, 3, 5, 6, 7`
+            // are unambiguous octave anchors (`c5`, `e3`).
             let next_is_digit = after_digit
                 .chars()
                 .next()
                 .map(|c| c.is_ascii_digit())
                 .unwrap_or(false);
-            if !next_is_digit && matches!(first_ch, '0' | '3' | '5' | '6' | '7') {
+            if !next_is_digit
+                && (allow_all_octave_digits || matches!(first_ch, '0' | '3' | '5' | '6' | '7'))
+            {
                 if let Some(oct) = first_ch.to_digit(10) {
                     return Ok((Pitch::new(step, alter, oct as i8), after_digit));
                 }
