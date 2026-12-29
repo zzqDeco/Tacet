@@ -9,8 +9,9 @@ use tacet_i18n::bundle;
 use tacet_ir::ScoreDocument;
 
 use crate::cli::load_score_from_path;
-use crate::tab::EditorTab;
+use crate::tab::{compute_doc_fingerprint, EditorTab};
 use crate::theme::StudioTheme;
+use crate::workspace_fs::{DiskConflictKind, DiskFileStamp, WorkspaceFolderState};
 
 use super::actions::*;
 use super::tabs_ui::OpenTabMode;
@@ -321,6 +322,273 @@ impl TacetStudio {
                 }
             })
             .detach();
+    }
+
+    // -------------------------------------------------------------------------
+    // Workspace Folder Project Tree & External Disk File Watcher (Phase 4)
+    // -------------------------------------------------------------------------
+
+    pub(super) fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = bundle(self.locale).workbench.open_folder.as_str();
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        let studio = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(paths))) = rx.await {
+                    if let Some(dir) = paths.into_iter().next() {
+                        let _ = cx.update(|window, cx| {
+                            let _ = studio.update(cx, |this, cx| {
+                                this.open_workspace_folder(dir, cx);
+                                this.sidebar_open = true;
+                                this.save_prefs();
+                                this.flush_workspace_session(Some(window));
+                                this.refresh_app_menus(cx);
+                                cx.notify();
+                            });
+                        });
+                    }
+                }
+            })
+            .detach();
+    }
+
+    /// Opens `dir` as the active Workspace Folder, indexing supported score files for Sidebar & `⌘P`.
+    pub(crate) fn open_workspace_folder(&mut self, dir: PathBuf, cx: &mut Context<Self>) -> bool {
+        let Some(ws) = WorkspaceFolderState::open(dir) else {
+            return false;
+        };
+        let canonical_root = ws.root.clone();
+        self.workspace_files = ws.all_score_files.clone();
+        self.workspace_folder = Some(ws);
+        self.prefs.record_recent_folder(canonical_root);
+        self.save_prefs();
+        self.session_dirty = true;
+        cx.notify();
+        true
+    }
+
+    /// Closes the active Workspace Folder and clears workspace-indexed quick-open entries.
+    pub(crate) fn close_workspace_folder(&mut self, cx: &mut Context<Self>) {
+        self.workspace_folder = None;
+        self.workspace_files.clear();
+        self.session_dirty = true;
+        cx.notify();
+    }
+
+    /// Re-scans the active Workspace Folder from disk.
+    pub(crate) fn refresh_workspace_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(ws) = self.workspace_folder.as_mut() {
+            ws.refresh();
+            self.workspace_files = ws.all_score_files.clone();
+            cx.notify();
+        }
+    }
+
+    /// Opens `path` directly into a split right pane (triggered by Right-Click in Sidebar folder tree).
+    pub(crate) fn split_open_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.split_direction.is_none() {
+            self.split_editor(super::SplitDirection::Horizontal, None, window, cx);
+        } else if self.focused_pane != 1 {
+            self.focus_pane(1, window, cx);
+        }
+        if let Err(err) = self.open_path_in_tab_with_mode(path, OpenTabMode::Permanent, window, cx)
+        {
+            let b = bundle(self.locale);
+            self.status_toast = b.notice_error(b.actions.open_file.as_str(), &err.to_string());
+            cx.notify();
+        }
+    }
+
+    /// Deterministically checks all open file-backed tabs (and open workspace folder) for external
+    /// disk changes: clean tabs silently hot-reload; dirty tabs surface a non-destructive conflict
+    /// banner; deleted files mark the buffer dirty so hot-exit autosave protects user work.
+    pub(crate) fn poll_disk_changes_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed_any = false;
+        if let Some(ws) = self.workspace_folder.as_mut() {
+            if ws.root_mtime_changed() {
+                ws.refresh();
+                self.workspace_files = ws.all_score_files.clone();
+                changed_any = true;
+            }
+        }
+
+        // Deduplicate by `buffer_group_id` so split views of the same file are polled once.
+        let mut seen_groups = std::collections::HashSet::new();
+        let candidates: Vec<(usize, PathBuf)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let p = t.file_path.clone()?;
+                if seen_groups.insert(t.buffer_group_id) {
+                    Some((i, p))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        for (idx, path) in candidates {
+            if idx >= self.tabs.len() {
+                continue;
+            }
+            if !path.exists() {
+                if self.tabs[idx].disk_stamp.is_some()
+                    && self.tabs[idx].disk_conflict != Some(DiskConflictKind::DeletedOnDisk)
+                {
+                    let tab = &mut self.tabs[idx];
+                    tab.disk_conflict = Some(DiskConflictKind::DeletedOnDisk);
+                    if !tab.is_dirty() {
+                        tab.saved_fingerprint = tab.current_fingerprint.wrapping_add(1);
+                    }
+                    self.propagate_shared_buffer(idx);
+                    self.session_dirty = true;
+                    changed_any = true;
+                }
+                continue;
+            }
+
+            let Some(new_stamp) = DiskFileStamp::capture(&path) else {
+                continue;
+            };
+            if self.tabs[idx].disk_stamp == Some(new_stamp) {
+                continue;
+            }
+
+            let Ok(new_doc) = load_score_from_path(&path) else {
+                continue;
+            };
+            let new_fp = compute_doc_fingerprint(&new_doc);
+            self.tabs[idx].disk_stamp = Some(new_stamp);
+
+            if new_fp == self.tabs[idx].current_fingerprint {
+                self.tabs[idx].disk_conflict = None;
+                self.tabs[idx].saved_fingerprint = new_fp;
+                self.propagate_shared_buffer(idx);
+                changed_any = true;
+                continue;
+            }
+
+            if !self.tabs[idx].is_dirty() {
+                // Clean tab -> silent hot-reload preserving clamped selection & scroll!
+                let tab = &mut self.tabs[idx];
+                tab.document = new_doc;
+                tab.history = tacet_ir::DocumentHistory::default();
+                tab.doc_revision = tab.doc_revision.wrapping_add(1);
+                tab.saved_fingerprint = new_fp;
+                tab.current_fingerprint = new_fp;
+                tab.disk_conflict = None;
+                tab.engraved_cache = None;
+                tab.paginated_cache = None;
+                tab.incremental_cache.invalidate();
+                tab.dirty_measures.clear();
+                Self::clamp_tab_selection(tab);
+                self.propagate_shared_buffer(idx);
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("score.tacet");
+                self.status_toast = bundle(self.locale).notice_disk_reloaded(name);
+                if idx == self.active_tab_idx {
+                    self.sync_active_ribbon_from_ir(window, cx);
+                    self.sync_window_title(window);
+                }
+                changed_any = true;
+            } else {
+                // Dirty tab -> preserve unsaved edits and raise non-destructive conflict banner!
+                self.tabs[idx].disk_conflict = Some(DiskConflictKind::ModifiedOnDisk);
+                self.propagate_shared_buffer(idx);
+                changed_any = true;
+            }
+        }
+
+        if changed_any {
+            cx.notify();
+        }
+    }
+
+    /// Reloads the active tab (and any linked split siblings) cleanly from disk, discarding local edits.
+    pub(crate) fn reload_active_tab_from_disk(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let idx = self.active_tab_idx;
+        let Some(path) = self.tabs.get(idx).and_then(|t| t.file_path.clone()) else {
+            return;
+        };
+        match load_score_from_path(&path) {
+            Ok(new_doc) => {
+                let new_fp = compute_doc_fingerprint(&new_doc);
+                let new_stamp = DiskFileStamp::capture(&path);
+                let tab = &mut self.tabs[idx];
+                tab.document = new_doc;
+                tab.history = tacet_ir::DocumentHistory::default();
+                tab.doc_revision = tab.doc_revision.wrapping_add(1);
+                tab.saved_fingerprint = new_fp;
+                tab.current_fingerprint = new_fp;
+                tab.disk_stamp = new_stamp;
+                tab.disk_conflict = None;
+                tab.engraved_cache = None;
+                tab.paginated_cache = None;
+                tab.incremental_cache.invalidate();
+                tab.dirty_measures.clear();
+                Self::clamp_tab_selection(tab);
+                self.propagate_shared_buffer(idx);
+                self.sync_active_ribbon_from_ir(window, cx);
+                self.sync_window_title(window);
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("score.tacet");
+                self.status_toast = bundle(self.locale).notice_disk_reloaded(name);
+                self.flush_workspace_session(Some(window));
+                cx.notify();
+            }
+            Err(err) => {
+                let b = bundle(self.locale);
+                self.status_toast =
+                    b.notice_error(b.workbench.disk_reload_btn.as_str(), &err.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Dismisses the external disk conflict banner while keeping the user's unsaved edits dirty
+    /// (so pressing `⌘S` overwrites cleanly when ready).
+    pub(crate) fn dismiss_active_disk_conflict(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let idx = self.active_tab_idx;
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            if let Some(ref path) = tab.file_path {
+                tab.disk_stamp = DiskFileStamp::capture(path);
+                if let Ok(disk_doc) = load_score_from_path(path) {
+                    let disk_fp = compute_doc_fingerprint(&disk_doc);
+                    tab.saved_fingerprint = if disk_fp == tab.current_fingerprint {
+                        disk_fp.wrapping_add(1)
+                    } else {
+                        disk_fp
+                    };
+                }
+            }
+            tab.disk_conflict = None;
+            self.propagate_shared_buffer(idx);
+            self.sync_window_title(window);
+            cx.notify();
+        }
     }
 
     fn write_document_to_path(doc: &ScoreDocument, target: &Path) -> anyhow::Result<()> {

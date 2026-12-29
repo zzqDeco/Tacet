@@ -56,6 +56,11 @@ actions!(
         DismissModalOrRibbon,
         NewTabAction,
         OpenFileAction,
+        OpenFolderAction,
+        CloseFolderAction,
+        RefreshFolderAction,
+        ReloadFromDiskAction,
+        DismissDiskConflictAction,
         SaveTacetAction,
         SaveAsAction,
         ExportSvgAction,
@@ -183,6 +188,7 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("cmd-n", NewTabAction, None),
         KeyBinding::new("cmd-t", NewTabAction, None),
         KeyBinding::new("cmd-o", OpenFileAction, None),
+        KeyBinding::new("alt-cmd-o", OpenFolderAction, None),
         KeyBinding::new("cmd-s", SaveTacetAction, None),
         KeyBinding::new("cmd-shift-s", SaveAsAction, None),
         KeyBinding::new("cmd-e", ExportSvgAction, None),
@@ -425,6 +431,7 @@ pub struct StudioLaunchOptions {
     pub headless_audio: bool,
     pub persist_prefs: bool,
     pub locale_override: Option<Locale>,
+    pub enable_disk_watcher: bool,
 }
 
 pub(crate) struct ActiveNoteDrag {

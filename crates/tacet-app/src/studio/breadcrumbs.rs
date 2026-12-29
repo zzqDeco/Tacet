@@ -7,6 +7,7 @@ use tacet_i18n::bundle;
 use crate::studio::palette::PaletteMode;
 use crate::studio::TacetStudio;
 use crate::tab::compute_disambiguated_tab_titles;
+use crate::workspace_fs::DiskConflictKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BreadcrumbPopoverKind {
@@ -38,7 +39,8 @@ impl TacetStudio {
             .and_then(|p| p.parent())
             .and_then(|d| d.file_name())
             .and_then(|n| n.to_str())
-            .map(str::to_owned);
+            .map(str::to_owned)
+            .or_else(|| self.workspace_folder.as_ref().map(|w| w.root_name.clone()));
 
         let part_idx = tab
             .selection
@@ -490,6 +492,102 @@ impl TacetStudio {
                         cx.listener(|_, _, _, cx| cx.stop_propagation()),
                     )
                     .children(rows),
+            )
+            .into_any_element()
+    }
+
+    /// Renders a slim 26px non-destructive conflict banner beneath the breadcrumb bar when an
+    /// open file changed or was deleted on disk while holding unsaved local edits.
+    pub(super) fn render_disk_conflict_banner_for_tab(
+        &self,
+        pane_idx: usize,
+        tab_idx: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(kind) = self.tabs.get(tab_idx).and_then(|t| t.disk_conflict) else {
+            return div().into_any_element();
+        };
+        let palette = self.theme.palette();
+        let b = bundle(self.locale);
+        let msg = match kind {
+            DiskConflictKind::ModifiedOnDisk => b.workbench.disk_conflict_modified.as_str(),
+            DiskConflictKind::DeletedOnDisk => b.workbench.disk_conflict_deleted.as_str(),
+        };
+        let can_reload = kind == DiskConflictKind::ModifiedOnDisk;
+
+        div()
+            .id(("disk-conflict-banner", pane_idx))
+            .w_full()
+            .h(px(26.0))
+            .px_3()
+            .bg(palette.warn_fg.opacity(0.12))
+            .border_b_1()
+            .border_color(palette.warn_fg.opacity(0.45))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .text_xs()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(palette.warn_fg)
+                    .child(format!("⚠ {msg}")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .when(can_reload, |el| {
+                        el.child(
+                            div()
+                                .id(("disk-reload-btn", pane_idx))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(palette.accent)
+                                .text_color(palette.page_bg)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if this.focused_pane != pane_idx {
+                                            this.focus_pane(pane_idx, window, cx);
+                                        }
+                                        this.reload_active_tab_from_disk(window, cx);
+                                    }),
+                                )
+                                .child(b.workbench.disk_reload_btn.clone()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(("disk-keep-btn", pane_idx))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(palette.border)
+                            .text_color(palette.text_primary)
+                            .hover(|st| st.bg(palette.hover_bg))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if this.focused_pane != pane_idx {
+                                        this.focus_pane(pane_idx, window, cx);
+                                    }
+                                    this.dismiss_active_disk_conflict(window, cx);
+                                }),
+                            )
+                            .child(b.workbench.disk_keep_btn.clone()),
+                    ),
             )
             .into_any_element()
     }

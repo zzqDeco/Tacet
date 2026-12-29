@@ -44,6 +44,7 @@ use crate::session::{
 };
 use crate::tab::EditorTab;
 use crate::theme::StudioTheme;
+use crate::workspace_fs::WorkspaceFolderState;
 
 /// State driving smooth music-stand-style playback auto-scroll and page turns while
 /// yielding cleanly whenever the user manually scrolls with the trackpad or mouse wheel.
@@ -157,6 +158,7 @@ pub struct TacetStudio {
     pub(crate) palette_selected_idx: usize,
     pub(crate) palette_input: Entity<InlineTextInput>,
     pub(crate) recent_palette_cmd_ids: Vec<String>,
+    pub(crate) workspace_folder: Option<WorkspaceFolderState>,
     pub(crate) workspace_files: Vec<PathBuf>,
     pub(crate) breadcrumb_popover: Option<(usize, breadcrumbs::BreadcrumbPopoverKind)>,
     pub(crate) find_open: bool,
@@ -497,6 +499,15 @@ impl TacetStudio {
             .map(|s| s.pane_active_tab_ids)
             .unwrap_or([None, None]);
 
+        let restored_workspace_folder = saved_session
+            .as_ref()
+            .and_then(|s| s.workspace_root.clone())
+            .and_then(WorkspaceFolderState::open);
+        let restored_workspace_files = restored_workspace_folder
+            .as_ref()
+            .map(|w| w.all_score_files.clone())
+            .unwrap_or_default();
+
         let mut studio = Self {
             canvas_focus: cx.focus_handle(),
             tabs: restored.tabs,
@@ -539,7 +550,8 @@ impl TacetStudio {
             palette_selected_idx: 0,
             palette_input,
             recent_palette_cmd_ids: Vec::new(),
-            workspace_files: Vec::new(),
+            workspace_folder: restored_workspace_folder,
+            workspace_files: restored_workspace_files,
             breadcrumb_popover: None,
             find_open: false,
             find_input,
@@ -631,6 +643,28 @@ impl TacetStudio {
                 }
             })
             .detach();
+        }
+        if launch.enable_disk_watcher {
+            let studio_weak = cx.weak_entity();
+            window
+                .spawn(cx, async move |cx| loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1500))
+                        .await;
+                    let alive = cx
+                        .update(|window, cx| {
+                            studio_weak
+                                .update(cx, |this, cx| {
+                                    this.poll_disk_changes_now(window, cx);
+                                })
+                                .is_ok()
+                        })
+                        .unwrap_or(false);
+                    if !alive {
+                        break;
+                    }
+                })
+                .detach();
         }
         studio
     }
@@ -788,6 +822,7 @@ impl TacetStudio {
             split_ratio: self.split_ratio.clamp(0.2, 0.8),
             focused_pane: self.focused_pane.min(1),
             pane_active_tab_ids: self.pane_active_tab_id,
+            workspace_root: self.workspace_folder.as_ref().map(|w| w.root.clone()),
         };
 
         self.prefs.save_to(prefs_path)?;
@@ -2033,6 +2068,23 @@ impl Render for TacetStudio {
             .on_action(cx.listener(|this, _: &OpenFileAction, window, cx| {
                 this.open_file_dialog(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenFolderAction, window, cx| {
+                this.open_folder_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseFolderAction, _, cx| {
+                this.close_workspace_folder(cx);
+            }))
+            .on_action(cx.listener(|this, _: &RefreshFolderAction, _, cx| {
+                this.refresh_workspace_folder(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReloadFromDiskAction, window, cx| {
+                this.reload_active_tab_from_disk(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &DismissDiskConflictAction, window, cx| {
+                    this.dismiss_active_disk_conflict(window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &SaveTacetAction, window, cx| {
                 this.save_active_tab(window, cx);
             }))

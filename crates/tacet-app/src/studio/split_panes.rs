@@ -159,6 +159,8 @@ impl TacetStudio {
         let file_path = src.file_path.clone();
         let untitled_num = src.untitled_num;
         let active_preset = src.active_preset;
+        let disk_stamp = src.disk_stamp;
+        let disk_conflict = src.disk_conflict;
 
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             if i == source_idx || tab.buffer_group_id != group_id {
@@ -172,6 +174,8 @@ impl TacetStudio {
             tab.file_path = file_path.clone();
             tab.untitled_num = untitled_num;
             tab.active_preset = active_preset;
+            tab.disk_stamp = disk_stamp;
+            tab.disk_conflict = disk_conflict;
             tab.is_preview = false;
             tab.engraved_cache = None;
             tab.paginated_cache = None;
@@ -915,6 +919,9 @@ impl TacetStudio {
             .when(!self.focus_mode, |el| {
                 el.child(self.render_tab_bar_for_pane(pane_idx, is_focused, cx))
                     .child(self.render_breadcrumbs_for_pane(pane_idx, tab_idx, cx))
+                    .when(self.tabs[tab_idx].disk_conflict.is_some(), |el2| {
+                        el2.child(self.render_disk_conflict_banner_for_tab(pane_idx, tab_idx, cx))
+                    })
             })
             .child(
                 div()

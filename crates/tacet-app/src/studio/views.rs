@@ -353,6 +353,237 @@ impl TacetStudio {
             })
             .unwrap_or_default();
 
+        let active_canon_path = self
+            .active_tab()
+            .file_path
+            .as_ref()
+            .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
+
+        let workspace_section = if let Some(ref ws) = self.workspace_folder {
+            let tree_rows: Vec<_> = ws
+                .visible_tree
+                .iter()
+                .enumerate()
+                .map(|(idx, node)| {
+                    let indent = px((node.depth as f32) * 12.0 + 6.0);
+                    let node_path = node.path.clone();
+                    let is_dir = node.is_dir;
+                    let is_cur = !is_dir
+                        && active_canon_path.as_ref().is_some_and(|cur| {
+                            let np = std::fs::canonicalize(&node.path)
+                                .unwrap_or_else(|_| node.path.clone());
+                            &np == cur
+                        });
+                    let prefix = if is_dir {
+                        if node.is_expanded {
+                            "▾ "
+                        } else {
+                            "▸ "
+                        }
+                    } else {
+                        ""
+                    };
+                    let label = format!("{prefix}{}", node.name);
+                    let path_for_right = node_path.clone();
+                    div()
+                        .id(("ws-tree-node", idx))
+                        .pl(indent)
+                        .pr_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .truncate()
+                        .text_xs()
+                        .bg(if is_cur {
+                            palette.accent_soft
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .font_weight(if is_dir || is_cur {
+                            gpui::FontWeight::SEMIBOLD
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
+                        .text_color(if is_cur {
+                            palette.accent
+                        } else if is_dir {
+                            palette.text_muted
+                        } else {
+                            palette.text_primary
+                        })
+                        .hover(|st| st.bg(palette.hover_bg))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                if is_dir {
+                                    if let Some(ws) = this.workspace_folder.as_mut() {
+                                        ws.toggle_dir(&node_path);
+                                        this.workspace_files = ws.all_score_files.clone();
+                                        cx.notify();
+                                    }
+                                } else {
+                                    let mode = if ev.click_count >= 2 {
+                                        OpenTabMode::Permanent
+                                    } else {
+                                        OpenTabMode::Preview
+                                    };
+                                    if let Err(err) = this.open_path_in_tab_with_mode(
+                                        node_path.clone(),
+                                        mode,
+                                        window,
+                                        cx,
+                                    ) {
+                                        let b = bundle(this.locale);
+                                        this.status_toast = b.notice_error(
+                                            b.actions.open_file.as_str(),
+                                            &err.to_string(),
+                                        );
+                                        cx.notify();
+                                    }
+                                }
+                            }),
+                        )
+                        .when(!is_dir, |el| {
+                            el.on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.split_open_path(path_for_right.clone(), window, cx);
+                                }),
+                            )
+                        })
+                        .child(label)
+                })
+                .collect();
+
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .mt_2()
+                        .mb_1()
+                        .px_1()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child(ws.root_name.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("ws-refresh-btn")
+                                .px_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(palette.text_muted)
+                                .hover(|st| {
+                                    st.bg(palette.hover_bg).text_color(palette.text_primary)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.refresh_workspace_folder(cx);
+                                    }),
+                                )
+                                .child("↻"),
+                        )
+                        .child(
+                            div()
+                                .id("ws-close-btn")
+                                .px_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(palette.text_muted)
+                                .hover(|st| {
+                                    st.bg(palette.hover_bg).text_color(palette.text_primary)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.close_workspace_folder(cx);
+                                    }),
+                                )
+                                .child("×"),
+                        ),
+                )
+                .children(tree_rows)
+                .into_any_element()
+        } else {
+            let recent_folder_rows: Vec<_> = self
+                .prefs
+                .recent_folders
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.is_dir())
+                .map(|(i, dir)| {
+                    let label = dir
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Folder")
+                        .to_owned();
+                    let dir_clone = dir.clone();
+                    div()
+                        .id(("recent-folder", i))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .truncate()
+                        .text_xs()
+                        .text_color(palette.text_muted)
+                        .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.open_workspace_folder(dir_clone.clone(), cx);
+                                this.flush_workspace_session(Some(window));
+                            }),
+                        )
+                        .child(format!("▸ {label}"))
+                })
+                .collect();
+
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(section_hdr(b.workbench.workspace_folder_section.as_str()))
+                .child(
+                    div()
+                        .id("btn-open-folder-sidebar")
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(palette.accent)
+                        .hover(|st| st.bg(palette.hover_bg))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_folder_dialog(window, cx);
+                            }),
+                        )
+                        .child(format!("{} (⌥⌘O)", b.workbench.no_folder_open)),
+                )
+                .children(recent_folder_rows)
+                .into_any_element()
+        };
+
         div()
             .id("editor-sidebar")
             .w(px(224.0))
@@ -365,6 +596,7 @@ impl TacetStudio {
             .overflow_y_scroll()
             .flex()
             .flex_col()
+            .child(workspace_section)
             .child(section_hdr(b.sidebar.open_tabs.as_str()))
             .child(div().flex().flex_col().gap_0p5().children(open_tab_rows))
             .child(section_hdr(b.sidebar.parts.as_str()))

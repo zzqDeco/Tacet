@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use tacet_i18n::Locale;
 
 const MAX_RECENT_FILES: usize = 8;
+const MAX_RECENT_FOLDERS: usize = 6;
 const MAX_RECENT_SYNTH_TARGETS: usize = 6;
 
 /// Persisted recently loaded file-based external synth patch (e.g. `.sf2` SoundFont or `.wasm` DSP).
@@ -27,6 +28,7 @@ pub struct UserPreferences {
     pub downstream_compensation: bool,
     pub sidebar_open: bool,
     pub recent_files: Vec<PathBuf>,
+    pub recent_folders: Vec<PathBuf>,
     pub midi_input_port: Option<String>,
     pub midi_output_port: Option<String>,
     pub synth_adapter_id: Option<String>,
@@ -44,6 +46,7 @@ impl Default for UserPreferences {
             downstream_compensation: true,
             sidebar_open: false,
             recent_files: Vec::new(),
+            recent_folders: Vec::new(),
             midi_input_port: None,
             midi_output_port: None,
             synth_adapter_id: None,
@@ -122,6 +125,14 @@ impl UserPreferences {
         self.recent_files.truncate(MAX_RECENT_FILES);
     }
 
+    /// Inserts `folder` at the front of `recent_folders`, deduplicating and capping at 6 entries.
+    pub fn record_recent_folder(&mut self, folder: PathBuf) {
+        let normalized = fs::canonicalize(&folder).unwrap_or(folder);
+        self.recent_folders.retain(|p| p != &normalized);
+        self.recent_folders.insert(0, normalized);
+        self.recent_folders.truncate(MAX_RECENT_FOLDERS);
+    }
+
     /// Records a recently loaded file-based external synthesizer target (`.sf2`, `.wasm`, etc.).
     pub fn record_recent_synth_target(
         &mut self,
@@ -164,6 +175,7 @@ mod tests {
             downstream_compensation: false,
             sidebar_open: false,
             recent_files: Vec::new(),
+            recent_folders: Vec::new(),
             midi_input_port: None,
             midi_output_port: None,
             synth_adapter_id: Some("macos-au".to_owned()),
