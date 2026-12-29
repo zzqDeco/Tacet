@@ -277,6 +277,40 @@ impl EngravedSystem {
             .copied()
             .find(|f| f.part_idx == part_idx && f.measure_idx == measure_idx)
     }
+
+    /// Computes the interpolated playback cursor rectangle `RectSp` within this system
+    /// when `global_beat` falls inside this system's `[first, last]` beat anchor span.
+    pub fn cursor_for_global_quarter_beat(&self, global_beat: f64) -> Option<RectSp> {
+        let anchors = &self.beat_anchors;
+        let (Some(first), Some(last)) = (anchors.first(), anchors.last()) else {
+            return None;
+        };
+        if global_beat < first.global_quarter_beat || global_beat > last.global_quarter_beat {
+            return None;
+        }
+        // Linearly interpolate between surrounding beat anchors.
+        for win in anchors.windows(2) {
+            let a = win[0];
+            let b = win[1];
+            if global_beat >= a.global_quarter_beat && global_beat <= b.global_quarter_beat {
+                let span = (b.global_quarter_beat - a.global_quarter_beat).max(1e-6);
+                let t = ((global_beat - a.global_quarter_beat) / span).clamp(0.0, 1.0) as f32;
+                let x = a.x_sp + (b.x_sp - a.x_sp) * t;
+                return Some(RectSp::new(
+                    x - 0.08,
+                    a.top_y_sp - 0.8,
+                    0.16,
+                    a.bottom_y_sp - a.top_y_sp + 1.6,
+                ));
+            }
+        }
+        Some(RectSp::new(
+            last.x_sp - 0.08,
+            last.top_y_sp - 0.8,
+            0.16,
+            last.bottom_y_sp - last.top_y_sp + 1.6,
+        ))
+    }
 }
 
 /// Complete resolution-independent engraved score ready for GPUI or SVG rendering.
@@ -299,39 +333,50 @@ impl EngravedScore {
 
     /// Computes interpolated playback cursor rectangle `(system_idx, RectSp)` for a global quarter beat.
     pub fn cursor_for_global_quarter_beat(&self, global_beat: f64) -> Option<(usize, RectSp)> {
-        for sys in &self.systems {
-            let anchors = &sys.beat_anchors;
-            let (Some(first), Some(last)) = (anchors.first(), anchors.last()) else {
-                continue;
-            };
-            if global_beat < first.global_quarter_beat || global_beat > last.global_quarter_beat {
-                continue;
-            }
-            // Linearly interpolate between surrounding beat anchors.
-            for win in anchors.windows(2) {
-                let a = win[0];
-                let b = win[1];
-                if global_beat >= a.global_quarter_beat && global_beat <= b.global_quarter_beat {
-                    let span = (b.global_quarter_beat - a.global_quarter_beat).max(1e-6);
-                    let t = ((global_beat - a.global_quarter_beat) / span).clamp(0.0, 1.0) as f32;
-                    let x = a.x_sp + (b.x_sp - a.x_sp) * t;
-                    let rect = RectSp::new(
-                        x - 0.08,
-                        a.top_y_sp - 0.8,
-                        0.16,
-                        a.bottom_y_sp - a.top_y_sp + 1.6,
-                    );
-                    return Some((sys.system_idx, rect));
-                }
-            }
-            let rect = RectSp::new(
-                last.x_sp - 0.08,
-                last.top_y_sp - 0.8,
-                0.16,
-                last.bottom_y_sp - last.top_y_sp + 1.6,
-            );
-            return Some((sys.system_idx, rect));
-        }
-        None
+        self.systems.iter().find_map(|sys| {
+            sys.cursor_for_global_quarter_beat(global_beat)
+                .map(|rect| (sys.system_idx, rect))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engraved_system_cursor_interpolates_monotonically_within_beat_span() {
+        let sys = EngravedSystem {
+            system_idx: 2,
+            measure_range: 4..6,
+            width_sp: 80.0,
+            height_sp: 12.0,
+            primitives: Vec::new(),
+            hit_regions: Vec::new(),
+            measure_frames: Vec::new(),
+            beat_anchors: vec![
+                BeatAnchorSp {
+                    global_quarter_beat: 16.0,
+                    x_sp: 10.0,
+                    top_y_sp: 2.0,
+                    bottom_y_sp: 6.0,
+                },
+                BeatAnchorSp {
+                    global_quarter_beat: 20.0,
+                    x_sp: 50.0,
+                    top_y_sp: 2.0,
+                    bottom_y_sp: 6.0,
+                },
+            ],
+        };
+        assert!(sys.cursor_for_global_quarter_beat(15.9).is_none());
+        assert!(sys.cursor_for_global_quarter_beat(20.1).is_none());
+        let start = sys.cursor_for_global_quarter_beat(16.0).unwrap();
+        let mid = sys.cursor_for_global_quarter_beat(18.0).unwrap();
+        let end = sys.cursor_for_global_quarter_beat(20.0).unwrap();
+        assert!((start.x - (10.0 - 0.08)).abs() < 1e-4);
+        assert!((mid.x - (30.0 - 0.08)).abs() < 1e-4);
+        assert!((end.x - (50.0 - 0.08)).abs() < 1e-4);
+        assert!(start.x < mid.x && mid.x < end.x);
     }
 }

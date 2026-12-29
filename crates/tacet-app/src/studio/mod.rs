@@ -23,7 +23,7 @@ use tacet_authoring_api::{InlineSessionState, TextDialect};
 use tacet_dialects::{
     default_plugin_dir, seed_default_plugins_in_dir, DialectRegistry, VimStepController,
 };
-use tacet_engraving::{EngravedScore, NotationViewMode, PageLayoutConfig};
+use tacet_engraving::{EngravedPage, EngravedScore, NotationViewMode, PageLayoutConfig};
 use tacet_format::{export_midi, export_musicxml, export_mxl};
 use tacet_i18n::{bundle, Locale};
 use tacet_ir::{ArticulationSet, ScoreDocument};
@@ -35,7 +35,73 @@ use crate::score_canvas::{GhostNotePreview, ScoreSystemElement};
 use crate::tab::EditorTab;
 use crate::theme::{prefers_serif_latin, StudioTheme};
 
-/// Top-level minimalist multi-tab Tacet GPUI Studio Editor View.
+/// State driving smooth music-stand-style playback auto-scroll and page turns while
+/// yielding cleanly whenever the user manually scrolls with the trackpad or mouse wheel.
+#[derive(Debug, Default)]
+pub(crate) struct PlaybackAutoScrollState {
+    /// Target `offset.y` (in pixels, `<= 0.0`) currently gliding toward during playback.
+    pub(crate) target_y: Option<f32>,
+    /// Last `offset.y` observed or written by Tacet on the previous frame, used to detect
+    /// manual user scroll gestures without fighting trackpad momentum.
+    pub(crate) last_observed_y: Option<f32>,
+    /// Cooldown deadline during which auto-follow yields to a manual user scroll gesture.
+    pub(crate) manual_scroll_until: Option<std::time::Instant>,
+    /// Previous animation frame timestamp for frame-rate-independent smooth glide.
+    pub(crate) last_frame_at: Option<std::time::Instant>,
+    /// System index most recently targeted by auto-follow.
+    pub(crate) last_followed_sys: Option<usize>,
+}
+
+/// Computes the desired vertical scroll offset (`<= 0.0`) to keep the active playback system
+/// comfortably inside the viewport using music-stand page-turn semantics.
+///
+/// Returns `None` while the active system sits comfortably inside the viewport (keeping the sheet
+/// paper completely still) or when no further scroll is possible (e.g. clamped at bottom/top, or a
+/// tall multi-staff orchestral system already anchored near the top reading edge).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_playback_follow_target_y(
+    sys_idx: usize,
+    sb_top: f32,
+    sb_bottom: f32,
+    vp_top: f32,
+    vp_bottom: f32,
+    cur_y: f32,
+    min_y: f32,
+    extra_bottom_pad: f32,
+) -> Option<f32> {
+    let vp_h = vp_bottom - vp_top;
+    if vp_h <= 80.0 || min_y >= -0.5 {
+        return None;
+    }
+    let top_anchor = (vp_h * 0.14).clamp(24.0, 96.0);
+    let bottom_margin = ((vp_h * 0.16).clamp(28.0, 110.0) + extra_bottom_pad).min(vp_h * 0.45);
+    let top_margin = 20.0_f32.min(top_anchor * 0.75);
+    let unscrolled_top = sb_top - cur_y;
+    let unscrolled_bottom = sb_bottom - cur_y;
+
+    let desired_y = if sys_idx == 0 && unscrolled_bottom <= vp_bottom - bottom_margin {
+        0.0
+    } else {
+        ((vp_top + top_anchor) - unscrolled_top).clamp(min_y, 0.0)
+    };
+
+    // 1. System lies above the visible top edge (e.g. repeat / D.C. / Play from Start).
+    if sb_top < vp_top + top_margin && desired_y > cur_y + 2.0 {
+        return Some(desired_y);
+    }
+    // 2. System overflows below the bottom reading comfort zone: turn the page forward so the
+    //    newly entered system lands near the upper reading anchor with look-ahead below.
+    //    The `sb_top > vp_top + top_anchor + 8.0` guard prevents oscillation on tall multi-part
+    //    orchestral systems taller than the viewport itself.
+    if sb_bottom > vp_bottom - bottom_margin
+        && sb_top > vp_top + top_anchor + 8.0
+        && desired_y < cur_y - 2.0
+    {
+        return Some(desired_y);
+    }
+    None
+}
+
 /// Top-level minimalist multi-tab Tacet GPUI Studio Editor View.
 pub struct TacetStudio {
     pub(crate) canvas_focus: FocusHandle,
@@ -84,6 +150,7 @@ pub struct TacetStudio {
     pub(crate) px_per_sp: f32,
     pub(crate) score_scroll_handle: ScrollHandle,
     pub(super) pending_scroll_to_selection: bool,
+    pub(crate) playback_scroll: PlaybackAutoScrollState,
     pub(crate) system_origins: Arc<Mutex<HashMap<usize, Bounds<Pixels>>>>,
     pub(crate) last_paper_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(crate) active_drag: Option<ActiveNoteDrag>,
@@ -344,6 +411,7 @@ impl TacetStudio {
             px_per_sp: 11.5,
             score_scroll_handle: ScrollHandle::new(),
             pending_scroll_to_selection: false,
+            playback_scroll: PlaybackAutoScrollState::default(),
             system_origins: Arc::new(Mutex::new(HashMap::new())),
             last_paper_bounds: Arc::new(Mutex::new(None)),
             active_drag: None,
@@ -535,6 +603,74 @@ impl TacetStudio {
         engraved
     }
 
+    pub(crate) fn ensure_paginated(&mut self) -> Arc<Vec<EngravedPage>> {
+        let theme = self.theme;
+        let view_mode = self.notation_view;
+        let concert_pitch = self.concert_pitch_mode;
+
+        let tab = self.active_tab_mut();
+        let focused = tab
+            .focused_part_idx
+            .filter(|&p| p < tab.document.parts.len());
+        tab.focused_part_idx = focused;
+        if let Some((rev, th, vm, fp, cp, ref cached)) = tab.paginated_cache {
+            if rev == tab.doc_revision
+                && th == theme
+                && vm == view_mode
+                && fp == focused
+                && cp == concert_pitch
+            {
+                return cached.clone();
+            }
+        }
+        let has_transposing = tab
+            .document
+            .parts
+            .iter()
+            .any(|p| p.transposition_semitones != 0);
+        let projected_concert =
+            (concert_pitch && has_transposing).then(|| tab.document.to_concert_pitch_view());
+        let doc_ref = projected_concert.as_ref().unwrap_or(&tab.document);
+        let opts = tacet_engraving::EngraveOptions {
+            view_mode,
+            collapse_multimeasure_rests: focused.is_some(),
+        };
+        let cfg = PageLayoutConfig::default();
+        let pages = if let Some(p_idx) = focused {
+            if let Some(part_doc) = doc_ref.extract_part(p_idx) {
+                Arc::new(tacet_engraving::paginate_score_with_options(
+                    &part_doc,
+                    theme.music_font_theme(),
+                    cfg,
+                    opts,
+                ))
+            } else {
+                Arc::new(tacet_engraving::paginate_score_with_options(
+                    doc_ref,
+                    theme.music_font_theme(),
+                    cfg,
+                    opts,
+                ))
+            }
+        } else {
+            Arc::new(tacet_engraving::paginate_score_with_options(
+                doc_ref,
+                theme.music_font_theme(),
+                cfg,
+                opts,
+            ))
+        };
+        tab.paginated_cache = Some((
+            tab.doc_revision,
+            theme,
+            view_mode,
+            focused,
+            concert_pitch,
+            pages.clone(),
+        ));
+        pages
+    }
+
     pub(super) fn clamp_active_selection(&mut self) {
         let tab = self.active_tab_mut();
         let max_p = tab.document.parts.len().saturating_sub(1);
@@ -596,11 +732,131 @@ impl TacetStudio {
         }
     }
 
+    pub(super) fn reset_playback_scroll_state(&mut self) {
+        self.playback_scroll = PlaybackAutoScrollState::default();
+    }
+
+    pub(super) fn clear_system_origins(&mut self) {
+        if let Ok(mut map) = self.system_origins.lock() {
+            map.clear();
+        }
+        self.reset_playback_scroll_state();
+    }
+
     pub(super) fn reset_canvas_transient_state(&mut self) {
         self.active_drag = None;
         self.hover_ghost = None;
         self.pending_scroll_to_selection = false;
+        self.clear_system_origins();
         self.score_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+    }
+
+    pub(super) fn update_playback_auto_scroll(
+        &mut self,
+        is_playing: bool,
+        active_play_sys: Option<usize>,
+    ) {
+        if !is_playing || self.source_view_mode {
+            if self.playback_scroll.target_y.is_some()
+                || self.playback_scroll.last_observed_y.is_some()
+                || self.playback_scroll.last_followed_sys.is_some()
+            {
+                self.reset_playback_scroll_state();
+            }
+            return;
+        }
+
+        let vp = self.score_scroll_handle.bounds();
+        if f32::from(vp.size.height) <= 80.0 {
+            return;
+        }
+        let cur = self.score_scroll_handle.offset();
+        let max_off = self.score_scroll_handle.max_offset();
+        let min_y = -f32::from(max_off.y).max(0.0);
+        let cur_y = f32::from(cur.y);
+        let now = std::time::Instant::now();
+        let dt = self
+            .playback_scroll
+            .last_frame_at
+            .map(|t| now.saturating_duration_since(t).as_secs_f32())
+            .unwrap_or(1.0 / 60.0)
+            .clamp(1.0 / 240.0, 0.05);
+        self.playback_scroll.last_frame_at = Some(now);
+
+        // Detect manual user scroll gestures (trackpad / mousewheel / keyboard jump) and yield
+        // cleanly so auto-follow never fights the user's fingers or momentum scrolling.
+        if let Some(prev_y) = self.playback_scroll.last_observed_y {
+            if (cur_y - prev_y).abs() > 1.5 {
+                self.playback_scroll.target_y = None;
+                self.playback_scroll.manual_scroll_until =
+                    Some(now + std::time::Duration::from_millis(2200));
+                self.playback_scroll.last_observed_y = Some(cur_y);
+                return;
+            }
+        }
+        if self
+            .playback_scroll
+            .manual_scroll_until
+            .is_some_and(|until| now < until)
+        {
+            self.playback_scroll.last_observed_y = Some(cur_y);
+            return;
+        }
+
+        if let Some(sys_idx) = active_play_sys {
+            if self.playback_scroll.target_y.is_none()
+                || self.playback_scroll.last_followed_sys != Some(sys_idx)
+            {
+                let sys_bounds = self
+                    .system_origins
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&sys_idx).copied());
+                if let Some(sb) = sys_bounds {
+                    let extra_pad = if self.ribbon_open
+                        && !self.page_view_mode
+                        && self.authoring_mode != AuthoringMode::VimStep
+                    {
+                        36.0
+                    } else {
+                        0.0
+                    };
+                    if let Some(target) = compute_playback_follow_target_y(
+                        sys_idx,
+                        f32::from(sb.top()),
+                        f32::from(sb.bottom()),
+                        f32::from(vp.top()),
+                        f32::from(vp.bottom()),
+                        cur_y,
+                        min_y,
+                        extra_pad,
+                    ) {
+                        self.playback_scroll.target_y = Some(target);
+                        self.playback_scroll.last_followed_sys = Some(sys_idx);
+                    }
+                }
+            }
+        }
+
+        if let Some(raw_target) = self.playback_scroll.target_y {
+            let target = raw_target.clamp(min_y, 0.0);
+            let diff = target - cur_y;
+            let next_y = if diff.abs() <= 1.0 {
+                self.playback_scroll.target_y = None;
+                target
+            } else {
+                let alpha = 1.0 - (-14.0 * dt).exp();
+                let step = diff * alpha;
+                let min_step = diff.signum() * 1.0;
+                let applied = if step.abs() < 1.0 { min_step } else { step };
+                (cur_y + applied).clamp(min_y, 0.0)
+            };
+            self.score_scroll_handle
+                .set_offset(point(cur.x, px(next_y)));
+            self.playback_scroll.last_observed_y = Some(next_y);
+        } else {
+            self.playback_scroll.last_observed_y = Some(cur_y);
+        }
     }
 
     pub(super) fn next_paste_coalesce_key(&mut self) -> u64 {
@@ -885,15 +1141,38 @@ impl Render for TacetStudio {
 
         let palette = self.theme.palette();
         let vp_w: f32 = window.viewport_size().width.into();
-        let engraved = self.ensure_engraved(vp_w);
-        if self.pending_scroll_to_selection {
-            self.scroll_active_system_into_view(&engraved);
-        }
         let active_event_id = self.active_selected_event_id();
-        let playback_cursor = if playback.is_playing {
-            engraved.cursor_for_global_quarter_beat(playback.current_quarter_beat)
+
+        let (engraved_opt, pages_opt, playback_cursor) = if self.source_view_mode {
+            self.update_playback_auto_scroll(false, None);
+            (None, None, None)
+        } else if self.page_view_mode {
+            let pages = self.ensure_paginated();
+            let cursor = if playback.is_playing {
+                pages
+                    .iter()
+                    .flat_map(|p| p.systems.iter().map(|(_, s)| s))
+                    .find_map(|sys| {
+                        sys.cursor_for_global_quarter_beat(playback.current_quarter_beat)
+                            .map(|rect| (sys.system_idx, rect))
+                    })
+            } else {
+                None
+            };
+            self.update_playback_auto_scroll(playback.is_playing, cursor.map(|(idx, _)| idx));
+            (None, Some(pages), cursor)
         } else {
-            None
+            let engraved = self.ensure_engraved(vp_w);
+            if self.pending_scroll_to_selection {
+                self.scroll_active_system_into_view(&engraved);
+            }
+            let cursor = if playback.is_playing {
+                engraved.cursor_for_global_quarter_beat(playback.current_quarter_beat)
+            } else {
+                None
+            };
+            self.update_playback_auto_scroll(playback.is_playing, cursor.map(|(idx, _)| idx));
+            (Some(engraved), None, cursor)
         };
 
         let tab = self.active_tab();
@@ -916,9 +1195,11 @@ impl Render for TacetStudio {
 
         let center_content = if self.source_view_mode {
             self.render_projected_source_view(cx).into_any_element()
-        } else if self.page_view_mode {
-            self.render_paginated_view(cx).into_any_element()
+        } else if let Some(pages) = pages_opt {
+            self.render_paginated_view(&pages, playback_cursor, cx)
+                .into_any_element()
         } else {
+            let engraved = engraved_opt.expect("engraved score present in continuous view");
             let selected_range = tab.selected_measure_range();
             let mut system_blocks = Vec::with_capacity(engraved.systems.len());
             for sys in &engraved.systems {
@@ -984,6 +1265,7 @@ impl Render for TacetStudio {
 
                 let interactive_sys = div()
                     .id(("score-sys", sys_idx))
+                    .flex_none()
                     .relative()
                     .w(sys_w)
                     .h(sys_h)
@@ -1736,6 +2018,7 @@ impl Render for TacetStudio {
                     }
                 } else {
                     let start_m = this.active_tab().selection.measure_idx;
+                    this.reset_playback_scroll_state();
                     this.audio.set_metronome(true);
                     this.audio.play_score(&this.active_tab().document, start_m);
                     this.rec_start_beat = this.audio.playback_snapshot().current_quarter_beat;
@@ -1844,6 +2127,7 @@ impl Render for TacetStudio {
                 if this.page_view_mode {
                     this.source_view_mode = false;
                 }
+                this.clear_system_origins();
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))
@@ -2076,6 +2360,7 @@ impl Render for TacetStudio {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .overflow_hidden()
                     .flex()
                     .flex_row()
                     .when(self.sidebar_open && !self.focus_mode, |el| {
@@ -2085,6 +2370,8 @@ impl Render for TacetStudio {
                         div()
                             .id("score-scroll")
                             .flex_1()
+                            .min_h_0()
+                            .min_w_0()
                             .h_full()
                             .overflow_scroll()
                             .track_scroll(&self.score_scroll_handle)
@@ -2130,5 +2417,98 @@ impl Render for TacetStudio {
             .when(self.palette_open, |el| {
                 el.child(self.render_command_palette(cx))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_playback_follow_target_y;
+
+    #[test]
+    fn playback_follow_stays_still_inside_comfort_zone() {
+        // Viewport [35..835] (height 800), cur_y = 0, system [325..465] well inside comfort zone.
+        let target =
+            compute_playback_follow_target_y(1, 325.0, 465.0, 35.0, 835.0, 0.0, -3000.0, 0.0);
+        assert_eq!(target, None);
+    }
+
+    #[test]
+    fn playback_follow_turns_page_forward_when_entering_bottom_margin() {
+        // Viewport [35..835], top_anchor = 96.0 -> screen target top = 131.0.
+        // System 3 at [645..785] crosses bottom margin (835 - 110 = 725).
+        let target =
+            compute_playback_follow_target_y(3, 645.0, 785.0, 35.0, 835.0, 0.0, -3000.0, 0.0);
+        assert_eq!(target, Some(-514.0));
+        // Once scrolled to -514.0, system 3 sits at [131..271] -> must not trigger again.
+        let settled = compute_playback_follow_target_y(
+            3,
+            645.0 - 514.0,
+            785.0 - 514.0,
+            35.0,
+            835.0,
+            -514.0,
+            -3000.0,
+            0.0,
+        );
+        assert_eq!(settled, None);
+    }
+
+    #[test]
+    fn playback_follow_scrolls_back_up_on_repeat_or_da_capo() {
+        // Scrolled down to -1350.0, D.C. jumps to system 0 (unscrolled [165..305]).
+        let target_sys0 = compute_playback_follow_target_y(
+            0,
+            165.0 - 1350.0,
+            305.0 - 1350.0,
+            35.0,
+            835.0,
+            -1350.0,
+            -3000.0,
+            0.0,
+        );
+        assert_eq!(target_sys0, Some(0.0));
+
+        // Repeat sign jumps back to system 2 (unscrolled [485..625]), above viewport top.
+        let target_sys2 = compute_playback_follow_target_y(
+            2,
+            485.0 - 1350.0,
+            625.0 - 1350.0,
+            35.0,
+            835.0,
+            -1350.0,
+            -3000.0,
+            0.0,
+        );
+        // Expected: (35 + 96) - 485 = -354.0.
+        assert_eq!(target_sys2, Some(-354.0));
+    }
+
+    #[test]
+    fn playback_follow_never_oscillates_on_tall_orchestral_system() {
+        // Giant 16-part orchestral system (height 900px > viewport height 800px) starting at 600px.
+        let first =
+            compute_playback_follow_target_y(4, 600.0, 1500.0, 35.0, 835.0, 0.0, -5000.0, 0.0);
+        assert_eq!(first, Some(-469.0));
+        // After scrolling to -469.0, system sits at [131..1031] (still overflows bottom!),
+        // but its top is already anchored at vp_top + top_anchor (131) -> must return None!
+        let second = compute_playback_follow_target_y(
+            4,
+            600.0 - 469.0,
+            1500.0 - 469.0,
+            35.0,
+            835.0,
+            -469.0,
+            -5000.0,
+            0.0,
+        );
+        assert_eq!(second, None);
+    }
+
+    #[test]
+    fn playback_follow_clamps_cleanly_at_document_bottom() {
+        // Already at bottom (cur_y == min_y == -600.0): must return None.
+        let at_bottom =
+            compute_playback_follow_target_y(6, 620.0, 780.0, 35.0, 835.0, -600.0, -600.0, 0.0);
+        assert_eq!(at_bottom, None);
     }
 }

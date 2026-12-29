@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tacet_authoring_api::{InlineSessionState, ScoreSelection};
-use tacet_engraving::{EngravedScore, IncrementalEngraveCache, NotationViewMode};
+use tacet_engraving::{EngravedPage, EngravedScore, IncrementalEngraveCache, NotationViewMode};
 use tacet_i18n::{bundle, Locale};
 use tacet_ir::{DirtySummary, DocumentHistory, ScoreDocument, ScoreTransaction};
 
@@ -29,6 +29,16 @@ pub type EngravedCacheEntry = (
     Arc<EngravedScore>,
 );
 
+/// Cached A4 paginated snapshot keyed by `(doc_revision, theme, view_mode, focused_part_idx, concert_pitch)`.
+pub type PaginatedCacheEntry = (
+    u64,
+    StudioTheme,
+    NotationViewMode,
+    Option<usize>,
+    bool,
+    Arc<Vec<EngravedPage>>,
+);
+
 /// Self-contained document tab inside `TacetStudio`.
 pub struct EditorTab {
     pub id: u64,
@@ -44,6 +54,7 @@ pub struct EditorTab {
     pub inline_session: Option<InlineSessionState>,
     pub inline_cursor_byte: usize,
     pub engraved_cache: Option<EngravedCacheEntry>,
+    pub paginated_cache: Option<PaginatedCacheEntry>,
     pub incremental_cache: IncrementalEngraveCache,
     pub dirty_measures: std::collections::HashSet<usize>,
     pub focused_part_idx: Option<usize>,
@@ -72,6 +83,7 @@ impl EditorTab {
             inline_session: None,
             inline_cursor_byte: 0,
             engraved_cache: None,
+            paginated_cache: None,
             incremental_cache: IncrementalEngraveCache::default(),
             dirty_measures: std::collections::HashSet::new(),
             focused_part_idx: None,
@@ -101,6 +113,7 @@ impl EditorTab {
             inline_session: None,
             inline_cursor_byte: 0,
             engraved_cache: None,
+            paginated_cache: None,
             incremental_cache: IncrementalEngraveCache::default(),
             dirty_measures: std::collections::HashSet::new(),
             focused_part_idx: None,

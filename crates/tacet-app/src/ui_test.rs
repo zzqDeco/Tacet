@@ -21,13 +21,13 @@ use crate::studio::{
     AddStaffPartAction, AppendMeasureAction, AuthoringMode, CycleClefAction, CycleMeterAction,
     CycleRepeatAction, CycleSynthAction, CycleTheme, DeleteLastMeasureAction, DismissModalOrRibbon,
     EditMetadataAction, HeaderEditField, KeyFifthsUpAction, NewTabAction, NextTabAction,
-    PrevTabAction, RedoAction, RemoveLastPartAction, SamplePreset, SelectDialectAction,
-    SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction, SelectTab1,
-    SwitchVoiceAction, TacetStudio, TempoUpAction, ToggleAboutManualAction, ToggleFocusModeAction,
-    ToggleLocaleAction, ToggleLyricsRibbonAction, ToggleMetronomeAction, TogglePageViewAction,
-    TogglePlayback, ToggleSidebarAction, ToggleSourceView, ToggleStaccatoAction,
-    TransposeOctaveDown, TransposeOctaveUp, TransposeStepDown, TransposeStepUp, UndoAction,
-    ZoomInAction, ZoomOutAction, ZoomResetAction,
+    PlayFromStartAction, PrevTabAction, RedoAction, RemoveLastPartAction, SamplePreset,
+    SelectDialectAction, SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction,
+    SelectTab1, SwitchVoiceAction, TacetStudio, TempoUpAction, ToggleAboutManualAction,
+    ToggleFocusModeAction, ToggleLocaleAction, ToggleLyricsRibbonAction, ToggleMetronomeAction,
+    TogglePageViewAction, TogglePlayback, ToggleSidebarAction, ToggleSourceView,
+    ToggleStaccatoAction, TransposeOctaveDown, TransposeOctaveUp, TransposeStepDown,
+    TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction, ZoomResetAction,
 };
 use crate::theme::StudioTheme;
 
@@ -1733,10 +1733,164 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "exiting Source View must return cleanly to engraved staff",
                 );
 
+                // Stage 19: Automatic Playback Page-Turn & Scroll Follow (Continuous + A4 Paginated)
+                // Build a 64-measure note-populated 2-part score in memory (independent of CWD)
+                // so total engraved height far exceeds the viewport in both views.
+                studio.update(cx, |s, cx| {
+                    s.load_preset(SamplePreset::MinuetTwoPart, window, cx);
+                    {
+                        let doc = &mut s.active_tab_mut().document;
+                        let template_len = doc.measure_count().max(1);
+                        let part_count = doc.parts.len();
+                        while doc.measure_count() < 64 {
+                            for src_idx in 0..template_len {
+                                if doc.measure_count() >= 64 {
+                                    break;
+                                }
+                                for p_idx in 0..part_count {
+                                    let voice_events: Vec<Vec<_>> = doc.parts[p_idx].measures
+                                        [src_idx]
+                                        .voices
+                                        .iter()
+                                        .map(|v| {
+                                            v.events
+                                                .iter()
+                                                .filter_map(|&eid| doc.events.get(eid).cloned())
+                                                .collect()
+                                        })
+                                        .collect();
+                                    let _ = doc.alloc_measure(p_idx);
+                                    let new_m_idx = doc.parts[p_idx].measures.len() - 1;
+                                    for (v_idx, evs) in voice_events.into_iter().enumerate() {
+                                        for ev in evs {
+                                            doc.push_event(p_idx, new_m_idx, v_idx, ev);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        doc.renumber_measures();
+                    }
+                    s.bump_doc_revision(window);
+                    s.pending_scroll_to_selection = false;
+                    s.score_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                    cx.notify();
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 19 setup error: {e}")));
+            wait_ui_test_frames(cx, 3).await;
+
+            // 19a: Start playback near the bottom of the score while viewport is at top (y == 0)
+            // -> continuous view must smoothly scroll downward to follow playback.
+            cx.update(|window, cx| {
+                let st = studio.read(cx);
+                let max_off_y = f32::from(st.score_scroll_handle.max_offset().y);
+                let vp_b = st.score_scroll_handle.bounds();
+                let child0_b = st.score_scroll_handle.bounds_for_item(0);
+                let m_count = st.active_tab().document.measure_count();
+                let sys_len = st.system_origins.lock().map(|m| m.len()).unwrap_or(0);
+                assert_cond(
+                    max_off_y > 120.0,
+                    format!(
+                        "stage 19a multi-system score must overflow viewport vertically (max_off_y={max_off_y}, measures={m_count}, sys_origins={sys_len}, vp={vp_b:?}, child0={child0_b:?})"
+                    ),
+                );
+                studio.update(cx, |s, _| {
+                    let target_m = s.active_tab().document.measure_count().saturating_sub(3);
+                    s.active_tab_mut().selection.measure_idx = target_m;
+                    s.pending_scroll_to_selection = false;
+                    s.score_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                });
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                assert_cond(
+                    studio.read(cx).audio.playback_snapshot().is_playing,
+                    "stage 19a TogglePlayback must start playback",
+                );
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 19a playback start error: {e}")));
+            wait_ui_test_frames(cx, 15).await;
+
+            // Verify continuous auto-scroll moved downward, then trigger PlayFromStartAction -> must scroll back to top!
+            cx.update(|window, cx| {
+                let st = studio.read(cx);
+                let y_down = f32::from(st.score_scroll_handle.offset().y);
+                let max_off_y = f32::from(st.score_scroll_handle.max_offset().y);
+                let snap = st.audio.playback_snapshot();
+                assert_cond(
+                    y_down < -40.0,
+                    format!(
+                        "continuous playback must auto-scroll downward to active system (got offset.y={y_down}, max_off_y={max_off_y}, playing={}, beat={}, target_y={:?})",
+                        snap.is_playing, snap.current_quarter_beat, st.playback_scroll.target_y
+                    ),
+                );
+                dispatch_studio_action(&studio, &PlayFromStartAction, window, cx);
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 19a verify & play-from-start error: {e}")));
+            wait_ui_test_frames(cx, 15).await;
+
+            // Verify PlayFromStart scrolled back near top, then switch to A4 Paginated View and verify page-turn!
+            cx.update(|window, cx| {
+                let y_top = f32::from(studio.read(cx).score_scroll_handle.offset().y);
+                assert_cond(
+                    y_top > -20.0,
+                    format!(
+                        "PlayFromStart must auto-scroll back toward top of score (got offset.y={y_top})"
+                    ),
+                );
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                assert_cond(
+                    !studio.read(cx).audio.playback_snapshot().is_playing,
+                    "stage 19a stop playback cleanly",
+                );
+
+                // 19b: Enter A4 Paginated View and allow 1 frame for prepaint to capture page system bounds.
+                dispatch_studio_action(&studio, &TogglePageViewAction, window, cx);
+                assert_cond(
+                    studio.read(cx).page_view_mode,
+                    "stage 19b must enter A4 paginated view",
+                );
+                studio.update(cx, |s, _| {
+                    s.score_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 19b enter A4 view error: {e}")));
+            wait_ui_test_frames(cx, 3).await;
+
+            cx.update(|window, cx| {
+                studio.update(cx, |s, _| {
+                    let target_m = s.active_tab().document.measure_count().saturating_sub(3);
+                    s.active_tab_mut().selection.measure_idx = target_m;
+                    s.score_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                });
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 19b A4 playback start error: {e}")));
+            wait_ui_test_frames(cx, 15).await;
+
+            cx.update(|window, cx| {
+                let st = studio.read(cx);
+                let y_a4 = f32::from(st.score_scroll_handle.offset().y);
+                let max_off_y = f32::from(st.score_scroll_handle.max_offset().y);
+                let snap = st.audio.playback_snapshot();
+                assert_cond(
+                    y_a4 < -40.0,
+                    format!(
+                        "A4 paginated playback must auto-turn pages downward to active system (got offset.y={y_a4}, max_off_y={max_off_y}, playing={}, beat={}, target_y={:?})",
+                        snap.is_playing, snap.current_quarter_beat, st.playback_scroll.target_y
+                    ),
+                );
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                dispatch_studio_action(&studio, &TogglePageViewAction, window, cx);
+
                 let _ = fs::remove_dir_all(&tmp_dir);
 
                 println!(
-                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX verified",
+                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();
@@ -1744,6 +1898,54 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
             .unwrap_or_else(|e| fail(format!("final verification & quit error: {e}")));
         })
         .detach();
+}
+
+async fn wait_ui_test_frames(cx: &gpui::AsyncWindowContext, ticks: usize) {
+    for _ in 0..ticks {
+        cx.background_executor()
+            .timer(Duration::from_millis(42))
+            .await;
+        #[cfg(target_os = "macos")]
+        macos_pump_occluded_frame_if_needed();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pump_occluded_frame_if_needed() {
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSWindowOcclusionState};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let windows = app.windows();
+    if windows.is_empty() {
+        return;
+    }
+    let ns_window = windows.objectAtIndex(0);
+    if ns_window
+        .occlusionState()
+        .contains(NSWindowOcclusionState::Visible)
+    {
+        return;
+    }
+    let Some(content_view) = ns_window.contentView() else {
+        return;
+    };
+    let Some(view_ptr) = find_gpui_view(&content_view) else {
+        return;
+    };
+    // SAFETY: Invoked on the main AppKit UI thread strictly outside `cx.update` (so `App` is not
+    // borrowed) only when macOS has paused `CADisplayLink` due to window occlusion. `GPUIView`
+    // implements `CALayerDelegate::displayLayer:`, driving one GPUI layout + prepaint + paint pass.
+    unsafe {
+        let layer: *mut AnyObject = msg_send![view_ptr, layer];
+        if !layer.is_null() {
+            let _: () = msg_send![view_ptr, displayLayer: layer];
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
