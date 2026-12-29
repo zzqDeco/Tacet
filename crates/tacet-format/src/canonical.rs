@@ -32,6 +32,10 @@ struct ScoreSection {
     tempo: u16,
 }
 
+fn is_zero_i8(v: &i8) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct PartSection {
     id: String,
@@ -41,6 +45,8 @@ struct PartSection {
     midi_channel: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gm_program: Option<u8>,
+    #[serde(default, skip_serializing_if = "is_zero_i8")]
+    transpose_semitones: i8,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     muted: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -198,6 +204,7 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
             clef: part.initial_clef.as_str().to_owned(),
             midi_channel: part.midi_channel,
             gm_program: part.gm_program,
+            transpose_semitones: part.transposition_semitones,
             muted: part.muted,
             solo: part.solo,
             measures,
@@ -260,6 +267,7 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
         let p_idx = doc.add_part(part_sec.id, part_sec.name, clef);
         doc.parts[p_idx].midi_channel = part_sec.midi_channel.map(|c| c.min(15));
         doc.parts[p_idx].gm_program = part_sec.gm_program.map(|p| p.min(127));
+        doc.parts[p_idx].transposition_semitones = part_sec.transpose_semitones.clamp(-36, 36);
         doc.parts[p_idx].muted = part_sec.muted;
         doc.parts[p_idx].solo = part_sec.solo;
 

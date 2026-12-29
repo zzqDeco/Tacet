@@ -18,13 +18,14 @@ pub fn compute_doc_fingerprint(doc: &ScoreDocument) -> u64 {
     doc.content_fingerprint()
 }
 
-/// Cached engraving snapshot keyed by `(doc_revision, theme, quantized_width_sp, view_mode, focused_part_idx)`.
+/// Cached engraving snapshot keyed by `(doc_revision, theme, quantized_width_sp, view_mode, focused_part_idx, concert_pitch)`.
 pub type EngravedCacheEntry = (
     u64,
     StudioTheme,
     i32,
     NotationViewMode,
     Option<usize>,
+    bool,
     Arc<EngravedScore>,
 );
 

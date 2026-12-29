@@ -103,6 +103,7 @@ struct MeasureOut {
 struct PartOut {
     part_idx: usize,
     name: String,
+    transposition_semitones: i8,
     measures: Vec<MeasureOut>,
 }
 
@@ -135,6 +136,8 @@ struct AnalyzeScoreResponse {
     exported_musicxml: Option<String>,
     engrave_violations: Vec<String>,
     parts: Vec<PartOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    concert_pitch_midis: Option<Vec<Vec<u8>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timeline: Option<TimelineOut>,
 }
@@ -254,6 +257,7 @@ fn handle_analyze_score(
                 exported_musicxml: None,
                 engrave_violations: Vec::new(),
                 parts: Vec::new(),
+                concert_pitch_midis: None,
                 timeline: None,
             };
         }
@@ -380,6 +384,7 @@ fn handle_analyze_score(
         parts_out.push(PartOut {
             part_idx: p_idx,
             name: part.name.clone(),
+            transposition_semitones: part.transposition_semitones,
             measures: measures_out,
         });
     }
@@ -404,6 +409,33 @@ fn handle_analyze_score(
         }
     });
 
+    let concert_pitch_midis = doc
+        .parts
+        .iter()
+        .any(|p| p.transposition_semitones != 0)
+        .then(|| {
+            let concert = doc.to_concert_pitch_view();
+            concert
+                .parts
+                .iter()
+                .map(|part| {
+                    let mut midis = Vec::new();
+                    for m in &part.measures {
+                        for v in &m.voices {
+                            for &eid in &v.events {
+                                if let Some(ev) = concert.events.get(eid) {
+                                    for p in ev.kind.pitches() {
+                                        midis.push(p.to_midi());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    midis
+                })
+                .collect()
+        });
+
     AnalyzeScoreResponse {
         ok: true,
         error: None,
@@ -414,6 +446,7 @@ fn handle_analyze_score(
         exported_musicxml,
         engrave_violations,
         parts: parts_out,
+        concert_pitch_midis,
         timeline,
     }
 }

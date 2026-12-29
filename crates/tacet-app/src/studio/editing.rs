@@ -889,12 +889,16 @@ impl TacetStudio {
         };
         let cycle = [
             None,
+            Some(DynamicMark::PPP),
             Some(DynamicMark::PP),
             Some(DynamicMark::P),
             Some(DynamicMark::MP),
             Some(DynamicMark::MF),
             Some(DynamicMark::F),
             Some(DynamicMark::FF),
+            Some(DynamicMark::FFF),
+            Some(DynamicMark::SFZ),
+            Some(DynamicMark::FP),
         ];
         let applied = {
             let tab = self.active_tab_mut();

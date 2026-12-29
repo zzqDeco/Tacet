@@ -207,6 +207,44 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                 if m_idx == 0 || attrs_chg.clef.is_some() {
                     write_clef_xml(&mut out, attrs_chg.clef.unwrap_or(part.initial_clef));
                 }
+                if m_idx == 0 && part.transposition_semitones != 0 {
+                    let semi = part.transposition_semitones;
+                    let oct_chg = semi / 12;
+                    let rem = semi % 12;
+                    let diatonic: i8 = match rem {
+                        0 => 0,
+                        -1 => -1,
+                        -2 => -1,
+                        -3 => -2,
+                        -4 => -2,
+                        -5 => -3,
+                        -6 => -4,
+                        -7 => -4,
+                        -8 => -5,
+                        -9 => -5,
+                        -10 => -6,
+                        -11 => -6,
+                        1 => 1,
+                        2 => 1,
+                        3 => 2,
+                        4 => 2,
+                        5 => 3,
+                        6 => 4,
+                        7 => 4,
+                        8 => 5,
+                        9 => 5,
+                        10 => 6,
+                        11 => 6,
+                        _ => 0,
+                    };
+                    let _ = writeln!(out, "        <transpose>");
+                    let _ = writeln!(out, "          <diatonic>{diatonic}</diatonic>");
+                    let _ = writeln!(out, "          <chromatic>{rem}</chromatic>");
+                    if oct_chg != 0 {
+                        let _ = writeln!(out, "          <octave-change>{oct_chg}</octave-change>");
+                    }
+                    let _ = writeln!(out, "        </transpose>");
+                }
                 let _ = writeln!(out, "      </attributes>");
             }
 
@@ -1001,6 +1039,20 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 // Courtesy or mid-measure clef after notes on this staff:
                                 // carry onto the following measure boundary.
                                 pending_next_clef[s_idx] = Some(clef);
+                            }
+                        }
+                        if let Some(tr_node) =
+                            child.children().find(|n| n.has_tag_name("transpose"))
+                        {
+                            let chromatic = child_text(tr_node, "chromatic")
+                                .and_then(|s| s.trim().parse::<i32>().ok())
+                                .unwrap_or(0);
+                            let octave_chg = child_text(tr_node, "octave-change")
+                                .and_then(|s| s.trim().parse::<i32>().ok())
+                                .unwrap_or(0);
+                            let total_semi = (chromatic + octave_chg * 12).clamp(-36, 36) as i8;
+                            for &sp_idx in &staff_part_indices {
+                                doc.parts[sp_idx].transposition_semitones = total_semi;
                             }
                         }
                     }

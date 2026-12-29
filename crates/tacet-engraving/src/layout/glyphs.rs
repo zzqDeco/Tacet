@@ -81,6 +81,30 @@ pub(super) fn build_grand_staff_brace(x: f32, top_y: f32, bot_y: f32) -> DrawPri
     }
 }
 
+/// Builds a crisp orchestral / chamber-ensemble square bracket `[` with tapered top and bottom hooks.
+pub(super) fn build_ensemble_bracket(x: f32, top_y: f32, bot_y: f32) -> DrawPrimitive {
+    let spine_l = x - 0.42;
+    let spine_r = x - 0.14;
+    let top_ext = top_y - 0.28;
+    let bot_ext = bot_y + 0.28;
+    let hook_tip_x = x + 0.22;
+    DrawPrimitive::FilledPath {
+        commands: vec![
+            PathCmdSp::MoveTo(PointSp::new(spine_l, top_ext)),
+            PathCmdSp::LineTo(PointSp::new(hook_tip_x, top_ext - 0.22)),
+            PathCmdSp::LineTo(PointSp::new(hook_tip_x, top_ext - 0.02)),
+            PathCmdSp::LineTo(PointSp::new(spine_r, top_y + 0.08)),
+            PathCmdSp::LineTo(PointSp::new(spine_r, bot_y - 0.08)),
+            PathCmdSp::LineTo(PointSp::new(hook_tip_x, bot_ext + 0.02)),
+            PathCmdSp::LineTo(PointSp::new(hook_tip_x, bot_ext + 0.22)),
+            PathCmdSp::LineTo(PointSp::new(spine_l, bot_ext)),
+            PathCmdSp::Close,
+        ],
+        role: ColorRole::Ink,
+        event_id: None,
+    }
+}
+
 pub(super) fn draw_clef(
     primitives: &mut Vec<DrawPrimitive>,
     clef: Clef,

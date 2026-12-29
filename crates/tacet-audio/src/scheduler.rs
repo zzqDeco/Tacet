@@ -563,8 +563,18 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                     let Some(ev) = doc.events.get(ev_id) else {
                         continue;
                     };
+                    let mut attack_base_vel = active_velocities[p_idx];
                     if let Some(d) = ev.dynamic {
-                        active_velocities[p_idx] = d.default_velocity();
+                        if d.is_sforzando() {
+                            attack_base_vel = (active_velocities[p_idx] as i16 + 26)
+                                .clamp(d.default_velocity() as i16 - 4, 126)
+                                as u8;
+                        } else {
+                            attack_base_vel = d.default_velocity();
+                            if let Some(sustained) = d.sustained_velocity() {
+                                active_velocities[p_idx] = sustained;
+                            }
+                        }
                     } else if let Some(partner) = grand_partner {
                         let own_has_dyn = measure_part_dynamics[p_idx]
                             .iter()
@@ -576,6 +586,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                 .find(|(b, _)| *b <= offset)
                             {
                                 active_velocities[p_idx] = p_vel;
+                                attack_base_vel = p_vel;
                             }
                         }
                     }
@@ -603,9 +614,10 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                     };
                     let hp_delta =
                         hairpin_velocity_delta(doc, p_idx, m_idx, offset_q, &measure_starts);
-                    let ev_vel = (active_velocities[p_idx] as i16 + vel_boost + hp_delta)
-                        .clamp(16, 127) as u8;
+                    let ev_vel =
+                        (attack_base_vel as i16 + vel_boost + hp_delta).clamp(16, 127) as u8;
                     let (_, ottava_semi) = doc.ottava_displacement_at(p_idx, m_idx, offset);
+                    let pitch_shift = ottava_semi as i32 + part.transposition_semitones as i32;
                     let pedal_end = active_pedal_release_beat(
                         doc,
                         p_idx,
@@ -649,8 +661,8 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                         let g_count = ev.grace_notes.len() as f64;
                         let step_d = (ev_dur * 0.2).clamp(0.08, 0.22) / g_count.max(1.0);
                         for (gi, gr) in ev.grace_notes.iter().enumerate() {
-                            let g_midi = (gr.pitch.to_midi() as i32 + ottava_semi as i32)
-                                .clamp(0, 127) as u8;
+                            let g_midi =
+                                (gr.pitch.to_midi() as i32 + pitch_shift).clamp(0, 127) as u8;
                             let g_start = if gr.slashed {
                                 (ev_start - step_d * (g_count - gi as f64)).max(0.0)
                             } else {
@@ -671,7 +683,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                     let chord_top_midi = if pitches.len() > 1 {
                         pitches
                             .iter()
-                            .map(|p| (p.to_midi() as i32 + ottava_semi as i32).clamp(0, 127) as u8)
+                            .map(|p| (p.to_midi() as i32 + pitch_shift).clamp(0, 127) as u8)
                             .max()
                     } else {
                         None
@@ -687,8 +699,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
                                 0.0
                             };
                         for (k, pitch) in pitches.iter().enumerate() {
-                            let midi =
-                                (pitch.to_midi() as i32 + ottava_semi as i32).clamp(0, 127) as u8;
+                            let midi = (pitch.to_midi() as i32 + pitch_shift).clamp(0, 127) as u8;
                             let note_vel = voice_velocity(midi, chord_top_midi);
                             let was_tied = tied_midi_skips[p_idx][v_idx].contains(&midi);
                             if was_tied {

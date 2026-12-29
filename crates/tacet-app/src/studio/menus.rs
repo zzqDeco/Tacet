@@ -209,6 +209,11 @@ impl TacetStudio {
                     },
                     CyclePartViewAction,
                 ),
+                MenuItem::action(
+                    b.actions.toggle_concert_pitch.as_str(),
+                    ToggleConcertPitchAction,
+                )
+                .checked(self.concert_pitch_mode),
                 MenuItem::action(b.actions.toggle_source_view.as_str(), ToggleSourceView)
                     .checked(self.source_view_mode),
                 MenuItem::action(b.actions.toggle_page_view.as_str(), TogglePageViewAction)

@@ -1051,10 +1051,43 @@ def run_track4_transposition_differential(probe: TacetProbe) -> dict:
                 f"Tacet=`{got['chord']}` vs m21=`{m21_ch.figure}`"
             )
 
+    # Also verify Transposing Instruments (`to_concert_pitch_view`) directly against
+    # `music21` `Part.toSoundingPitch()` on Weber Clarinet Concertino (`037_weber_clarinet.mxl`)!
+    weber_path = CORPUS_DIR / "037_weber_clarinet.mxl"
+    concert_pitch_checked = 0
+    if weber_path.is_file():
+        w_resp = probe.call({
+            "op": "analyze_score",
+            "format": "mxl",
+            "path": str(weber_path),
+            "include_export": True,
+            "include_engrave": False,
+            "include_timeline": False,
+        })
+        if not w_resp.get("ok") or not w_resp.get("concert_pitch_midis"):
+            failures.append("[Track4] 037_weber_clarinet.mxl missing concert_pitch_midis (expected Bb Clarinet -2)")
+        else:
+            tacet_cl_midis = sorted(w_resp["concert_pitch_midis"][0])
+            m21_weber = music21.converter.parseData(w_resp["exported_musicxml"], format="musicxml")
+            m21_cl_sound = m21_weber.parts[0].toSoundingPitch()
+            m21_cl_midis = sorted(
+                int(p.midi)
+                for el in m21_cl_sound.recurse().notes
+                if not el.duration.isGrace and el.quarterLength > 0
+                for p in ([el.pitch] if isinstance(el, music21.note.Note) else list(el.pitches))
+            )
+            concert_pitch_checked = len(tacet_cl_midis)
+            if tacet_cl_midis != m21_cl_midis:
+                failures.append(
+                    f"[Track4] 037_weber_clarinet.mxl concert pitch mismatch vs music21.toSoundingPitch(): "
+                    f"Tacet={len(tacet_cl_midis)} vs m21={len(m21_cl_midis)}"
+                )
+
     elapsed = time.perf_counter() - t0
     return {
-        "track": "Track 4: Smart Transposition & Slash Chords vs music21",
+        "track": "Track 4: Smart Transposition, Slash Chords & Concert Pitch vs music21",
         "cases_checked": len(cases),
+        "concert_pitch_notes_verified": concert_pitch_checked,
         "elapsed_s": round(elapsed, 2),
         "failures": failures,
     }

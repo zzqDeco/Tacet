@@ -207,8 +207,12 @@ pub fn export_midi(doc: &ScoreDocument) -> Vec<u8> {
                     let Some(ev) = doc.events.get(ev_id) else {
                         continue;
                     };
+                    let mut ev_vel = active_vel;
                     if let Some(d) = ev.dynamic {
-                        active_vel = d.default_velocity();
+                        ev_vel = d.default_velocity();
+                        if let Some(sustained) = d.sustained_velocity() {
+                            active_vel = sustained;
+                        }
                     }
                     let start_t = measure_start_tick
                         + (duration_to_quarters(offset) * MIDI_TPQN as f64).round() as u32;
@@ -227,11 +231,12 @@ pub fn export_midi(doc: &ScoreDocument) -> Vec<u8> {
                     }
 
                     for pitch in ev.kind.pitches() {
-                        let midi = pitch.to_midi();
+                        let midi = (pitch.to_midi() as i32 + part.transposition_semitones as i32)
+                            .clamp(0, 127) as u8;
                         if let Some(off_idx) = tied_note_offs.remove(&(v_idx, midi)) {
                             scheduled[off_idx].0 = end_t;
                         } else {
-                            scheduled.push((start_t, 5, vec![0x90 | ch, midi, active_vel]));
+                            scheduled.push((start_t, 5, vec![0x90 | ch, midi, ev_vel]));
                             let off_idx = scheduled.len();
                             scheduled.push((end_t, 2, vec![0x80 | ch, midi, 0]));
                             if ev.tie_to_next {

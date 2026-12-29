@@ -176,6 +176,13 @@ pub enum ScoreOp {
         midi_channel: Option<u8>,
         gm_program: Option<u8>,
     },
+    SetPartTransposition {
+        part_idx: usize,
+        semitones: i8,
+        /// When `true`, re-transposes written pitches & key signatures by `(old - new)` so
+        /// sounding concert pitches stay invariant under the new instrument transposition.
+        retranspose_written_notes: bool,
+    },
     SetPartMixer {
         part_idx: usize,
         muted: bool,
@@ -935,6 +942,68 @@ fn apply_single_op(
                 .ok_or(IrError::PartOutOfBounds(part_idx))?;
             part.muted = muted;
             part.solo = solo;
+        }
+        ScoreOp::SetPartTransposition {
+            part_idx,
+            semitones,
+            retranspose_written_notes,
+        } => {
+            if part_idx >= doc.parts.len() {
+                return Err(IrError::PartOutOfBounds(part_idx));
+            }
+            let clamped = semitones.clamp(-36, 36);
+            let old = doc.parts[part_idx].transposition_semitones;
+            doc.parts[part_idx].transposition_semitones = clamped;
+            if retranspose_written_notes && old != clamped {
+                let delta = old.saturating_sub(clamped);
+                let m_count = doc.parts[part_idx].measures.len();
+                for m_idx in 0..m_count {
+                    dirty.dirty_measure_indices.insert(m_idx);
+                    let cur_key = doc.effective_key(part_idx, m_idx);
+                    let new_key = cur_key.transpose_semitones(delta);
+                    let had_key = doc.parts[part_idx].measures[m_idx]
+                        .attributes_change
+                        .and_then(|a| a.key)
+                        .is_some();
+                    if m_idx == 0 || had_key {
+                        let mut attrs = doc.parts[part_idx].measures[m_idx]
+                            .attributes_change
+                            .unwrap_or_default();
+                        attrs.key = Some(new_key);
+                        doc.parts[part_idx].measures[m_idx].attributes_change = Some(attrs);
+                    }
+                    let prefer_flats = new_key.fifths < 0;
+                    let ev_ids: Vec<EventId> = doc.parts[part_idx].measures[m_idx]
+                        .voices
+                        .iter()
+                        .flat_map(|v| v.events.iter().copied())
+                        .collect();
+                    for ev_id in ev_ids {
+                        if let Some(ev) = doc.events.get_mut(ev_id) {
+                            match &mut ev.kind {
+                                EventKind::Rest => {}
+                                EventKind::Note(n) => {
+                                    n.pitch = new_key.spell_transposed_pitch(n.pitch, delta);
+                                    n.accidental_override = None;
+                                }
+                                EventKind::Chord(notes) => {
+                                    for n in notes {
+                                        n.pitch = new_key.spell_transposed_pitch(n.pitch, delta);
+                                        n.accidental_override = None;
+                                    }
+                                }
+                            }
+                            for gr in &mut ev.grace_notes {
+                                gr.pitch = new_key.spell_transposed_pitch(gr.pitch, delta);
+                            }
+                        }
+                    }
+                    for ch in &mut doc.parts[part_idx].measures[m_idx].chords {
+                        ch.text = transpose_chord_symbol(&ch.text, delta, prefer_flats);
+                    }
+                }
+            }
+            dirty.structure_changed = true;
         }
         ScoreOp::RenamePart { part_idx, name } => {
             let part = doc
