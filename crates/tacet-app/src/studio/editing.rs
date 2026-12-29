@@ -2125,16 +2125,12 @@ impl TacetStudio {
         if self.midi.poll_hotplug() {
             self.refresh_app_menus(cx);
         }
-        // Periodic crash-recovery autosave every 20s for dirty tabs.
-        if self.persist_prefs && self.last_autosave.elapsed() >= std::time::Duration::from_secs(20)
-        {
+        // Debounced crash-safe workspace & hot-exit session flush every 3s when state or scroll changed.
+        if self.persist_prefs && self.last_autosave.elapsed() >= std::time::Duration::from_secs(3) {
             self.last_autosave = std::time::Instant::now();
-            for tab in &self.tabs {
-                if tab.is_dirty() {
-                    let _ = self.autosave.save_snapshot(tab.id, &tab.document);
-                } else {
-                    self.autosave.remove_snapshot(tab.id);
-                }
+            let cur_scroll_y = f32::from(self.score_scroll_handle.offset().y);
+            if self.session_dirty || (cur_scroll_y - self.last_flushed_scroll_y).abs() > 1.0 {
+                self.flush_workspace_session(Some(window));
             }
         }
         let incoming = self.midi.poll_note_ons();

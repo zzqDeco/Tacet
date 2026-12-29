@@ -16,7 +16,10 @@ use gpui::{
 use tacet_engraving::{audit_engraved_score, engrave_score, visual_digest};
 use tacet_i18n::{bundle, Locale};
 
+use crate::autosave::AutosaveManager;
 use crate::inline_input::{Copy, Paste, SelectAll};
+use crate::prefs::UserPreferences;
+use crate::session::{restore_workspace_tabs, WorkspaceSession};
 use crate::studio::{
     AddStaffPartAction, AppendMeasureAction, AuthoringMode, CycleClefAction, CycleMeterAction,
     CycleRepeatAction, CycleSynthAction, CycleTheme, DeleteLastMeasureAction, DismissModalOrRibbon,
@@ -24,10 +27,10 @@ use crate::studio::{
     PlayFromStartAction, PrevTabAction, RedoAction, RemoveLastPartAction, SamplePreset,
     SelectDialectAction, SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction,
     SelectTab1, SwitchVoiceAction, TacetStudio, TempoUpAction, ToggleAboutManualAction,
-    ToggleFocusModeAction, ToggleLocaleAction, ToggleLyricsRibbonAction, ToggleMetronomeAction,
-    TogglePageViewAction, TogglePlayback, ToggleSidebarAction, ToggleSourceView,
-    ToggleStaccatoAction, TransposeOctaveDown, TransposeOctaveUp, TransposeStepDown,
-    TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction, ZoomResetAction,
+    ToggleConcertPitchAction, ToggleFocusModeAction, ToggleLocaleAction, ToggleLyricsRibbonAction,
+    ToggleMetronomeAction, TogglePageViewAction, TogglePlayback, ToggleSidebarAction,
+    ToggleSourceView, ToggleStaccatoAction, TransposeOctaveDown, TransposeOctaveUp,
+    TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction, ZoomResetAction,
 };
 use crate::theme::StudioTheme;
 
@@ -1886,16 +1889,214 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 );
                 dispatch_studio_action(&studio, &TogglePlayback, window, cx);
                 dispatch_studio_action(&studio, &TogglePageViewAction, window, cx);
-
-                let _ = fs::remove_dir_all(&tmp_dir);
-
-                println!(
-                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll verified",
-                    env!("CARGO_PKG_VERSION")
-                );
-                cx.quit();
+                window.refresh();
             })
-            .unwrap_or_else(|e| fail(format!("final verification & quit error: {e}")));
+            .unwrap_or_else(|e| fail(format!("stage 19b teardown error: {e}")));
+            wait_ui_test_frames(cx, 2).await;
+
+            // 20. Zed-Style Full Workspace & Hot-Exit Session Persistence + Per-Tab Scroll Isolation:
+            let session_dir = tmp_dir.join("session-test");
+            let _ = fs::create_dir_all(&session_dir);
+            let prefs_path = session_dir.join("preferences.json");
+            let session_path = session_dir.join("session.json");
+            let autosave_dir = session_dir.join("autosave");
+            let saved_score_path = session_dir.join("session-score.tacet");
+            let expected_scroll_y_cell = std::rc::Rc::new(std::cell::Cell::new(0.0f32));
+            let expected_bars_after_edit_cell = std::rc::Rc::new(std::cell::Cell::new(0usize));
+
+            {
+                let saved_score_path_c = saved_score_path.clone();
+                let expected_scroll_y_c = expected_scroll_y_cell.clone();
+                let expected_bars_c = expected_bars_after_edit_cell.clone();
+                cx.update(|window, cx| {
+                    // Ensure clean 2-tab layout: Tab 0 is our long 64-bar score saved to disk,
+                    // then mutated so it becomes dirty (hot-exit test!), scrolled down; Tab 1 is blank.
+                    studio.update(cx, |s, cx| {
+                        while s.tabs.len() > 1 {
+                            let drop_idx = if s.active_tab_idx == 0 { 1 } else { 0 };
+                            s.close_tab_force(drop_idx, window, cx);
+                        }
+                        assert_cond(
+                            s.active_tab().document.measure_count() >= 32,
+                            format!(
+                                "stage 20 Tab 0 must retain multi-system score (got {} bars)",
+                                s.active_tab().document.measure_count()
+                            ),
+                        );
+                        s.save_active_tab_to_path(saved_score_path_c, window, cx)
+                            .unwrap_or_else(|e| {
+                                fail(format!("stage 20 save_active_tab_to_path failed: {e}"))
+                            });
+                        assert_cond(
+                            !s.active_tab().is_dirty(),
+                            "stage 20 Tab 0 must be clean immediately after saving to disk",
+                        );
+                    });
+                    dispatch_studio_action(&studio, &AppendMeasureAction, window, cx);
+                    studio.update(cx, |s, cx| {
+                        assert_cond(
+                            s.active_tab().is_dirty(),
+                            "stage 20 Tab 0 must become dirty after appending unsaved measure",
+                        );
+                        expected_bars_c.set(s.active_tab().document.measure_count());
+                        s.active_tab_mut().selection.part_idx = 1;
+                        s.active_tab_mut().selection.measure_idx = 8;
+                        s.active_tab_mut().selection.event_idx = Some(0);
+                        s.set_authoring_mode(AuthoringMode::JianpuMovableDo, window, cx);
+                        s.px_per_sp = 14.5;
+                    });
+                    if !studio.read(cx).audio.metronome_enabled() {
+                        dispatch_studio_action(&studio, &ToggleMetronomeAction, window, cx);
+                    }
+                    if !studio.read(cx).concert_pitch_mode {
+                        dispatch_studio_action(&studio, &ToggleConcertPitchAction, window, cx);
+                    }
+                    window.refresh();
+                })
+                .unwrap_or_else(|e| fail(format!("stage 20 setup error: {e}")));
+                let _ = expected_scroll_y_c;
+            }
+            wait_ui_test_frames(cx, 3).await;
+
+            // Scroll Tab 0 downward, switch to a new Tab 1 (scroll = 0), switch back to Tab 0,
+            // and verify GPUI preserves Tab 0's exact scroll offset across tab switches & prepaint!
+            {
+                let expected_scroll_y_c = expected_scroll_y_cell.clone();
+                cx.update(|window, cx| {
+                    studio.update(cx, |s, cx| {
+                        let max_y = f32::from(s.score_scroll_handle.max_offset().y);
+                        assert_cond(
+                            max_y > 120.0,
+                            format!("stage 20 Tab 0 must be scrollable (max_y={max_y})"),
+                        );
+                        let target_y = -(max_y * 0.4).clamp(80.0, 240.0);
+                        s.score_scroll_handle
+                            .set_offset(point(px(0.0), px(target_y)));
+                        expected_scroll_y_c.set(target_y);
+                        s.new_blank_tab(window, cx);
+                        assert_cond(
+                            s.tabs.len() == 2 && s.active_tab_idx == 1,
+                            "stage 20 must have 2 open tabs with Tab 1 active",
+                        );
+                        let tab1_y = f32::from(s.score_scroll_handle.offset().y);
+                        assert_cond(
+                            tab1_y.abs() < 1.0,
+                            format!("stage 20 fresh Tab 1 must start at top (got y={tab1_y})"),
+                        );
+                        s.switch_to_tab(0, window, cx);
+                    });
+                    window.refresh();
+                })
+                .unwrap_or_else(|e| fail(format!("stage 20 tab-scroll switch error: {e}")));
+            }
+            wait_ui_test_frames(cx, 2).await;
+
+            {
+                let prefs_path_c = prefs_path.clone();
+                let session_path_c = session_path.clone();
+                let autosave_dir_c = autosave_dir.clone();
+                let saved_score_path_c = saved_score_path.clone();
+                let expected_scroll_y_c = expected_scroll_y_cell.clone();
+                let expected_bars_c = expected_bars_after_edit_cell.clone();
+                cx.update(|window, cx| {
+                    let expected_y = expected_scroll_y_c.get();
+                    let actual_y = f32::from(studio.read(cx).score_scroll_handle.offset().y);
+                    assert_cond(
+                        (actual_y - expected_y).abs() <= 4.0,
+                        format!(
+                            "stage 20 switching back to Tab 0 must preserve exact scroll offset after GPUI prepaint (expected {expected_y}, got {actual_y})"
+                        ),
+                    );
+
+                    // Save complete workspace state to isolated directory and verify full round-trip!
+                    let autosave_mgr = AutosaveManager::with_dir(autosave_dir_c);
+                    studio.update(cx, |s, _| {
+                        s.save_workspace_state_to(
+                            &prefs_path_c,
+                            &session_path_c,
+                            &autosave_mgr,
+                            Some(window),
+                        )
+                        .unwrap_or_else(|e| fail(format!("stage 20 save_workspace_state_to failed: {e}")));
+                    });
+
+                    let loaded_prefs = UserPreferences::load_from(&prefs_path_c);
+                    let loaded_sess = WorkspaceSession::load_from(&session_path_c)
+                        .unwrap_or_else(|| fail("stage 20 session.json failed to reload"));
+                    assert_cond(
+                        loaded_prefs.authoring_mode == "jianpu",
+                        format!("stage 20 prefs authoring_mode mismatch: {}", loaded_prefs.authoring_mode),
+                    );
+                    assert_cond(
+                        loaded_sess.tabs.len() == 2
+                            && loaded_sess.active_tab_idx == 0
+                            && (loaded_sess.px_per_sp - 14.5).abs() < 0.01
+                            && loaded_sess.metronome_enabled
+                            && loaded_sess.concert_pitch_mode
+                            && loaded_sess
+                                .window_bounds
+                                .as_ref()
+                                .and_then(|wb| wb.to_gpui())
+                                .is_some(),
+                        format!("stage 20 reloaded session metadata mismatch: {loaded_sess:?}"),
+                    );
+
+                    let restored = restore_workspace_tabs(
+                        &loaded_prefs,
+                        Some(&loaded_sess),
+                        &autosave_mgr,
+                        None,
+                        tacet_ir::ScoreDocument::sample_autumn_leaves_etude(),
+                        studio.read(cx).locale,
+                    );
+                    assert_cond(
+                        restored.tabs.len() == 2 && restored.active_tab_idx == 0,
+                        "stage 20 restored workspace must have 2 tabs with Tab 0 active",
+                    );
+                    assert_cond(
+                        restored.tabs[0].is_dirty()
+                            && restored.tabs[0].file_path.as_deref()
+                                == Some(saved_score_path_c.as_path())
+                            && restored.tabs[0].document.measure_count() == expected_bars_c.get()
+                            && restored.tabs[0].selection.part_idx == 1
+                            && restored.tabs[0].selection.measure_idx == 8
+                            && (restored.tabs[0].scroll_offset_y - expected_y).abs() <= 4.0,
+                        format!(
+                            "stage 20 Tab 0 hot-exit restoration mismatch: dirty={}, bars={}, sel={:?}, scroll_y={}",
+                            restored.tabs[0].is_dirty(),
+                            restored.tabs[0].document.measure_count(),
+                            restored.tabs[0].selection,
+                            restored.tabs[0].scroll_offset_y
+                        ),
+                    );
+                    assert_cond(
+                        restored.tabs[1].file_path.is_none()
+                            && restored.tabs[1].untitled_num.is_some(),
+                        "stage 20 Tab 1 untitled tab must restore cleanly",
+                    );
+
+                    // Reset transient studio modes cleanly before exiting self-test.
+                    if studio.read(cx).audio.metronome_enabled() {
+                        dispatch_studio_action(&studio, &ToggleMetronomeAction, window, cx);
+                    }
+                    if studio.read(cx).concert_pitch_mode {
+                        dispatch_studio_action(&studio, &ToggleConcertPitchAction, window, cx);
+                    }
+                    studio.update(cx, |s, cx| {
+                        s.px_per_sp = 11.5;
+                        s.set_authoring_mode(AuthoringMode::LilyRelative, window, cx);
+                    });
+
+                    let _ = fs::remove_dir_all(&tmp_dir);
+
+                    println!(
+                        "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence verified",
+                        env!("CARGO_PKG_VERSION")
+                    );
+                    cx.quit();
+                })
+                .unwrap_or_else(|e| fail(format!("stage 20 verify & quit error: {e}")));
+            }
         })
         .detach();
 }

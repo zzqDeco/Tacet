@@ -59,6 +59,8 @@ pub struct EditorTab {
     pub dirty_measures: std::collections::HashSet<usize>,
     pub focused_part_idx: Option<usize>,
     pub active_preset: Option<SamplePreset>,
+    pub scroll_offset_y: f32,
+    pub last_snapshotted_fingerprint: Option<u64>,
 }
 
 impl EditorTab {
@@ -88,6 +90,8 @@ impl EditorTab {
             dirty_measures: std::collections::HashSet::new(),
             focused_part_idx: None,
             active_preset: Some(SamplePreset::BlankScore),
+            scroll_offset_y: 0.0,
+            last_snapshotted_fingerprint: None,
         }
     }
 
@@ -118,6 +122,8 @@ impl EditorTab {
             dirty_measures: std::collections::HashSet::new(),
             focused_part_idx: None,
             active_preset: preset,
+            scroll_offset_y: 0.0,
+            last_snapshotted_fingerprint: None,
         }
     }
 

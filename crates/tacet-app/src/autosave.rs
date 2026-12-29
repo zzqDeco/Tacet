@@ -54,13 +54,50 @@ impl AutosaveManager {
         Self { dir, enabled }
     }
 
-    #[cfg(test)]
     pub fn with_dir(dir: PathBuf) -> Self {
         Self { dir, enabled: true }
     }
 
     fn snapshot_path(&self, tab_id: u64) -> PathBuf {
         self.dir.join(format!("tab-{tab_id}.tacet"))
+    }
+
+    /// Returns `true` when an autosave recovery snapshot exists on disk for `tab_id`.
+    pub fn has_snapshot(&self, tab_id: u64) -> bool {
+        self.enabled && self.snapshot_path(tab_id).is_file()
+    }
+
+    /// Loads a previously written recovery snapshot for `tab_id` if present and valid.
+    pub fn load_snapshot(&self, tab_id: u64) -> Option<ScoreDocument> {
+        if !self.enabled {
+            return None;
+        }
+        let raw = fs::read_to_string(self.snapshot_path(tab_id)).ok()?;
+        from_tacet_str(&raw).ok()
+    }
+
+    /// Removes any stale `tab-<N>.tacet` snapshots whose IDs are not in `keep_ids`.
+    pub fn retain_only(&self, keep_ids: &std::collections::HashSet<u64>) {
+        if !self.enabled || !self.dir.exists() {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("tacet") {
+                continue;
+            }
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if let Some(id_str) = stem.strip_prefix("tab-") {
+                if let Ok(id) = id_str.parse::<u64>() {
+                    if !keep_ids.contains(&id) {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+        }
     }
 
     /// Writes a canonical `.tacet` recovery snapshot atomically (write temp + rename).
