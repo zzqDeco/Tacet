@@ -224,6 +224,7 @@ pub struct ActionLabels {
     pub notation_view_dual: String,
     pub part_view_full: String,
     pub part_view_prefix: String,
+    pub toggle_concert_pitch: String,
     pub cycle_theme: String,
     pub zoom_in: String,
     pub zoom_out: String,
@@ -332,6 +333,16 @@ pub struct PaletteLabels {
     pub synth_load_file: String,
     pub synth_reload: String,
     pub synth_open_dir: String,
+    pub toggle_concert_pitch: String,
+    pub part_trans_c: String,
+    pub part_trans_bb: String,
+    pub part_trans_eb: String,
+    pub part_trans_f: String,
+    pub part_trans_a: String,
+    pub dyn_ppp: String,
+    pub dyn_fff: String,
+    pub dyn_sfz: String,
+    pub dyn_fp: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -520,6 +531,16 @@ impl LocaleBundle {
             "synth_load_file" => &p.synth_load_file,
             "synth_reload" => &p.synth_reload,
             "synth_open_dir" => &p.synth_open_dir,
+            "toggle_concert_pitch" => &p.toggle_concert_pitch,
+            "part_trans_c" => &p.part_trans_c,
+            "part_trans_bb" => &p.part_trans_bb,
+            "part_trans_eb" => &p.part_trans_eb,
+            "part_trans_f" => &p.part_trans_f,
+            "part_trans_a" => &p.part_trans_a,
+            "dyn_ppp" => &p.dyn_ppp,
+            "dyn_fff" => &p.dyn_fff,
+            "dyn_sfz" => &p.dyn_sfz,
+            "dyn_fp" => &p.dyn_fp,
             _ => return None,
         })
     }

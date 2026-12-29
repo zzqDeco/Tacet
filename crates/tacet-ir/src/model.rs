@@ -190,46 +190,82 @@ pub struct ScoreSpanner {
 /// Musical dynamic marking attached to an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DynamicMark {
+    PPP,
     PP,
     P,
     MP,
     MF,
     F,
     FF,
+    FFF,
+    SF,
+    SFZ,
+    FP,
 }
 
 impl DynamicMark {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::PPP => "ppp",
             Self::PP => "pp",
             Self::P => "p",
             Self::MP => "mp",
             Self::MF => "mf",
             Self::F => "f",
             Self::FF => "ff",
+            Self::FFF => "fff",
+            Self::SF => "sf",
+            Self::SFZ => "sfz",
+            Self::FP => "fp",
         }
     }
 
     pub fn from_name(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "ppp" | "pppp" => Some(Self::PPP),
             "pp" => Some(Self::PP),
             "p" => Some(Self::P),
             "mp" => Some(Self::MP),
             "mf" => Some(Self::MF),
             "f" => Some(Self::F),
             "ff" => Some(Self::FF),
+            "fff" | "ffff" => Some(Self::FFF),
+            "sf" | "rf" | "rfz" => Some(Self::SF),
+            "sfz" | "fz" | "sffz" => Some(Self::SFZ),
+            "fp" | "sfp" => Some(Self::FP),
             _ => None,
+        }
+    }
+
+    /// Returns `true` for sudden one-note attack accents (`sf`, `sfz`) that should NOT overwrite
+    /// the sustained dynamic baseline of subsequent notes.
+    pub fn is_sforzando(self) -> bool {
+        matches!(self, Self::SF | Self::SFZ)
+    }
+
+    /// Returns the sustained dynamic velocity applied to subsequent notes after this event,
+    /// or `None` for single-note sforzando accents (`sf`/`sfz`).
+    pub fn sustained_velocity(self) -> Option<u8> {
+        match self {
+            Self::SF | Self::SFZ => None,
+            Self::FP => Some(Self::P.default_velocity()),
+            other => Some(other.default_velocity()),
         }
     }
 
     pub fn default_velocity(self) -> u8 {
         match self {
+            Self::PPP => 28,
             Self::PP => 42,
             Self::P => 58,
             Self::MP => 74,
             Self::MF => 88,
             Self::F => 104,
-            Self::FF => 120,
+            Self::FF => 118,
+            Self::FFF => 126,
+            Self::SF => 116,
+            Self::SFZ => 122,
+            Self::FP => 106,
         }
     }
 }
@@ -462,7 +498,7 @@ pub struct Measure {
     pub lyrics: Vec<LyricToken>,
 }
 
-/// Instrumental or staff part (e.g., Melody Lead Sheet, Right Hand, Left Hand).
+/// Instrumental or staff part (e.g., Melody Lead Sheet, Right Hand, Left Hand, Bb Clarinet).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
     pub id: String,
@@ -472,6 +508,9 @@ pub struct Part {
     pub midi_channel: Option<u8>,
     /// Optional General MIDI program number (`0..=127`). When `None`, defaults to Acoustic Grand Piano (`0`).
     pub gm_program: Option<u8>,
+    /// Transposing instrument offset in semitones (`sounding_midi = written_midi + transposition_semitones`).
+    /// `0` = Concert C, `-2` = Bb Clarinet/Trumpet, `-3` = A Clarinet, `-7` = F Horn, `-9` = Eb Alto Sax.
+    pub transposition_semitones: i8,
     /// Playback mute flag (when no part is soloed, muted parts are silenced during playback).
     pub muted: bool,
     /// Playback solo flag (when any part is soloed, only soloed parts play).
@@ -717,11 +756,85 @@ impl ScoreDocument {
             initial_clef: clef,
             midi_channel: None,
             gm_program: None,
+            transposition_semitones: 0,
             muted: false,
             solo: false,
             measures: Vec::new(),
         });
         self.parts.len() - 1
+    }
+
+    /// Projects a score containing transposing instruments (`part.transposition_semitones != 0`)
+    /// into a non-destructive **Concert Pitch** view where every staff displays sounding pitches
+    /// and concert key signatures. Returns a direct clone when all parts are already in C.
+    pub fn to_concert_pitch_view(&self) -> ScoreDocument {
+        if self.parts.iter().all(|p| p.transposition_semitones == 0) {
+            return self.clone();
+        }
+        let mut out = self.clone();
+        for p_idx in 0..out.parts.len() {
+            let semi = out.parts[p_idx].transposition_semitones;
+            if semi == 0 {
+                continue;
+            }
+            let m_count = out.parts[p_idx].measures.len();
+            // Shift per-measure key signatures into concert pitch.
+            for m_idx in 0..m_count {
+                let written_key = self.effective_key(p_idx, m_idx);
+                let concert_key = written_key.transpose_semitones(semi);
+                let had_explicit_key = out.parts[p_idx].measures[m_idx]
+                    .attributes_change
+                    .and_then(|a| a.key)
+                    .is_some();
+                if m_idx == 0 || had_explicit_key {
+                    let mut attrs = out.parts[p_idx].measures[m_idx]
+                        .attributes_change
+                        .unwrap_or_default();
+                    attrs.key = Some(concert_key);
+                    out.parts[p_idx].measures[m_idx].attributes_change = Some(attrs);
+                }
+                let prefer_flats = concert_key.fifths < 0;
+                let ev_ids: Vec<EventId> = out.parts[p_idx].measures[m_idx]
+                    .voices
+                    .iter()
+                    .flat_map(|v| v.events.iter().copied())
+                    .collect();
+                for ev_id in ev_ids {
+                    if let Some(ev) = out.events.get_mut(ev_id) {
+                        match &mut ev.kind {
+                            EventKind::Rest => {}
+                            EventKind::Note(n) => {
+                                n.pitch = concert_key.spell_transposed_pitch(n.pitch, semi);
+                                n.accidental_override = None;
+                            }
+                            EventKind::Chord(notes) => {
+                                for n in notes {
+                                    n.pitch = concert_key.spell_transposed_pitch(n.pitch, semi);
+                                    n.accidental_override = None;
+                                }
+                            }
+                        }
+                        for gr in &mut ev.grace_notes {
+                            gr.pitch = concert_key.spell_transposed_pitch(gr.pitch, semi);
+                        }
+                    }
+                }
+                for ch in &mut out.parts[p_idx].measures[m_idx].chords {
+                    ch.text = crate::theory::transpose_chord_symbol(&ch.text, semi, prefer_flats);
+                }
+            }
+            out.parts[p_idx].transposition_semitones = 0;
+        }
+        if let Some(p0_k) = out
+            .parts
+            .first()
+            .and_then(|p| p.measures.first())
+            .and_then(|m| m.attributes_change)
+            .and_then(|a| a.key)
+        {
+            out.meta.initial_key = p0_k;
+        }
+        out
     }
 
     /// Extracts a single instrumental part into a standalone `ScoreDocument` for part view or PDF export.
@@ -747,6 +860,7 @@ impl ScoreDocument {
         );
         out.parts[dst_p].midi_channel = src_part.midi_channel;
         out.parts[dst_p].gm_program = src_part.gm_program;
+        out.parts[dst_p].transposition_semitones = src_part.transposition_semitones;
 
         let mut measure_map = std::collections::HashMap::new();
         for (m_idx, src_m) in src_part.measures.iter().enumerate() {
@@ -1040,6 +1154,7 @@ impl ScoreDocument {
             part.initial_clef.hash(&mut h);
             part.midi_channel.hash(&mut h);
             part.gm_program.hash(&mut h);
+            part.transposition_semitones.hash(&mut h);
             part.muted.hash(&mut h);
             part.solo.hash(&mut h);
             part.measures.len().hash(&mut h);
@@ -1066,6 +1181,7 @@ impl ScoreDocument {
         for part in &self.parts {
             part.name.hash(&mut h);
             part.initial_clef.hash(&mut h);
+            part.transposition_semitones.hash(&mut h);
             part.measures.len().hash(&mut h);
             for m in &part.measures {
                 hash_measure_structure(m, &mut h);

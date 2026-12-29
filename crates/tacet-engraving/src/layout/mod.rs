@@ -22,8 +22,9 @@ use crate::types::{
 
 use self::beaming::{draw_stems_and_beams, draw_tuplet_markings, PlacedNoteInfo};
 use self::glyphs::{
-    accidental_glyph, build_grand_staff_brace, build_tapered_arc, draw_articulations, draw_clef,
-    draw_key_signature, draw_ledger_lines, draw_time_signature, rest_glyph_and_y,
+    accidental_glyph, build_ensemble_bracket, build_grand_staff_brace, build_tapered_arc,
+    draw_articulations, draw_clef, draw_key_signature, draw_ledger_lines, draw_time_signature,
+    rest_glyph_and_y,
 };
 use self::multirest::collapse_mm_rests_in_system;
 pub(crate) use self::sizing::estimate_text_width_sp;
@@ -1501,13 +1502,42 @@ fn build_system(
             part_max_y[p_idx] = part_max_y[p_idx].max(y1);
         }
 
-        // 1. BELOW-staff Dynamics lane, followed by Hairpin wedge sub-lane so `mf`/`ff` never collide with `<` / `>`.
+        // 1. BELOW-staff Dynamics lane, deduplicated across simultaneous voices and nudged
+        //    horizontally when consecutive markings crowd (e.g. `fp` followed quickly by `sfz`).
         if !part_dynamics[p_idx].is_empty() {
             let dyn_baseline_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 0.7) + 1.55;
+            part_dynamics[p_idx].sort_by(|a, b| {
+                a.x_sp
+                    .partial_cmp(&b.x_sp)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let mut lane_right_x: Vec<f32> = Vec::new();
+            let mut drawn_dyns: Vec<(f32, DynamicMark)> = Vec::new();
+            let mut bot_baseline_y = dyn_baseline_y;
             for d in &part_dynamics[p_idx] {
-                let dw = estimate_text_width_sp(d.mark.as_str(), 1.32).max(1.2);
+                if drawn_dyns
+                    .iter()
+                    .any(|(px, pm)| (px - d.x_sp).abs() < 0.45 && *pm == d.mark)
+                {
+                    continue;
+                }
+                drawn_dyns.push((d.x_sp, d.mark));
+                let text_w = estimate_text_width_sp(d.mark.as_str(), 1.32).max(0.35);
+                let hit_w = text_w.max(1.2);
+                let lane_idx = match lane_right_x.iter().position(|&rx| d.x_sp >= rx) {
+                    Some(idx) => {
+                        lane_right_x[idx] = d.x_sp + text_w + 0.30;
+                        idx
+                    }
+                    None => {
+                        lane_right_x.push(d.x_sp + text_w + 0.30);
+                        lane_right_x.len() - 1
+                    }
+                };
+                let dy = dyn_baseline_y + (lane_idx as f32) * 1.60;
+                bot_baseline_y = bot_baseline_y.max(dy);
                 part_hits[p_idx].push((
-                    RectSp::new(d.x_sp - 0.2, dyn_baseline_y - 1.3, dw + 0.4, 1.7),
+                    RectSp::new(d.x_sp - 0.2, dy - 1.3, hit_w + 0.4, 1.7),
                     HitTarget::Dynamic {
                         part_idx: p_idx,
                         measure_idx: d.measure_idx,
@@ -1515,7 +1545,7 @@ fn build_system(
                     },
                 ));
                 p_prims.push(DrawPrimitive::TextLabel {
-                    pos_sp: PointSp::new(d.x_sp, dyn_baseline_y),
+                    pos_sp: PointSp::new(d.x_sp, dy),
                     text: d.mark.as_str().to_owned(),
                     size_sp: 1.32,
                     bold: true,
@@ -1523,7 +1553,7 @@ fn build_system(
                     role: ColorRole::Dynamic,
                 });
             }
-            part_max_y[p_idx] = dyn_baseline_y + 0.55;
+            part_max_y[p_idx] = bot_baseline_y + 0.55;
         }
         let mut hairpin_slices: Vec<_> = part_spanners[p_idx]
             .iter()
@@ -2002,7 +2032,7 @@ fn build_system(
         pixel_snap_y: false,
     });
     if part_count > 1 {
-        let mut drew_pair_brace = false;
+        let mut is_grand_staff = vec![false; part_count];
         for p_idx in 0..part_count {
             if let Some(partner) = doc.piano_grand_staff_partner(p_idx) {
                 if partner == p_idx + 1 {
@@ -2011,16 +2041,37 @@ fn build_system(
                         staff_tops[p_idx],
                         staff_tops[partner] + STAFF_HEIGHT_SP,
                     ));
-                    drew_pair_brace = true;
+                    is_grand_staff[p_idx] = true;
+                    is_grand_staff[partner] = true;
                 }
             }
         }
-        if !drew_pair_brace && part_count == 2 {
-            primitives.push(build_grand_staff_brace(
-                left_indent - 0.35,
-                top_staff_y,
-                bottom_staff_y,
-            ));
+        // Group contiguous runs of >= 2 non-grand-staff ensemble staves (e.g. String Quartet,
+        // SATB Choir, Violin+Cello in a Piano Trio, or non-keyboard Duet) with a square bracket `[`.
+        let mut run_start: Option<usize> = None;
+        for (p_idx, &grand) in is_grand_staff.iter().enumerate() {
+            if !grand {
+                if run_start.is_none() {
+                    run_start = Some(p_idx);
+                }
+            } else if let Some(start) = run_start.take() {
+                if p_idx - start >= 2 {
+                    primitives.push(build_ensemble_bracket(
+                        left_indent - 0.35,
+                        staff_tops[start],
+                        staff_tops[p_idx - 1] + STAFF_HEIGHT_SP,
+                    ));
+                }
+            }
+        }
+        if let Some(start) = run_start {
+            if part_count - start >= 2 {
+                primitives.push(build_ensemble_bracket(
+                    left_indent - 0.35,
+                    staff_tops[start],
+                    staff_tops[part_count - 1] + STAFF_HEIGHT_SP,
+                ));
+            }
         }
     }
 

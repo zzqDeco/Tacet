@@ -55,6 +55,7 @@ pub struct TacetStudio {
     pub(crate) source_view_mode: bool,
     pub(crate) source_editing_active: bool,
     pub(crate) page_view_mode: bool,
+    pub(crate) concert_pitch_mode: bool,
     pub(crate) sidebar_open: bool,
     pub(crate) focus_mode: bool,
     pub(crate) about_manual_open: bool,
@@ -317,6 +318,7 @@ impl TacetStudio {
             source_view_mode: false,
             source_editing_active: false,
             page_view_mode: false,
+            concert_pitch_mode: false,
             sidebar_open,
             focus_mode: false,
             about_manual_open: false,
@@ -374,13 +376,20 @@ impl TacetStudio {
     pub(super) fn preview_active_note(&self, midi: u8) {
         let tab = self.active_tab();
         let p_idx = tab.selection.part_idx;
-        let (ch, prog) = tab
+        let (ch, prog, trans) = tab
             .document
             .parts
             .get(p_idx)
-            .map(|p| (p.effective_midi_channel(p_idx), p.effective_gm_program()))
-            .unwrap_or((0, 0));
-        self.audio.preview_note_on_channel(midi, ch, prog);
+            .map(|p| {
+                (
+                    p.effective_midi_channel(p_idx),
+                    p.effective_gm_program(),
+                    p.transposition_semitones,
+                )
+            })
+            .unwrap_or((0, 0, 0));
+        let sounding = (midi as i32 + trans as i32).clamp(0, 127) as u8;
+        self.audio.preview_note_on_channel(sounding, ch, prog);
     }
 
     pub(super) fn save_prefs(&mut self) {
@@ -450,28 +459,38 @@ impl TacetStudio {
         let quantized = (width_sp * 2.0).round() as i32;
         let theme = self.theme;
         let view_mode = self.notation_view;
+        let concert_pitch = self.concert_pitch_mode;
 
         let tab = self.active_tab_mut();
         let focused = tab
             .focused_part_idx
             .filter(|&p| p < tab.document.parts.len());
         tab.focused_part_idx = focused;
-        if let Some((rev, th, q, vm, fp, ref cached)) = tab.engraved_cache {
+        if let Some((rev, th, q, vm, fp, cp, ref cached)) = tab.engraved_cache {
             if rev == tab.doc_revision
                 && th == theme
                 && q == quantized
                 && vm == view_mode
                 && fp == focused
+                && cp == concert_pitch
             {
                 return cached.clone();
             }
         }
+        let has_transposing = tab
+            .document
+            .parts
+            .iter()
+            .any(|p| p.transposition_semitones != 0);
+        let projected_concert =
+            (concert_pitch && has_transposing).then(|| tab.document.to_concert_pitch_view());
+        let doc_ref = projected_concert.as_ref().unwrap_or(&tab.document);
         let opts = tacet_engraving::EngraveOptions {
             view_mode,
             collapse_multimeasure_rests: focused.is_some(),
         };
         let engraved = if let Some(p_idx) = focused {
-            if let Some(part_doc) = tab.document.extract_part(p_idx) {
+            if let Some(part_doc) = doc_ref.extract_part(p_idx) {
                 Arc::new(tacet_engraving::engrave_score_with_options(
                     &part_doc,
                     theme.music_font_theme(),
@@ -480,16 +499,16 @@ impl TacetStudio {
                 ))
             } else {
                 Arc::new(tacet_engraving::engrave_score_with_options(
-                    &tab.document,
+                    doc_ref,
                     theme.music_font_theme(),
                     width_sp,
                     opts,
                 ))
             }
-        } else if view_mode == NotationViewMode::Staff {
+        } else if view_mode == NotationViewMode::Staff && projected_concert.is_none() {
             let dirty = std::mem::take(&mut tab.dirty_measures);
             Arc::new(tacet_engraving::engrave_score_incremental(
-                &tab.document,
+                doc_ref,
                 theme.music_font_theme(),
                 width_sp,
                 opts.collapse_multimeasure_rests,
@@ -498,7 +517,7 @@ impl TacetStudio {
             ))
         } else {
             Arc::new(tacet_engraving::engrave_score_with_options(
-                &tab.document,
+                doc_ref,
                 theme.music_font_theme(),
                 width_sp,
                 opts,
@@ -510,6 +529,7 @@ impl TacetStudio {
             quantized,
             view_mode,
             focused,
+            concert_pitch,
             engraved.clone(),
         ));
         engraved
@@ -1313,6 +1333,9 @@ impl Render for TacetStudio {
                     .child(b.measure_indicator(selected_measure + 1, doc_measure_count))
                     .child(mode_badge)
                     .when(self.page_view_mode, |el| el.child("A4"))
+                    .when(self.concert_pitch_mode, |el| {
+                        el.child(div().text_color(palette.accent).child("C"))
+                    })
                     .when(active_voice_idx > 0, |el| {
                         el.child(b.voice_indicator(active_voice_idx + 1))
                     })
@@ -2023,6 +2046,11 @@ impl Render for TacetStudio {
             }))
             .on_action(cx.listener(|this, _: &ToggleSourceView, window, cx| {
                 this.toggle_source_view(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleConcertPitchAction, _, cx| {
+                this.concert_pitch_mode = !this.concert_pitch_mode;
+                this.refresh_app_menus(cx);
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CycleTheme, _, cx| {
                 let next = this.theme.next();

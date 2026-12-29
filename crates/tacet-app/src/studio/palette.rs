@@ -431,6 +431,66 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         keywords: "synth folder directory reveal finder adapters tsp 音源 目录",
         shortcut: "",
     },
+    PaletteCommand {
+        id: "toggle_concert_pitch",
+        label: "View: Toggle Concert Pitch ↔ Transposed Pitch",
+        keywords: "concert pitch sounding transposed instrument 实音 移调 总谱",
+        shortcut: "⌃⌥T",
+    },
+    PaletteCommand {
+        id: "part_trans_c",
+        label: "Transposing Instrument (Active Part): Concert C (0)",
+        keywords: "transpose instrument concert c part 移调 实音",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "part_trans_bb",
+        label: "Transposing Instrument (Active Part): B♭ Clarinet / Trumpet (−2)",
+        keywords: "transpose instrument bb clarinet trumpet tenor sax 移调 降B 单簧管 小号",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "part_trans_eb",
+        label: "Transposing Instrument (Active Part): E♭ Alto Saxophone (−9)",
+        keywords: "transpose instrument eb alto sax saxophone 移调 降E 萨克斯",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "part_trans_f",
+        label: "Transposing Instrument (Active Part): French Horn in F (−7)",
+        keywords: "transpose instrument horn f french 移调 圆号",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "part_trans_a",
+        label: "Transposing Instrument (Active Part): Clarinet in A (−3)",
+        keywords: "transpose instrument clarinet a 移调 单簧管",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "dyn_ppp",
+        label: "Dynamic: Pianississimo (ppp)",
+        keywords: "dynamic ppp soft pianississimo 力度 极极弱",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "dyn_fff",
+        label: "Dynamic: Fortississimo (fff)",
+        keywords: "dynamic fff loud fortississimo 力度 极极强",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "dyn_sfz",
+        label: "Dynamic: Sforzando (sfz)",
+        keywords: "dynamic sfz sf accent sforzando 力度 突强",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "dyn_fp",
+        label: "Dynamic: Fortepiano (fp)",
+        keywords: "dynamic fp fortepiano 力度 强后即弱",
+        shortcut: "",
+    },
 ];
 
 #[derive(Clone, Debug)]
@@ -992,6 +1052,62 @@ impl TacetStudio {
                 self.open_synth_adapters_dir(cx);
                 window.focus(&self.canvas_focus, cx);
                 return;
+            }
+            "toggle_concert_pitch" => {
+                self.concert_pitch_mode = !self.concert_pitch_mode;
+                self.refresh_app_menus(cx);
+                window.focus(&self.canvas_focus, cx);
+                cx.notify();
+                return;
+            }
+            "part_trans_c" | "part_trans_bb" | "part_trans_eb" | "part_trans_f"
+            | "part_trans_a" => {
+                let semitones: i8 = match cmd_id {
+                    "part_trans_bb" => -2,
+                    "part_trans_eb" => -9,
+                    "part_trans_f" => -7,
+                    "part_trans_a" => -3,
+                    _ => 0,
+                };
+                let tab = self.active_tab_mut();
+                let part_idx = tab.selection.part_idx;
+                mutated = tab.apply_transaction(ScoreTransaction::new(
+                    "Set transposing instrument",
+                    EditOrigin::CanvasInteraction,
+                    vec![ScoreOp::SetPartTransposition {
+                        part_idx,
+                        semitones,
+                        retranspose_written_notes: true,
+                    }],
+                ));
+            }
+            "dyn_ppp" | "dyn_fff" | "dyn_sfz" | "dyn_fp" => {
+                let mark = match cmd_id {
+                    "dyn_ppp" => tacet_ir::DynamicMark::PPP,
+                    "dyn_fff" => tacet_ir::DynamicMark::FFF,
+                    "dyn_sfz" => tacet_ir::DynamicMark::SFZ,
+                    _ => tacet_ir::DynamicMark::FP,
+                };
+                if let Some(ev_id) = self.active_selected_event_id() {
+                    let tab = self.active_tab_mut();
+                    if let Some(m_id) = tab
+                        .document
+                        .parts
+                        .get(tab.selection.part_idx)
+                        .and_then(|p| p.measures.get(tab.selection.measure_idx))
+                        .map(|m| m.id)
+                    {
+                        mutated = tab.apply_transaction(ScoreTransaction::new(
+                            "Set dynamic",
+                            EditOrigin::CanvasInteraction,
+                            vec![ScoreOp::SetDynamic {
+                                measure: m_id,
+                                event: ev_id,
+                                dynamic: Some(mark),
+                            }],
+                        ));
+                    }
+                }
             }
             _ => {}
         }
