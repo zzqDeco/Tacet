@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use num_rational::Ratio;
 use tacet_ir::{
-    split_duration_into_standard_atoms, DiatonicStep, MusicalDuration, OrnamentSet, ScoreDocument,
+    split_duration_into_standard_atoms, DiatonicStep, EventKind, MusicalDuration, NoteData,
+    OrnamentSet, ScoreDocument,
 };
 
 use crate::fonts::{smufl_glyph_bbox, EngravingMetrics};
@@ -98,9 +99,55 @@ pub(super) fn size_measure(
         let key = doc.effective_key(p_idx, m_idx);
         let voice_count = measure.voices.len();
 
+        // Chronological staff-wide accidental reservation matching `layout/mod.rs`.
+        let mut shown_acc: HashMap<(usize, usize, usize), ()> = HashMap::new();
+        {
+            let mut bar_notes: Vec<(MusicalDuration, usize, usize, usize, NoteData)> = Vec::new();
+            for (v_idx, voice) in measure.voices.iter().enumerate() {
+                let mut off = Ratio::new(0, 1);
+                for (e_idx, &ev_id) in voice.events.iter().enumerate() {
+                    let Some(ev) = doc.events.get(ev_id) else {
+                        continue;
+                    };
+                    match &ev.kind {
+                        EventKind::Rest => {}
+                        EventKind::Note(n) => bar_notes.push((off, v_idx, e_idx, 0, *n)),
+                        EventKind::Chord(notes) => {
+                            for (orig_idx, n) in notes.iter().copied().enumerate() {
+                                bar_notes.push((off, v_idx, e_idx, orig_idx, n));
+                            }
+                        }
+                    }
+                    off += ev.duration;
+                }
+            }
+            bar_notes.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.3.cmp(&b.3))
+            });
+            let mut active_acc: HashMap<(DiatonicStep, i8), i8> = HashMap::new();
+            for (_off, v_idx, e_idx, orig_idx, note_data) in bar_notes {
+                let p = note_data.pitch;
+                if let Some(forced) = note_data.accidental_override {
+                    active_acc.insert((p.step, p.octave), forced);
+                    shown_acc.insert((v_idx, e_idx, orig_idx), ());
+                } else {
+                    let expected = active_acc
+                        .get(&(p.step, p.octave))
+                        .copied()
+                        .unwrap_or_else(|| key.default_alter_for_step(p.step));
+                    if p.alter != expected {
+                        active_acc.insert((p.step, p.octave), p.alter);
+                        shown_acc.insert((v_idx, e_idx, orig_idx), ());
+                    }
+                }
+            }
+        }
+
         for (v_idx, voice) in measure.voices.iter().enumerate() {
             let mut offset = Ratio::new(0, 1);
-            let mut active_acc: HashMap<(DiatonicStep, i8), i8> = HashMap::new();
             for (e_idx, &ev_id) in voice.events.iter().enumerate() {
                 let Some(ev) = doc.events.get(ev_id) else {
                     continue;
@@ -118,22 +165,29 @@ pub(super) fn size_measure(
                     left_pad += 0.85;
                 }
 
-                let mut pitches = ev.kind.pitches();
-                if !pitches.is_empty() {
-                    pitches.sort_by_key(|p| p.staff_position(clef));
-                    let (Some(first_p), Some(last_p)) = (pitches.first(), pitches.last()) else {
+                let mut sorted_notes: Vec<(usize, NoteData)> = match &ev.kind {
+                    EventKind::Rest => Vec::new(),
+                    EventKind::Note(n) => vec![(0, *n)],
+                    EventKind::Chord(notes) => notes.iter().copied().enumerate().collect(),
+                };
+                if !sorted_notes.is_empty() {
+                    sorted_notes.sort_by_key(|(_, n)| n.pitch.staff_position(clef));
+                    let (Some((_, first_n)), Some((_, last_n))) =
+                        (sorted_notes.first(), sorted_notes.last())
+                    else {
                         continue;
                     };
-                    let min_pos = first_p.staff_position(clef);
-                    let max_pos = last_p.staff_position(clef);
+                    let min_pos = first_n.pitch.staff_position(clef);
+                    let max_pos = last_n.pitch.staff_position(clef);
                     let avg_pos = (min_pos + max_pos) as f32 * 0.5;
                     let stem_up = if voice_count > 1 {
                         v_idx == 0
                     } else {
                         avg_pos < 4.0
                     };
-                    let has_second = pitches.windows(2).any(|win| {
-                        (win[1].staff_position(clef) - win[0].staff_position(clef)) == 1
+                    let has_second = sorted_notes.windows(2).any(|win| {
+                        (win[1].1.pitch.staff_position(clef) - win[0].1.pitch.staff_position(clef))
+                            == 1
                     });
                     if has_second {
                         if stem_up {
@@ -144,14 +198,9 @@ pub(super) fn size_measure(
                     }
 
                     let mut acc_positions = Vec::new();
-                    for pitch in &pitches {
-                        let expected = active_acc
-                            .get(&(pitch.step, pitch.octave))
-                            .copied()
-                            .unwrap_or_else(|| key.default_alter_for_step(pitch.step));
-                        if pitch.alter != expected {
-                            active_acc.insert((pitch.step, pitch.octave), pitch.alter);
-                            acc_positions.push(pitch.staff_position(clef));
+                    for &(orig_idx, note_data) in &sorted_notes {
+                        if shown_acc.contains_key(&(v_idx, e_idx, orig_idx)) {
+                            acc_positions.push(note_data.pitch.staff_position(clef));
                         }
                     }
                     if !acc_positions.is_empty() {

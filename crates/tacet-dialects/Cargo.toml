@@ -24,4 +24,6 @@ toml.workspace = true
 wasmi.workspace = true
 
 [dev-dependencies]
+tacet-audio.workspace = true
+tacet-engraving.workspace = true
 tacet-format.workspace = true

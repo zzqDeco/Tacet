@@ -59,8 +59,8 @@ enum AudioCommand {
         velocity: u8,
         duration_sec: f32,
     },
-    StartTimeline(Box<CompiledTimeline>),
-    Stop,
+    StartTimeline(u64, Box<CompiledTimeline>),
+    Stop(u64),
     SwapSynth(ActiveSynth),
     Shutdown,
 }
@@ -76,15 +76,33 @@ pub(crate) enum RetiredAudioPayload {
 pub(crate) struct SharedClock {
     playing: AtomicBool,
     beat_bits: AtomicU64,
+    epoch: AtomicU64,
     pub(crate) metronome: AtomicBool,
     stream_error: AtomicBool,
     adapter_fault: AtomicBool,
 }
 
 impl SharedClock {
+    fn next_epoch(&self) -> u64 {
+        self.epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn current_epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
     fn set(&self, playing: bool, beat: f64) {
         self.beat_bits.store(beat.to_bits(), Ordering::Relaxed);
         self.playing.store(playing, Ordering::Release);
+    }
+
+    fn set_if_epoch(&self, expected_epoch: u64, playing: bool, beat: f64) {
+        if self.epoch.load(Ordering::Acquire) == expected_epoch {
+            self.beat_bits.store(beat.to_bits(), Ordering::Relaxed);
+            if self.epoch.load(Ordering::Acquire) == expected_epoch {
+                self.playing.store(playing, Ordering::Release);
+            }
+        }
     }
 
     pub(crate) fn mark_stream_error(&self) -> bool {
@@ -157,6 +175,7 @@ pub(crate) struct AudioKernel {
     /// whenever an external TSP adapter process crashes or times out mid-playback.
     fallback_builtin: Option<ActiveSynth>,
     pub(crate) timeline: Option<Box<CompiledTimeline>>,
+    timeline_epoch: u64,
     next_event_idx: usize,
     next_cc_idx: usize,
     current_beat: f64,
@@ -195,6 +214,7 @@ impl AudioKernel {
             synth: ActiveSynth::new_builtin(sample_rate),
             fallback_builtin: Some(ActiveSynth::new_builtin(sample_rate)),
             timeline: None,
+            timeline_epoch: 0,
             next_event_idx: 0,
             next_cc_idx: 0,
             current_beat: 0.0,
@@ -254,10 +274,17 @@ impl AudioKernel {
     }
 
     pub(crate) fn start_timeline(&mut self, tl: CompiledTimeline) {
-        self.start_timeline_boxed(Box::new(tl));
+        let epoch = self.clock.next_epoch();
+        self.start_timeline_boxed(epoch, Box::new(tl));
     }
 
-    pub(crate) fn start_timeline_boxed(&mut self, tl: Box<CompiledTimeline>) {
+    pub(crate) fn start_timeline_boxed(&mut self, epoch: u64, tl: Box<CompiledTimeline>) {
+        if self.clock.current_epoch() != epoch {
+            self.retire_timeline(Some(tl));
+            self.retire_timeline(None);
+            return;
+        }
+        self.timeline_epoch = epoch;
         self.synth.all_notes_off();
         self.emit_midi_out(MidiOutMsg::AllNotesOff);
         self.active_note_offs_len = 0;
@@ -269,7 +296,7 @@ impl AudioKernel {
         self.click_events.clear();
         self.next_event_idx = 0;
         self.next_cc_idx = 0;
-        self.clock.set(true, tl.start_beat);
+        self.clock.set_if_epoch(epoch, true, tl.start_beat);
         self.retire_timeline(Some(tl));
     }
 
@@ -346,18 +373,23 @@ impl AudioKernel {
                 } => {
                     self.trigger_preview_note(channel, program, midi, velocity, duration_sec);
                 }
-                AudioCommand::StartTimeline(tl) => {
-                    self.start_timeline_boxed(tl);
+                AudioCommand::StartTimeline(epoch, tl) => {
+                    self.start_timeline_boxed(epoch, tl);
                 }
-                AudioCommand::Stop => {
-                    self.retire_timeline(None);
-                    self.active_note_offs_len = 0;
-                    self.preview_note_offs_len = 0;
-                    self.last_click_key = None;
-                    self.synth.all_notes_off();
-                    self.emit_midi_out(MidiOutMsg::AllNotesOff);
-                    self.clock
-                        .set(false, self.clock.snapshot().current_quarter_beat);
+                AudioCommand::Stop(stop_epoch) => {
+                    if self.clock.current_epoch() == stop_epoch {
+                        self.retire_timeline(None);
+                        self.active_note_offs_len = 0;
+                        self.preview_note_offs_len = 0;
+                        self.last_click_key = None;
+                        self.synth.all_notes_off();
+                        self.emit_midi_out(MidiOutMsg::AllNotesOff);
+                        self.clock.set_if_epoch(
+                            stop_epoch,
+                            false,
+                            self.clock.snapshot().current_quarter_beat,
+                        );
+                    }
                 }
                 AudioCommand::SwapSynth(next_synth) => {
                     self.retire_synth(next_synth);
@@ -507,9 +539,11 @@ impl AudioKernel {
             self.last_click_key = None;
             self.synth.all_notes_off();
             self.emit_midi_out(MidiOutMsg::AllNotesOff);
-            self.clock.set(false, tl_start);
+            self.clock
+                .set_if_epoch(self.timeline_epoch, false, tl_start);
         } else {
-            self.clock.set(true, score_beat);
+            self.clock
+                .set_if_epoch(self.timeline_epoch, true, score_beat);
         }
     }
 
@@ -771,15 +805,17 @@ impl AudioEngine {
     /// Compiles and starts playback of `doc` from `start_measure_idx`.
     pub fn play_score(&self, doc: &ScoreDocument, start_measure_idx: usize) {
         let timeline = compile_score_timeline(doc, start_measure_idx);
+        let epoch = self.clock.next_epoch();
         self.clock.set(true, timeline.start_beat);
-        self.send_command(AudioCommand::StartTimeline(Box::new(timeline)));
+        self.send_command(AudioCommand::StartTimeline(epoch, Box::new(timeline)));
     }
 
     /// Stops active score playback and releases all voices.
     pub fn stop(&self) {
+        let epoch = self.clock.next_epoch();
         let beat = self.clock.snapshot().current_quarter_beat;
         self.clock.set(false, beat);
-        self.send_command(AudioCommand::Stop);
+        self.send_command(AudioCommand::Stop(epoch));
     }
 
     /// Spawns and hot-swaps an external `TSP v1` synthesizer adapter onto the audio thread

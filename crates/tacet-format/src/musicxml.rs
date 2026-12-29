@@ -327,6 +327,77 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                 }
             }
 
+            // Chronological staff-wide accidental visibility pre-pass for `<accidental>` export,
+            // matching standard CMN (Verovio / Gould) and `tacet-engraving`.
+            let mut shown_acc: std::collections::HashMap<(usize, usize, usize), i8> =
+                std::collections::HashMap::new();
+            {
+                let eff_key = doc.effective_key(p_idx, m_idx);
+                let mut bar_notes: Vec<(Ratio<u32>, usize, usize, usize, NoteData, bool)> =
+                    Vec::new();
+                for (v_idx, voice) in measure.voices.iter().enumerate() {
+                    let mut off = Ratio::new(0, 1);
+                    for (e_idx, &ev_id) in voice.events.iter().enumerate() {
+                        let Some(ev) = doc.events.get(ev_id) else {
+                            continue;
+                        };
+                        match &ev.kind {
+                            EventKind::Rest => {}
+                            EventKind::Note(n) => {
+                                bar_notes.push((off, v_idx, e_idx, 0, *n, ev.is_note_tied(0)));
+                            }
+                            EventKind::Chord(notes) => {
+                                for (orig_idx, n) in notes.iter().copied().enumerate() {
+                                    bar_notes.push((
+                                        off,
+                                        v_idx,
+                                        e_idx,
+                                        orig_idx,
+                                        n,
+                                        ev.is_note_tied(orig_idx),
+                                    ));
+                                }
+                            }
+                        }
+                        off += ev.duration;
+                    }
+                }
+                bar_notes.sort_by(|a, b| {
+                    a.0.cmp(&b.0)
+                        .then_with(|| a.1.cmp(&b.1))
+                        .then_with(|| a.2.cmp(&b.2))
+                        .then_with(|| a.3.cmp(&b.3))
+                });
+                let mut active_acc: std::collections::HashMap<(DiatonicStep, i8), i8> =
+                    std::collections::HashMap::new();
+                let mut active_ties: std::collections::HashSet<(usize, u8)> = active_tie_stops
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(vi, s)| s.iter().map(move |&m| (vi, m)))
+                    .collect();
+                for (_off, v_idx, e_idx, orig_idx, note_data, tied_out) in bar_notes {
+                    let p = note_data.pitch;
+                    let midi = p.to_midi();
+                    let was_tied_in = active_ties.remove(&(v_idx, midi));
+                    if let Some(forced) = note_data.accidental_override {
+                        active_acc.insert((p.step, p.octave), forced);
+                        shown_acc.insert((v_idx, e_idx, orig_idx), forced);
+                    } else if !was_tied_in {
+                        let expected = active_acc
+                            .get(&(p.step, p.octave))
+                            .copied()
+                            .unwrap_or_else(|| eff_key.default_alter_for_step(p.step));
+                        if p.alter != expected {
+                            active_acc.insert((p.step, p.octave), p.alter);
+                            shown_acc.insert((v_idx, e_idx, orig_idx), p.alter);
+                        }
+                    }
+                    if tied_out {
+                        active_ties.insert((v_idx, midi));
+                    }
+                }
+            }
+
             let mut voice_cursor_divs: i64 = 0;
             for (v_idx, voice) in measure.voices.iter().enumerate() {
                 if v_idx > 0 && voice_cursor_divs > 0 {
@@ -436,6 +507,16 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                             let _ = writeln!(out, "        <type>{xml_type}</type>");
                             for _ in 0..dots {
                                 let _ = writeln!(out, "        <dot/>");
+                            }
+                            if let Some(&acc_alter) = shown_acc.get(&(v_idx, e_idx, note_idx)) {
+                                let acc_str = match acc_alter {
+                                    -2 => "flat-flat",
+                                    -1 => "flat",
+                                    0 => "natural",
+                                    1 => "sharp",
+                                    _ => "double-sharp",
+                                };
+                                let _ = writeln!(out, "        <accidental>{acc_str}</accidental>");
                             }
                             if let Some((actual, normal)) = tuplet_opt {
                                 let _ = writeln!(
@@ -1772,12 +1853,12 @@ fn child_text(node: Node<'_, '_>, tag: &str) -> Option<String> {
 }
 
 fn split_chord_symbol(label: &str) -> (char, i8, &'static str) {
-    let mut chars = label.chars();
-    let root = chars
-        .next()
-        .filter(|c| c.is_ascii_alphabetic())
-        .map(|c| c.to_ascii_uppercase())
-        .unwrap_or('C');
+    let mut chars = label.trim().chars();
+    let first = chars.next().map(|c| c.to_ascii_uppercase());
+    if !matches!(first, Some('A'..='G')) {
+        return ('C', 0, "none");
+    }
+    let root = first.unwrap_or('C');
     let mut rest = chars.as_str();
     let alter = if let Some(r) = rest.strip_prefix('#').or_else(|| rest.strip_prefix('♯')) {
         rest = r;

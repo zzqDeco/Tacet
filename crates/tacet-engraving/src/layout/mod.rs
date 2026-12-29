@@ -10,7 +10,7 @@ use num_rational::Ratio;
 use smufl::Glyph;
 use tacet_ir::{
     decompose_duration, decompose_tuplet, duration_to_quarters, ArticulationSet, DiatonicStep,
-    DynamicMark, EventId, EventKind, MusicalDuration, NavigationMark, OrnamentSet, Pitch,
+    DynamicMark, EventId, EventKind, MusicalDuration, NavigationMark, NoteData, OrnamentSet, Pitch,
     ScoreDocument, SlurRole, SpannerKind,
 };
 
@@ -756,9 +756,73 @@ fn build_system(
             let mut pending_fermatas: Vec<PendingFermata> = Vec::new();
             let mut v0_note_positions: HashMap<MusicalDuration, Vec<i32>> = HashMap::new();
 
+            // Chronological staff-wide accidental visibility pre-pass across all voices in this
+            // measure, honoring `accidental_override` and suppressing redundant accidentals on
+            // mid-system cross-barline tied continuation noteheads (Gould / Verovio / music21).
+            let mut shown_accidental: HashMap<(usize, usize, usize), i8> = HashMap::new();
+            {
+                let mut bar_notes: Vec<(MusicalDuration, usize, usize, usize, NoteData, bool)> =
+                    Vec::new();
+                for (v_idx, voice) in measure.voices.iter().enumerate() {
+                    let mut off = Ratio::new(0, 1);
+                    for (e_idx, &ev_id) in voice.events.iter().enumerate() {
+                        let Some(ev) = doc.events.get(ev_id) else {
+                            continue;
+                        };
+                        match &ev.kind {
+                            EventKind::Rest => {}
+                            EventKind::Note(n) => {
+                                bar_notes.push((off, v_idx, e_idx, 0, *n, ev.is_note_tied(0)));
+                            }
+                            EventKind::Chord(notes) => {
+                                for (orig_idx, n) in notes.iter().copied().enumerate() {
+                                    bar_notes.push((
+                                        off,
+                                        v_idx,
+                                        e_idx,
+                                        orig_idx,
+                                        n,
+                                        ev.is_note_tied(orig_idx),
+                                    ));
+                                }
+                            }
+                        }
+                        off += ev.duration;
+                    }
+                }
+                bar_notes.sort_by(|a, b| {
+                    a.0.cmp(&b.0)
+                        .then_with(|| a.1.cmp(&b.1))
+                        .then_with(|| a.2.cmp(&b.2))
+                        .then_with(|| a.3.cmp(&b.3))
+                });
+                let mut active_acc: HashMap<(DiatonicStep, i8), i8> = HashMap::new();
+                let mut active_ties: HashSet<(usize, u8)> = open_ties.keys().copied().collect();
+                for (_off, v_idx, e_idx, orig_idx, note_data, tied_out) in bar_notes {
+                    let pitch = note_data.pitch;
+                    let midi = pitch.to_midi();
+                    let was_tied_in = active_ties.remove(&(v_idx, midi));
+                    if let Some(forced) = note_data.accidental_override {
+                        active_acc.insert((pitch.step, pitch.octave), forced);
+                        shown_accidental.insert((v_idx, e_idx, orig_idx), forced);
+                    } else if !was_tied_in {
+                        let expected = active_acc
+                            .get(&(pitch.step, pitch.octave))
+                            .copied()
+                            .unwrap_or_else(|| key.default_alter_for_step(pitch.step));
+                        if pitch.alter != expected {
+                            active_acc.insert((pitch.step, pitch.octave), pitch.alter);
+                            shown_accidental.insert((v_idx, e_idx, orig_idx), pitch.alter);
+                        }
+                    }
+                    if tied_out {
+                        active_ties.insert((v_idx, midi));
+                    }
+                }
+            }
+
             for (v_idx, voice) in measure.voices.iter().enumerate() {
                 let mut offset = Ratio::new(0, 1);
-                let mut active_acc: HashMap<(DiatonicStep, i8), i8> = HashMap::new();
                 let mut placed_events: Vec<PlacedNoteInfo> = Vec::new();
 
                 for (e_idx, &ev_id) in voice.events.iter().enumerate() {
@@ -854,8 +918,16 @@ fn build_system(
                             let (ottava_vis_steps, _) =
                                 doc.ottava_displacement_at(p_idx, m_idx, offset);
                             let vis_pos = |p: Pitch| p.staff_position(clef) + ottava_vis_steps;
-                            let mut pitches: Vec<Pitch> = ev.kind.pitches();
-                            pitches.sort_by_key(|p| vis_pos(*p));
+                            let mut sorted_notes: Vec<(usize, NoteData)> = match &ev.kind {
+                                EventKind::Rest => Vec::new(),
+                                EventKind::Note(n) => vec![(0, *n)],
+                                EventKind::Chord(notes) => {
+                                    notes.iter().copied().enumerate().collect()
+                                }
+                            };
+                            sorted_notes.sort_by_key(|(_, n)| vis_pos(n.pitch));
+                            let pitches: Vec<Pitch> =
+                                sorted_notes.iter().map(|(_, n)| n.pitch).collect();
 
                             let head_glyph = match base_denom {
                                 1 => Glyph::NoteheadWhole,
@@ -947,17 +1019,15 @@ fn build_system(
                                 head_xs.push(hx);
                             }
 
-                            // Collect & stagger all explicit accidentals in this chord.
+                            // Collect & stagger all explicit accidentals in this chord (from the
+                            // chronological staff-wide accidental pre-pass).
                             let mut needed_accs: Vec<(i32, i8)> = Vec::new();
-                            for pitch in &pitches {
-                                let pos = vis_pos(*pitch);
-                                let expected = active_acc
-                                    .get(&(pitch.step, pitch.octave))
-                                    .copied()
-                                    .unwrap_or_else(|| key.default_alter_for_step(pitch.step));
-                                if pitch.alter != expected {
-                                    active_acc.insert((pitch.step, pitch.octave), pitch.alter);
-                                    needed_accs.push((pos, pitch.alter));
+                            for &(orig_idx, note_data) in &sorted_notes {
+                                if let Some(&alter) =
+                                    shown_accidental.get(&(v_idx, e_idx, orig_idx))
+                                {
+                                    let pos = vis_pos(note_data.pitch);
+                                    needed_accs.push((pos, alter));
                                 }
                             }
                             let mut leftmost_x = min_head_x;
@@ -1158,11 +1228,13 @@ fn build_system(
                                 v_idx,
                             );
 
-                            // Per-pitch tie handling (supports single notes & multi-note chords cleanly).
-                            let pitch_count = pitches.len();
-                            for (k, pitch) in pitches.iter().enumerate() {
+                            // Per-pitch tie handling (supports single notes & multi-note chords cleanly,
+                            // indexing original chord note indices and honoring 8va/8vb staff shift).
+                            let pitch_count = sorted_notes.len();
+                            for (k, &(orig_idx, note_data)) in sorted_notes.iter().enumerate() {
+                                let pitch = note_data.pitch;
                                 let midi = pitch.to_midi();
-                                let py = staff_pos_to_y(0.0, pitch.staff_position(clef));
+                                let py = staff_pos_to_y(0.0, vis_pos(pitch));
                                 let arch_down = if pitch_count > 1 {
                                     k < pitch_count / 2
                                 } else {
@@ -1179,7 +1251,7 @@ fn build_system(
                                         Some(ev_id),
                                     ));
                                 }
-                                if ev.is_note_tied(k) {
+                                if ev.is_note_tied(orig_idx) {
                                     let start_y = if arch_down { py + 0.45 } else { py - 0.45 };
                                     open_ties.insert(
                                         (v_idx, midi),

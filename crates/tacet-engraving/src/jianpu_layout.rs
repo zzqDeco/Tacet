@@ -439,12 +439,14 @@ fn draw_jianpu_measure_content(
     let clef = doc.effective_clef(p_idx, m_idx);
 
     if draw_chords {
+        let max_notes = max_jianpu_chord_notes(doc, m_idx..(m_idx + 1));
+        let chord_y = base_y - (max_notes.saturating_sub(1) as f32) * 1.72 - 2.4;
         for (c_idx, chord) in measure.chords.iter().enumerate() {
             let frac = (duration_to_quarters(chord.beat_offset) / m_dur_q).clamp(0.0, 0.92) as f32;
             let cx = content_x + frac * content_w;
             let cw = estimate_text_width_sp(&chord.text, 1.25).max(1.4);
             primitives.push(DrawPrimitive::TextLabel {
-                pos_sp: PointSp::new(cx, base_y - 2.3),
+                pos_sp: PointSp::new(cx, chord_y),
                 text: chord.text.clone(),
                 size_sp: 1.25,
                 bold: true,
@@ -452,7 +454,7 @@ fn draw_jianpu_measure_content(
                 role: ColorRole::ChordSymbol,
             });
             hit_regions.push((
-                RectSp::new(cx - 0.1, base_y - 3.6, cw + 0.2, 1.5),
+                RectSp::new(cx - 0.1, chord_y - 1.3, cw + 0.2, 1.5),
                 HitTarget::ChordSymbol {
                     part_idx: p_idx,
                     measure_idx: m_idx,
