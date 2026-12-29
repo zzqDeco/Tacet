@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     point, px, App, Entity, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, PlatformInput, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Window,
 };
 
 use tacet_engraving::{audit_engraved_score, engrave_score, visual_digest};
@@ -2667,14 +2667,184 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     );
                     let _ = fs::remove_dir_all(&proj_dir);
 
-                    println!(
-                        "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher verified",
-                        env!("CARGO_PKG_VERSION")
-                    );
-                    cx.quit();
+                    // Stage 25 setup: ensure at least 3 unpinned tabs in Pane 0 and repaint so
+                    // real tab pill bounds are captured for live mouse drag-reorder verification.
+                    studio.update(cx, |s, cx| {
+                        s.focus_mode = false;
+                        let pinned_ids: Vec<u64> = s
+                            .tabs
+                            .iter()
+                            .filter(|t| t.is_pinned)
+                            .map(|t| t.id)
+                            .collect();
+                        for pid in pinned_ids {
+                            s.toggle_pin_tab(pid, window, cx);
+                        }
+                        while s.tabs.len() < 3 {
+                            s.new_blank_tab(window, cx);
+                        }
+                    });
+                    window.refresh();
                 })
-                .unwrap_or_else(|e| fail(format!("stage 20 verify & quit error: {e}")));
+                .unwrap_or_else(|e| fail(format!("stage 20-24 verify & stage 25 setup error: {e}")));
             }
+            wait_ui_test_frames(cx, 2).await;
+
+            // Stage 25: Real-window live mouse tab drag-reordering (horizontal midpoint swap with
+            // vertical cursor drift tolerance into breadcrumbs, plus reverse drag back).
+            let stage25_ids_b0 = cx.update(|window, cx| {
+                let (id0, id1, id2, b0, b1, b2) = {
+                    let s = studio.read(cx);
+                    assert_cond(
+                        s.tabs.len() >= 3,
+                        "stage 25 requires at least 3 open tabs",
+                    );
+                    let id0 = s.tabs[0].id;
+                    let id1 = s.tabs[1].id;
+                    let id2 = s.tabs[2].id;
+                    let map = s.tab_pill_bounds.lock().expect("stage 25 tab_pill_bounds lock");
+                    let b0 = map
+                        .get(&id0)
+                        .map(|&(_, b)| b)
+                        .unwrap_or_else(|| fail("stage 25 missing rendered bounds for tab 0"));
+                    let b1 = map
+                        .get(&id1)
+                        .map(|&(_, b)| b)
+                        .unwrap_or_else(|| fail("stage 25 missing rendered bounds for tab 1"));
+                    let b2 = map
+                        .get(&id2)
+                        .map(|&(_, b)| b)
+                        .unwrap_or_else(|| fail("stage 25 missing rendered bounds for tab 2"));
+                    (id0, id1, id2, b0, b1, b2)
+                };
+                assert_cond(
+                    b0.origin.x < b1.origin.x && b1.origin.x < b2.origin.x,
+                    format!("stage 25 tab pill bounds must be strictly left-to-right: b0={b0:?}, b1={b1:?}, b2={b2:?}"),
+                );
+
+                // Drag Tab 0 right across Tab 1 and Tab 2 while drifting +18px vertically into breadcrumbs!
+                let p_start = b0.center();
+                let p_mid = point(b1.center().x + px(12.0), b1.center().y + px(18.0));
+                let p_end = point(b2.center().x + px(16.0), b2.center().y + px(18.0));
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: p_start,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: p_mid,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: p_end,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: p_end,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+
+                let order_after_right: Vec<u64> = studio
+                    .read(cx)
+                    .tabs
+                    .iter()
+                    .take(3)
+                    .map(|t| t.id)
+                    .collect();
+                assert_cond(
+                    order_after_right == vec![id1, id2, id0]
+                        && studio.read(cx).tab_drag.is_none(),
+                    format!(
+                        "stage 25 dragging tab 0 right past tab 2 must yield [{id1}, {id2}, {id0}], got {order_after_right:?}"
+                    ),
+                );
+                window.refresh();
+                (id0, id1, id2, b0)
+            })
+            .unwrap_or_else(|e| fail(format!("stage 25 forward drag error: {e}")));
+            wait_ui_test_frames(cx, 2).await;
+
+            // Stage 25B: Drag id0 (now rendered in the rightmost slot) back left to slot 0!
+            cx.update(|window, cx| {
+                let (id0, id1, id2, b0) = stage25_ids_b0;
+                let id0_new_bounds = studio
+                    .read(cx)
+                    .tab_pill_bounds
+                    .lock()
+                    .expect("stage 25 lock 2")
+                    .get(&id0)
+                    .map(|&(_, b)| b)
+                    .unwrap_or_else(|| fail("stage 25 missing updated bounds for id0"));
+                let p_back_start = id0_new_bounds.center();
+                let p_back_end = point(b0.origin.x + px(6.0), b0.center().y);
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: p_back_start,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: p_back_end,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: p_back_end,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+
+                let order_after_left: Vec<u64> = studio
+                    .read(cx)
+                    .tabs
+                    .iter()
+                    .take(3)
+                    .map(|t| t.id)
+                    .collect();
+                assert_cond(
+                    order_after_left == vec![id0, id1, id2]
+                        && studio.read(cx).tab_drag.is_none(),
+                    format!(
+                        "stage 25 dragging id0 back left must restore [{id0}, {id1}, {id2}], got {order_after_left:?}"
+                    ),
+                );
+
+                println!(
+                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher + Stage 25 Live Tab Drag-Reorder verified",
+                    env!("CARGO_PKG_VERSION")
+                );
+                cx.quit();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 25 live tab drag error: {e}")));
         })
         .detach();
 }

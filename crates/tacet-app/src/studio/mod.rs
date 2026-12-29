@@ -113,6 +113,8 @@ pub(crate) fn compute_playback_follow_target_y(
     None
 }
 
+pub(crate) type TabPillBoundsMap = Arc<Mutex<HashMap<u64, (usize, Bounds<Pixels>)>>>;
+
 /// Top-level minimalist multi-tab Tacet GPUI Studio Editor View.
 pub struct TacetStudio {
     pub(crate) canvas_focus: FocusHandle,
@@ -123,6 +125,9 @@ pub struct TacetStudio {
     pub(crate) tab_strip_scroll_handle: ScrollHandle,
     pub(crate) hovered_tab_id: Option<u64>,
     pub(crate) tab_drag_over: Option<(u64, bool)>,
+    pub(crate) tab_drag: Option<tabs_ui::ActiveTabDrag>,
+    pub(crate) tab_pill_bounds: TabPillBoundsMap,
+    pub(crate) tab_bar_bounds: Arc<Mutex<[Option<Bounds<Pixels>>; 2]>>,
     pub(crate) tab_context_menu: Option<tabs_ui::TabContextMenuState>,
     pub(crate) tab_overflow_open: Option<usize>,
     pub(crate) closed_tabs: Vec<tabs_ui::ClosedTabEntry>,
@@ -517,6 +522,9 @@ impl TacetStudio {
             tab_strip_scroll_handle: ScrollHandle::new(),
             hovered_tab_id: None,
             tab_drag_over: None,
+            tab_drag: None,
+            tab_pill_bounds: Arc::new(Mutex::new(HashMap::new())),
+            tab_bar_bounds: Arc::new(Mutex::new([None, None])),
             tab_context_menu: None,
             tab_overflow_open: None,
             closed_tabs: Vec::new(),
@@ -1588,6 +1596,14 @@ impl Render for TacetStudio {
         }
 
         self.save_active_tab_view_state();
+        if let Ok(mut map) = self.tab_pill_bounds.lock() {
+            map.retain(|id, _| self.tabs.iter().any(|t| t.id == *id));
+        }
+        if self.split_direction.is_none() {
+            if let Ok(mut arr) = self.tab_bar_bounds.lock() {
+                arr[1] = None;
+            }
+        }
         let palette = self.theme.palette();
         let vp_w: f32 = window.viewport_size().width.into();
         let sidebar_px = if self.sidebar_open && !self.focus_mode {
@@ -1986,7 +2002,19 @@ impl Render for TacetStudio {
             .flex_col()
             .key_context("TacetCanvas")
             .track_focus(&self.canvas_focus)
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            .on_drag_move::<tabs_ui::DraggedTab>(cx.listener(
+                |this, ev: &gpui::DragMoveEvent<tabs_ui::DraggedTab>, window, cx| {
+                    this.handle_tab_drag_move(ev.event.position, window, cx);
+                },
+            ))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if this.tab_drag.is_some() {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        this.handle_tab_drag_move(ev.position, window, cx);
+                    } else {
+                        this.finish_tab_drag(window, cx);
+                    }
+                }
                 if !this.split_dragging {
                     return;
                 }
@@ -2014,7 +2042,10 @@ impl Render for TacetStudio {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    if this.tab_drag.is_some() {
+                        this.finish_tab_drag(window, cx);
+                    }
                     if this.split_dragging {
                         this.split_dragging = false;
                         cx.notify();
