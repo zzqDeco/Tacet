@@ -9,8 +9,8 @@ mod views;
 
 pub use actions::*;
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui::{
@@ -29,9 +29,13 @@ use tacet_i18n::{bundle, Locale};
 use tacet_ir::{ArticulationSet, ScoreDocument};
 use tacet_synth_protocol::{discover_adapters, DiscoveredAdapter};
 
+use crate::autosave::AutosaveManager;
 use crate::inline_input::{Copy, Cut, InlineInputEvent, InlineTextInput, Paste, SelectAll};
 use crate::prefs::UserPreferences;
 use crate::score_canvas::{GhostNotePreview, ScoreSystemElement};
+use crate::session::{
+    restore_workspace_tabs, PersistedTabState, PersistedWindowBounds, WorkspaceSession,
+};
 use crate::tab::EditorTab;
 use crate::theme::{prefers_serif_latin, StudioTheme};
 
@@ -161,8 +165,11 @@ pub struct TacetStudio {
     pub(super) midi_out_ports: Vec<String>,
     pub(super) recorder: tacet_audio::MidiRecorder,
     pub(super) rec_start_beat: f64,
-    pub(super) autosave: crate::autosave::AutosaveManager,
+    pub(super) autosave: AutosaveManager,
     pub(super) last_autosave: std::time::Instant,
+    pub(super) last_window_bounds: Option<PersistedWindowBounds>,
+    pub(super) session_dirty: bool,
+    pub(super) last_flushed_scroll_y: f32,
     pub(crate) status_toast: String,
 }
 
@@ -318,6 +325,12 @@ impl TacetStudio {
         } else {
             discover_adapters()
         };
+        let saved_session = if launch.persist_prefs {
+            WorkspaceSession::load()
+        } else {
+            None
+        };
+
         let mut active_external_synth = None;
         let mut active_synth_label = None;
         if !launch.headless_audio {
@@ -329,11 +342,22 @@ impl TacetStudio {
                         target: prefs.synth_target.clone(),
                     };
                     if let Ok(label) = audio.load_external_synth(&spec) {
+                        let friendly = if label.trim().is_empty() {
+                            saved_session
+                                .as_ref()
+                                .and_then(|s| s.synth_label.clone())
+                                .unwrap_or_else(|| found.manifest.display_name.clone())
+                        } else {
+                            label
+                        };
                         active_external_synth = Some(spec);
-                        active_synth_label = Some(label);
+                        active_synth_label = Some(friendly);
                     }
                 }
             }
+        }
+        if let Some(ref sess) = saved_session {
+            audio.set_metronome(sess.metronome_enabled);
         }
         let midi = if launch.headless_audio {
             MidiInputBridge::new_disconnected()
@@ -350,44 +374,62 @@ impl TacetStudio {
             ports
         };
 
-        let initial_preset = if file_path.is_none() {
-            Some(SamplePreset::AutumnLeaves)
-        } else {
-            None
-        };
-        let initial_tab = EditorTab::from_document(1, initial_doc, file_path, initial_preset);
-        let autosave = crate::autosave::AutosaveManager::new(launch.persist_prefs);
-        let mut initial_tabs = vec![initial_tab];
-        let mut next_tab_id = 2u64;
-        if launch.persist_prefs {
-            for (_path, rec_doc) in autosave.recover_orphaned() {
-                let mut t = EditorTab::from_document(next_tab_id, rec_doc, None, None);
-                t.saved_fingerprint = t.current_fingerprint.wrapping_add(1);
-                initial_tabs.push(t);
-                next_tab_id += 1;
-            }
-        }
+        let autosave = AutosaveManager::new(launch.persist_prefs);
+        let restored = restore_workspace_tabs(
+            &prefs,
+            saved_session.as_ref(),
+            &autosave,
+            file_path,
+            initial_doc,
+            locale,
+        );
 
-        let initial_ribbon = authoring_mode != AuthoringMode::VimStep;
+        let restored_px_per_sp = saved_session
+            .as_ref()
+            .map(|s| s.px_per_sp)
+            .filter(|v| v.is_finite() && *v >= 7.0)
+            .map(|v| v.clamp(7.0, 22.0))
+            .unwrap_or(11.5);
+        let restored_page_view = saved_session.as_ref().is_some_and(|s| s.page_view_mode);
+        let restored_source_view = saved_session
+            .as_ref()
+            .is_some_and(|s| s.source_view_mode && !s.page_view_mode);
+        let restored_concert_pitch = saved_session.as_ref().is_some_and(|s| s.concert_pitch_mode);
+        let restored_focus_mode = saved_session.as_ref().is_some_and(|s| s.focus_mode);
+        let restored_lyrics_mode = authoring_mode != AuthoringMode::VimStep
+            && saved_session.as_ref().is_some_and(|s| s.lyrics_mode);
+        let restored_lyric_verse = saved_session
+            .as_ref()
+            .map(|s| s.active_lyric_verse.max(1))
+            .unwrap_or(1);
+        let initial_ribbon = if authoring_mode == AuthoringMode::VimStep {
+            false
+        } else {
+            saved_session
+                .as_ref()
+                .map(|s| s.ribbon_open)
+                .unwrap_or(true)
+        };
+
         let mut studio = Self {
             canvas_focus: cx.focus_handle(),
-            tabs: initial_tabs,
-            active_tab_idx: 0,
-            next_tab_id,
-            next_untitled_num: 1,
+            tabs: restored.tabs,
+            active_tab_idx: restored.active_tab_idx,
+            next_tab_id: restored.next_tab_id,
+            next_untitled_num: restored.next_untitled_num,
             registry,
             authoring_mode,
             downstream_compensation,
             vim_controller: VimStepController::default(),
             ribbon_open: initial_ribbon,
-            lyrics_mode: false,
-            active_lyric_verse: 1,
-            source_view_mode: false,
+            lyrics_mode: restored_lyrics_mode,
+            active_lyric_verse: restored_lyric_verse,
+            source_view_mode: restored_source_view,
             source_editing_active: false,
-            page_view_mode: false,
-            concert_pitch_mode: false,
+            page_view_mode: restored_page_view,
+            concert_pitch_mode: restored_concert_pitch,
             sidebar_open,
-            focus_mode: false,
+            focus_mode: restored_focus_mode,
             about_manual_open: false,
             manual_chapter_idx: 0,
             palette_open: false,
@@ -408,7 +450,7 @@ impl TacetStudio {
             prefs,
             persist_prefs: launch.persist_prefs,
             theme,
-            px_per_sp: 11.5,
+            px_per_sp: restored_px_per_sp,
             score_scroll_handle: ScrollHandle::new(),
             pending_scroll_to_selection: false,
             playback_scroll: PlaybackAutoScrollState::default(),
@@ -423,11 +465,49 @@ impl TacetStudio {
             rec_start_beat: 0.0,
             autosave,
             last_autosave: std::time::Instant::now(),
+            last_window_bounds: Some(PersistedWindowBounds::from_gpui(window.window_bounds())),
+            session_dirty: saved_session.is_none() && launch.persist_prefs,
+            last_flushed_scroll_y: 0.0,
             status_toast: String::new(),
         };
+        for tab in &mut studio.tabs {
+            Self::clamp_tab_selection(tab);
+        }
+        let restored_scroll_y = studio.active_tab().scroll_offset_y;
+        studio
+            .score_scroll_handle
+            .set_offset(point(px(0.0), px(restored_scroll_y)));
+        studio.last_flushed_scroll_y = restored_scroll_y;
+
         studio.refresh_app_menus(cx);
-        studio.reopen_inline_session(window, cx, initial_ribbon);
+        let focus_ribbon = studio.ribbon_open
+            && !studio.source_view_mode
+            && studio.authoring_mode != AuthoringMode::VimStep;
+        if studio.lyrics_mode {
+            studio.open_lyrics_for_current_measure(window, cx, focus_ribbon);
+        } else if studio.authoring_mode != AuthoringMode::VimStep {
+            let cursor = studio.active_tab().inline_cursor_byte;
+            studio.reopen_inline_session_with_cursor(window, cx, focus_ribbon, Some(cursor));
+        }
+        if !focus_ribbon {
+            window.focus(&studio.canvas_focus, cx);
+        }
         studio.sync_window_title(window);
+
+        if launch.persist_prefs {
+            cx.observe_window_bounds(window, |this, window, _| {
+                this.last_window_bounds =
+                    Some(PersistedWindowBounds::from_gpui(window.window_bounds()));
+                this.session_dirty = true;
+            })
+            .detach();
+            cx.observe_window_activation(window, |this, window, _| {
+                if !window.is_window_active() {
+                    this.flush_workspace_session(Some(window));
+                }
+            })
+            .detach();
+        }
         studio
     }
 
@@ -467,9 +547,123 @@ impl TacetStudio {
         self.prefs.downstream_compensation = self.downstream_compensation;
         self.prefs.sidebar_open = self.sidebar_open;
         self.prefs.notation_view = self.notation_view.pref_key().to_owned();
+        self.session_dirty = true;
         if self.persist_prefs {
             self.prefs.save();
         }
+    }
+
+    pub(super) fn save_active_tab_scroll(&mut self) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let cur_y = f32::from(self.score_scroll_handle.offset().y);
+        if cur_y.is_finite() {
+            self.active_tab_mut().scroll_offset_y = cur_y.min(0.0);
+        }
+    }
+
+    /// Serializes preferences, full workspace session, and hot-exit autosave snapshots atomically.
+    pub(crate) fn save_workspace_state_to(
+        &mut self,
+        prefs_path: &Path,
+        session_path: &Path,
+        autosave: &AutosaveManager,
+        window: Option<&Window>,
+    ) -> std::io::Result<()> {
+        self.prefs.locale = Some(self.locale);
+        self.prefs.theme = self.theme.pref_key().to_owned();
+        self.prefs.authoring_mode = self.authoring_mode.pref_key().to_owned();
+        self.prefs.downstream_compensation = self.downstream_compensation;
+        self.prefs.sidebar_open = self.sidebar_open;
+        self.prefs.notation_view = self.notation_view.pref_key().to_owned();
+
+        self.save_active_tab_scroll();
+        if let Some(w) = window {
+            self.last_window_bounds = Some(PersistedWindowBounds::from_gpui(w.window_bounds()));
+        }
+
+        let mut kept_snapshot_ids = HashSet::new();
+        let mut persisted_tabs = Vec::with_capacity(self.tabs.len());
+        for tab in &mut self.tabs {
+            let dirty = tab.is_dirty();
+            let needs_snapshot = dirty || tab.file_path.is_none();
+            let mut has_snapshot = false;
+            if needs_snapshot {
+                let already_fresh = tab.last_snapshotted_fingerprint
+                    == Some(tab.current_fingerprint)
+                    && autosave.has_snapshot(tab.id);
+                if already_fresh || autosave.save_snapshot(tab.id, &tab.document).is_ok() {
+                    tab.last_snapshotted_fingerprint = Some(tab.current_fingerprint);
+                    kept_snapshot_ids.insert(tab.id);
+                    has_snapshot = true;
+                }
+            } else {
+                autosave.remove_snapshot(tab.id);
+                tab.last_snapshotted_fingerprint = None;
+            }
+            persisted_tabs.push(PersistedTabState {
+                tab_id: tab.id,
+                file_path: tab.file_path.clone(),
+                untitled_num: tab.untitled_num,
+                active_preset: tab.active_preset.map(|p| p.pref_key().to_owned()),
+                is_dirty: dirty,
+                has_snapshot,
+                part_idx: tab.selection.part_idx,
+                measure_idx: tab.selection.measure_idx,
+                voice_idx: tab.selection.voice_idx,
+                event_idx: tab.selection.event_idx,
+                range_anchor: tab.range_anchor,
+                inline_cursor_byte: tab.inline_cursor_byte,
+                focused_part_idx: tab.focused_part_idx,
+                scroll_offset_y: tab.scroll_offset_y,
+            });
+        }
+        autosave.retain_only(&kept_snapshot_ids);
+
+        let session = WorkspaceSession {
+            version: 1,
+            window_bounds: self.last_window_bounds.clone(),
+            tabs: persisted_tabs,
+            active_tab_idx: self.active_tab_idx.min(self.tabs.len().saturating_sub(1)),
+            next_tab_id: self.next_tab_id,
+            next_untitled_num: self.next_untitled_num,
+            px_per_sp: self.px_per_sp,
+            page_view_mode: self.page_view_mode,
+            source_view_mode: self.source_view_mode,
+            concert_pitch_mode: self.concert_pitch_mode,
+            focus_mode: self.focus_mode,
+            ribbon_open: self.ribbon_open,
+            lyrics_mode: self.lyrics_mode,
+            active_lyric_verse: self.active_lyric_verse.max(1),
+            metronome_enabled: self.audio.metronome_enabled(),
+            synth_label: self.active_synth_label.clone(),
+        };
+
+        self.prefs.save_to(prefs_path)?;
+        session.save_to(session_path)?;
+        self.session_dirty = false;
+        self.last_flushed_scroll_y = self
+            .tabs
+            .get(self.active_tab_idx)
+            .map(|t| t.scroll_offset_y)
+            .unwrap_or(0.0);
+        Ok(())
+    }
+
+    /// Flushes the complete workspace session to default OS paths when persistence is enabled.
+    pub(crate) fn flush_workspace_session(&mut self, window: Option<&Window>) {
+        if !self.persist_prefs {
+            return;
+        }
+        let (Some(prefs_path), Some(session_path)) = (
+            UserPreferences::default_path(),
+            WorkspaceSession::default_path(),
+        ) else {
+            return;
+        };
+        let autosave = self.autosave.clone();
+        let _ = self.save_workspace_state_to(&prefs_path, &session_path, &autosave, window);
     }
 
     pub(super) fn sync_window_title(&self, window: &mut Window) {
@@ -510,6 +704,7 @@ impl TacetStudio {
     }
 
     pub(super) fn sync_after_mutation(&mut self, window: &mut Window) {
+        self.session_dirty = true;
         self.sync_window_title(window);
     }
 
@@ -671,14 +866,18 @@ impl TacetStudio {
         pages
     }
 
-    pub(super) fn clamp_active_selection(&mut self) {
-        let tab = self.active_tab_mut();
+    pub(super) fn clamp_tab_selection(tab: &mut EditorTab) {
         let max_p = tab.document.parts.len().saturating_sub(1);
         tab.selection.part_idx = tab.selection.part_idx.min(max_p);
         let max_m = tab.document.measure_count().saturating_sub(1);
         tab.selection.measure_idx = tab.selection.measure_idx.min(max_m);
         if let Some(anchor) = tab.range_anchor {
             tab.range_anchor = Some(anchor.min(max_m));
+        }
+        if let Some(focused) = tab.focused_part_idx {
+            if focused >= tab.document.parts.len() {
+                tab.focused_part_idx = None;
+            }
         }
         if let Some(m) = tab
             .document
@@ -703,6 +902,10 @@ impl TacetStudio {
                 }
             }
         }
+    }
+
+    pub(super) fn clamp_active_selection(&mut self) {
+        Self::clamp_tab_selection(self.active_tab_mut());
     }
 
     pub(super) fn refresh_inline_ribbon(
@@ -1912,6 +2115,7 @@ impl Render for TacetStudio {
                 cx.listener(|this, _: &ToggleLyricsRibbonAction, window, cx| {
                     this.lyrics_mode = !this.lyrics_mode;
                     this.ribbon_open = true;
+                    this.session_dirty = true;
                     this.refresh_app_menus(cx);
                     if this.lyrics_mode {
                         this.open_lyrics_for_current_measure(window, cx, true);
@@ -1991,6 +2195,7 @@ impl Render for TacetStudio {
             .on_action(cx.listener(|this, _: &ToggleMetronomeAction, _, cx| {
                 let next = !this.audio.metronome_enabled();
                 this.audio.set_metronome(next);
+                this.session_dirty = true;
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))
@@ -2127,6 +2332,7 @@ impl Render for TacetStudio {
                 if this.page_view_mode {
                     this.source_view_mode = false;
                 }
+                this.session_dirty = true;
                 this.clear_system_origins();
                 this.refresh_app_menus(cx);
                 cx.notify();
@@ -2325,14 +2531,17 @@ impl Render for TacetStudio {
             )
             .on_action(cx.listener(|this, _: &ToggleFocusModeAction, _, cx| {
                 this.focus_mode = !this.focus_mode;
+                this.session_dirty = true;
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleSourceView, window, cx| {
                 this.toggle_source_view(window, cx);
+                this.session_dirty = true;
             }))
             .on_action(cx.listener(|this, _: &ToggleConcertPitchAction, _, cx| {
                 this.concert_pitch_mode = !this.concert_pitch_mode;
+                this.session_dirty = true;
                 this.refresh_app_menus(cx);
                 cx.notify();
             }))
@@ -2342,14 +2551,17 @@ impl Render for TacetStudio {
             }))
             .on_action(cx.listener(|this, _: &ZoomInAction, _, cx| {
                 this.px_per_sp = (this.px_per_sp + 1.5).min(22.0);
+                this.session_dirty = true;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ZoomOutAction, _, cx| {
                 this.px_per_sp = (this.px_per_sp - 1.5).max(7.0);
+                this.session_dirty = true;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ZoomResetAction, _, cx| {
                 this.px_per_sp = 11.5;
+                this.session_dirty = true;
                 cx.notify();
             }))
             // Pure Tab Strip (hidden in Focus Mode; ZERO editing toolbar row!)

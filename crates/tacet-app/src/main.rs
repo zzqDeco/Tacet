@@ -13,6 +13,7 @@ mod inline_input;
 mod macos_guard;
 mod prefs;
 mod score_canvas;
+mod session;
 mod studio;
 mod tab;
 mod theme;
@@ -30,6 +31,7 @@ use tacet_ir::ScoreDocument;
 
 use crate::cli::{handle_cli_args, load_score_from_path, CliAction};
 use crate::inline_input::bind_inline_input_keys;
+use crate::session::WorkspaceSession;
 use crate::studio::{bind_studio_keys, QuitApp, StudioLaunchOptions, TacetStudio};
 
 fn default_panic_log_dir() -> Option<PathBuf> {
@@ -162,13 +164,22 @@ fn main() -> anyhow::Result<()> {
         bind_studio_keys(cx);
         cx.on_action(|_: &QuitApp, cx| cx.quit());
 
-        let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
+        let window_bounds = if ui_self_test {
+            WindowBounds::Windowed(Bounds::centered(None, size(px(1360.0), px(860.0)), cx))
+        } else {
+            WorkspaceSession::load()
+                .and_then(|s| s.window_bounds)
+                .and_then(|wb| wb.to_gpui())
+                .unwrap_or_else(|| {
+                    WindowBounds::Windowed(Bounds::centered(None, size(px(1360.0), px(860.0)), cx))
+                })
+        };
         let initial_doc_for_win = initial_doc.clone();
         let open_path_for_win = open_path.clone();
 
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(window_bounds),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Tacet — WYSIWYM Score Studio".into()),
                     ..Default::default()
@@ -194,6 +205,23 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     )
                 });
+                if !ui_self_test {
+                    let studio_for_close = studio.clone();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        studio_for_close.update(cx, |s, _| {
+                            s.flush_workspace_session(Some(window));
+                        });
+                        true
+                    });
+                    let studio_for_quit = studio.downgrade();
+                    cx.on_app_quit(move |cx| {
+                        let _ = studio_for_quit.update(cx, |s, _| {
+                            s.flush_workspace_session(None);
+                        });
+                        async {}
+                    })
+                    .detach();
+                }
                 let studio_for_urls = studio.clone();
                 let url_rx = open_url_rx.clone();
                 window

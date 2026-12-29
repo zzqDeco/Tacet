@@ -358,6 +358,27 @@ pub enum SamplePreset {
     MinuetTwoPart,
 }
 
+impl SamplePreset {
+    pub fn pref_key(self) -> &'static str {
+        match self {
+            Self::BlankScore => "blank",
+            Self::AutumnLeaves => "autumn_leaves",
+            Self::OdeToJoy => "ode_to_joy",
+            Self::MinuetTwoPart => "minuet_two_part",
+        }
+    }
+
+    pub fn from_pref_key(key: &str) -> Option<Self> {
+        match key {
+            "blank" => Some(Self::BlankScore),
+            "autumn_leaves" => Some(Self::AutumnLeaves),
+            "ode_to_joy" => Some(Self::OdeToJoy),
+            "minuet_two_part" => Some(Self::MinuetTwoPart),
+            _ => None,
+        }
+    }
+}
+
 /// Active inline header field being edited directly on the score sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HeaderEditField {

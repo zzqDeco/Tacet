@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, PathPromptOptions, PromptLevel, Window};
+use gpui::{point, px, Context, PathPromptOptions, PromptLevel, Window};
 use tacet_audio::ExternalSynthSpec;
 use tacet_engraving::{engrave_score_with_view, render_to_svg};
 use tacet_format::{export_abc, to_tacet_string};
@@ -21,6 +21,7 @@ impl TacetStudio {
     // -------------------------------------------------------------------------
 
     pub(crate) fn new_blank_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_active_tab_scroll();
         self.audio.stop();
         self.header_edit = None;
         self.reset_canvas_transient_state();
@@ -32,6 +33,7 @@ impl TacetStudio {
         let tab = EditorTab::new_blank(id, num, self.locale);
         self.tabs.push(tab);
         self.active_tab_idx = self.tabs.len() - 1;
+        self.session_dirty = true;
         let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
         if should_focus {
             self.ribbon_open = true;
@@ -51,6 +53,7 @@ impl TacetStudio {
             self.new_blank_tab(window, cx);
             return;
         }
+        self.save_active_tab_scroll();
         self.audio.stop();
         self.header_edit = None;
         self.reset_canvas_transient_state();
@@ -66,6 +69,7 @@ impl TacetStudio {
         self.tabs
             .push(EditorTab::from_document(id, doc, None, Some(preset)));
         self.active_tab_idx = self.tabs.len() - 1;
+        self.session_dirty = true;
         let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
         self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
@@ -105,11 +109,16 @@ impl TacetStudio {
         if idx >= self.tabs.len() || idx == self.active_tab_idx {
             return;
         }
+        self.save_active_tab_scroll();
         self.audio.stop();
         self.header_edit = None;
         self.reset_canvas_transient_state();
         self.status_toast.clear();
         self.active_tab_idx = idx;
+        let restored_y = self.active_tab().scroll_offset_y;
+        self.score_scroll_handle
+            .set_offset(point(px(0.0), px(restored_y)));
+        self.session_dirty = true;
         let should_focus = !self.source_view_mode
             && self.ribbon_open
             && self.authoring_mode != AuthoringMode::VimStep;
@@ -174,6 +183,7 @@ impl TacetStudio {
         }
 
         let doc = load_score_from_path(&canonical)?;
+        self.save_active_tab_scroll();
         self.audio.stop();
         self.header_edit = None;
         self.reset_canvas_transient_state();
@@ -194,6 +204,7 @@ impl TacetStudio {
         let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
         self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
+        self.flush_workspace_session(Some(window));
         cx.notify();
         Ok(idx)
     }
@@ -270,9 +281,12 @@ impl TacetStudio {
         };
         Self::write_document_to_path(&self.tabs[idx].document, &target)?;
         self.tabs[idx].mark_saved(Some(target.clone()));
+        self.tabs[idx].last_snapshotted_fingerprint = None;
+        self.autosave.remove_snapshot(tab_id);
         self.prefs.record_recent_file(target.clone());
         self.save_prefs();
         self.sync_window_title(window);
+        self.flush_workspace_session(Some(window));
         let name = target
             .file_name()
             .and_then(|n| n.to_str())
@@ -528,9 +542,12 @@ impl TacetStudio {
         if idx >= self.tabs.len() {
             return;
         }
+        let closed_tab_id = self.tabs[idx].id;
+        self.autosave.remove_snapshot(closed_tab_id);
         if idx == self.active_tab_idx {
             self.audio.stop();
             self.header_edit = None;
+            self.reset_canvas_transient_state();
         }
         if self.tabs.len() == 1 {
             let id = self.next_tab_id;
@@ -547,11 +564,15 @@ impl TacetStudio {
                 self.active_tab_idx -= 1;
             }
         }
+        let restored_y = self.active_tab().scroll_offset_y;
+        self.score_scroll_handle
+            .set_offset(point(px(0.0), px(restored_y)));
         let should_focus = !self.source_view_mode
             && self.ribbon_open
             && self.authoring_mode != AuthoringMode::VimStep;
         self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
+        self.flush_workspace_session(Some(window));
         cx.notify();
     }
 
