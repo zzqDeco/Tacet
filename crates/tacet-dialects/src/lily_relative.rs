@@ -906,7 +906,8 @@ fn parse_pitch_head_ex(
         DiatonicStep::from_char(first).ok_or(DiagnosticKind::UnrecognizedNote { ch: first })?;
     let mut rest = chars.as_str();
 
-    // Parse accidental: supports both LilyPond (`isis`, `eses`, `is`, `es`) and modern (`##`, `bb`, `#`, `b`).
+    // Parse accidental: supports both LilyPond (`isis`, `eses`, `is`, `es`, plus Dutch
+    // contractions `es`/`eses` for Eb/Ebb and `as`/`ases` for Ab/Abb) and modern (`##`, `bb`, `#`, `b`).
     let mut alter: i8 = 0;
     if let Some(r) = rest.strip_prefix("isis") {
         alter = 2;
@@ -920,6 +921,12 @@ fn parse_pitch_head_ex(
     } else if let Some(r) = rest.strip_prefix("es") {
         alter = -1;
         rest = r;
+    } else if matches!(step, DiatonicStep::E | DiatonicStep::A) && rest.starts_with("ses") {
+        alter = -2;
+        rest = &rest[3..];
+    } else if matches!(step, DiatonicStep::E | DiatonicStep::A) && rest.starts_with('s') {
+        alter = -1;
+        rest = &rest[1..];
     } else if let Some(r) = rest.strip_prefix("##") {
         alter = 2;
         rest = r;

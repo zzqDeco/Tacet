@@ -1,0 +1,69 @@
+name: Nightly Combinatorial & Differential Fuzz
+
+on:
+  workflow_dispatch:
+    inputs:
+      fuzz_seeds:
+        description: "Number of random edit-transaction seeds"
+        default: "1500"
+        required: false
+      lily_phrases:
+        description: "Number of randomized GNU LilyPond phrases"
+        default: "1500"
+        required: false
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deep-fuzz:
+    name: Deep Combinatorial Edit Fuzzer & 3-Engine Differential
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ALSA dev headers and GNU LilyPond
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libasound2-dev \
+            lilypond
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Verovio & music21 reference engines
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install verovio music21
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-diff-oracle
+      - name: Run extended Rust Pairwise & Edit-Transaction Fuzzer
+        env:
+          TACET_FUZZ_SEEDS: ${{ github.event.inputs.fuzz_seeds || '1500' }}
+        run: |
+          cargo test -p tacet-dialects --test combinatorial_pairwise_and_diff -- --nocapture
+      - name: Build headless diff_probe & run extended 3-engine differential
+        env:
+          LILY_PHRASES: ${{ github.event.inputs.lily_phrases || '1500' }}
+        run: |
+          cargo build -p tacet-dialects --example diff_probe
+          python3 scripts/run_differential_oracle.py \
+            --all \
+            --lily-phrases "$LILY_PHRASES" \
+            --probe target/debug/examples/diff_probe \
+            --json-report diff-report.json
+      - name: Upload differential failure report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: differential-fuzz-report
+          path: diff-report.json
+          if-no-files-found: ignore
