@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use gpui::{
     canvas, div, point, prelude::*, px, ClipboardItem, Context, ExternalPaths, MouseButton,
     MouseDownEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Window,
+    WindowControlArea,
 };
 use tacet_authoring_api::ScoreSelection;
 use tacet_i18n::bundle;
@@ -1130,6 +1131,7 @@ impl TacetStudio {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.titlebar_drag_armed = false;
                             this.tab_context_menu = None;
                             this.tab_overflow_open = None;
                             if ev.click_count >= 2 {
@@ -1189,6 +1191,11 @@ impl TacetStudio {
         let scroll_handle = self.pane_tab_strip_scroll(pane_idx).clone();
         let scroll_handle_for_wheel = scroll_handle.clone();
         let bar_bounds_sink = self.tab_bar_bounds.clone();
+        let has_macos_traffic_lights = cfg!(target_os = "macos") && !self.window_is_fullscreen;
+        let needs_traffic_light_inset =
+            has_macos_traffic_lights && !self.sidebar_open && pane_idx == 0;
+        let is_top_edge_bar =
+            pane_idx == 0 || self.split_direction == Some(super::SplitDirection::Horizontal);
 
         div()
             .id(("tab-bar", pane_idx))
@@ -1221,6 +1228,30 @@ impl TacetStudio {
             .on_drop(cx.listener(|this, ext: &ExternalPaths, window, cx| {
                 this.handle_external_paths_drop(ext.paths(), window, cx);
             }))
+            .when(needs_traffic_light_inset, |el| {
+                el.child(
+                    div()
+                        .id("macos-traffic-light-spacer")
+                        .flex_none()
+                        .w(px(70.0))
+                        .h_full()
+                        .window_control_area(WindowControlArea::Drag)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                this.tab_context_menu = None;
+                                this.tab_overflow_open = None;
+                                if ev.click_count >= 2 {
+                                    this.titlebar_drag_armed = false;
+                                    window.zoom_window();
+                                } else {
+                                    this.titlebar_drag_armed = true;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
             .child(
                 div()
                     .id(("tab-strip", pane_idx))
@@ -1246,13 +1277,16 @@ impl TacetStudio {
                     .items_end()
                     .gap_1()
                     .children(tab_items)
-                    // Flexible trailing area: double-click opens new tab; drop moves tab to end.
+                    // Flexible trailing area: window drag/zoom on integrated top edge; drop moves tab to end.
                     .child(
                         div()
                             .id(("tab-strip-spacer", pane_idx))
                             .flex_1()
                             .min_w(px(28.0))
                             .h(px(28.0))
+                            .when(is_top_edge_bar, |el| {
+                                el.window_control_area(WindowControlArea::Drag)
+                            })
                             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                                 if this.tab_drag.is_some() {
                                     this.finish_tab_drag(window, cx);
@@ -1269,7 +1303,14 @@ impl TacetStudio {
                                         this.focus_pane(pane_idx, window, cx);
                                     }
                                     if ev.click_count >= 2 {
-                                        this.new_blank_tab(window, cx);
+                                        this.titlebar_drag_armed = false;
+                                        if cfg!(target_os = "macos") && is_top_edge_bar {
+                                            window.zoom_window();
+                                        } else {
+                                            this.new_blank_tab(window, cx);
+                                        }
+                                    } else if is_top_edge_bar {
+                                        this.titlebar_drag_armed = true;
                                     }
                                 }),
                             ),

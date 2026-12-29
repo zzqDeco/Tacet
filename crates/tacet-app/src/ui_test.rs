@@ -2721,6 +2721,19 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     b0.origin.x < b1.origin.x && b1.origin.x < b2.origin.x,
                     format!("stage 25 tab pill bounds must be strictly left-to-right: b0={b0:?}, b1={b1:?}, b2={b2:?}"),
                 );
+                #[cfg(target_os = "macos")]
+                {
+                    if !studio.read(cx).sidebar_open && !window.is_fullscreen() {
+                        assert_cond(
+                            b0.origin.x >= px(74.0),
+                            format!(
+                                "stage 25 macOS integrated titlebar must clear traffic lights before Tab 0 (expected x >= 74px, got {:?})",
+                                b0.origin.x
+                            ),
+                        );
+                    }
+                    macos_assert_integrated_titlebar();
+                }
 
                 // Drag Tab 0 right across Tab 1 and Tab 2 while drifting +18px vertically into breadcrumbs!
                 let p_start = b0.center();
@@ -3091,6 +3104,54 @@ async fn macos_appkit_torture_test(
     cx.background_executor()
         .timer(Duration::from_millis(70))
         .await;
+}
+
+#[cfg(target_os = "macos")]
+fn macos_assert_integrated_titlebar() {
+    use objc2::runtime::Bool;
+    use objc2::{msg_send, MainThreadMarker};
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::NSRect;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        fail("macos_assert_integrated_titlebar must run on main thread");
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let windows = app.windows();
+    assert_cond(
+        !windows.is_empty(),
+        "macos_assert_integrated_titlebar expected an open NSWindow",
+    );
+    let ns_window = windows.objectAtIndex(0);
+    let content_view = ns_window
+        .contentView()
+        .unwrap_or_else(|| fail("NSWindow missing contentView"));
+    // SAFETY: Called on the main AppKit thread against a live `NSWindow` and its `contentView`
+    // using standard AppKit property selectors (`styleMask`, `titlebarAppearsTransparent`, `frame`).
+    let (style_mask, transparent, win_frame, content_frame): (usize, Bool, NSRect, NSRect) = unsafe {
+        (
+            msg_send![&*ns_window, styleMask],
+            msg_send![&*ns_window, titlebarAppearsTransparent],
+            msg_send![&*ns_window, frame],
+            msg_send![&*content_view, frame],
+        )
+    };
+    const NS_WINDOW_STYLE_MASK_FULL_SIZE_CONTENT_VIEW: usize = 1 << 15;
+    assert_cond(
+        (style_mask & NS_WINDOW_STYLE_MASK_FULL_SIZE_CONTENT_VIEW) != 0,
+        format!("NSWindow must enable FullSizeContentView (styleMask=0x{style_mask:x})"),
+    );
+    assert_cond(
+        transparent.as_bool(),
+        "NSWindow must set titlebarAppearsTransparent = YES for seamless unified chrome",
+    );
+    assert_cond(
+        (content_frame.size.height - win_frame.size.height).abs() < 1.0,
+        format!(
+            "NSWindow contentView must span full window height with zero opaque titlebar strip (content_h={}, win_h={})",
+            content_frame.size.height, win_frame.size.height
+        ),
+    );
 }
 
 #[cfg(target_os = "macos")]

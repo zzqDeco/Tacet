@@ -1,4 +1,4 @@
-use gpui::{div, prelude::*, px, Context, MouseButton, MouseDownEvent, Window};
+use gpui::{div, prelude::*, px, Context, MouseButton, MouseDownEvent, Window, WindowControlArea};
 use tacet_authoring_api::{DiagnosticSeverity, DialectContext};
 use tacet_engraving::{EngravedPage, RectSp};
 use tacet_i18n::bundle;
@@ -584,46 +584,103 @@ impl TacetStudio {
                 .into_any_element()
         };
 
+        let sidebar_header_title = self
+            .workspace_folder
+            .as_ref()
+            .map(|w| w.root_name.clone())
+            .unwrap_or_else(|| "Tacet".to_owned());
+        let has_macos_traffic_lights = cfg!(target_os = "macos") && !self.window_is_fullscreen;
+
         div()
             .id("editor-sidebar")
             .w(px(224.0))
             .h_full()
-            .px_2p5()
-            .pb_4()
             .bg(palette.sidebar_bg)
             .border_r_1()
             .border_color(palette.border)
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .child(workspace_section)
-            .child(section_hdr(b.sidebar.open_tabs.as_str()))
-            .child(div().flex().flex_col().gap_0p5().children(open_tab_rows))
-            .child(section_hdr(b.sidebar.parts.as_str()))
-            .child(div().flex().flex_col().gap_0p5().children(part_rows))
-            .when(!rehearsal_rows.is_empty(), |el| {
-                el.child(section_hdr(b.sidebar.rehearsals.as_str()))
-                    .child(div().flex().flex_col().gap_0p5().children(rehearsal_rows))
-            })
-            .child(section_hdr(b.sidebar.recent_files.as_str()))
-            .child(if recent_rows.is_empty() {
+            // Integrated 35px top header matching `#tab-bar` height & bottom border seamlessly.
+            .child(
                 div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .child(b.sidebar.no_recent.as_str())
-                    .into_any_element()
-            } else {
+                    .id("sidebar-titlebar")
+                    .flex_none()
+                    .w_full()
+                    .h(px(35.0))
+                    .pl(if has_macos_traffic_lights {
+                        px(78.0)
+                    } else {
+                        px(12.0)
+                    })
+                    .pr_2p5()
+                    .border_b_1()
+                    .border_color(palette.border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, window, _| {
+                            this.tab_context_menu = None;
+                            this.tab_overflow_open = None;
+                            if ev.click_count >= 2 {
+                                this.titlebar_drag_armed = false;
+                                window.zoom_window();
+                            } else {
+                                this.titlebar_drag_armed = true;
+                            }
+                        }),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(palette.text_muted)
+                            .child(sidebar_header_title),
+                    ),
+            )
+            .child(
                 div()
+                    .id("editor-sidebar-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .px_2p5()
+                    .pb_4()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
-                    .children(recent_rows)
-                    .into_any_element()
-            })
-            .child(section_hdr(b.sidebar.templates.as_str()))
-            .child(div().flex().flex_col().gap_0p5().children(template_rows))
+                    .child(workspace_section)
+                    .child(section_hdr(b.sidebar.open_tabs.as_str()))
+                    .child(div().flex().flex_col().gap_0p5().children(open_tab_rows))
+                    .child(section_hdr(b.sidebar.parts.as_str()))
+                    .child(div().flex().flex_col().gap_0p5().children(part_rows))
+                    .when(!rehearsal_rows.is_empty(), |el| {
+                        el.child(section_hdr(b.sidebar.rehearsals.as_str()))
+                            .child(div().flex().flex_col().gap_0p5().children(rehearsal_rows))
+                    })
+                    .child(section_hdr(b.sidebar.recent_files.as_str()))
+                    .child(if recent_rows.is_empty() {
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(palette.text_muted)
+                            .child(b.sidebar.no_recent.as_str())
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .children(recent_rows)
+                            .into_any_element()
+                    })
+                    .child(section_hdr(b.sidebar.templates.as_str()))
+                    .child(div().flex().flex_col().gap_0p5().children(template_rows)),
+            )
     }
 
     /// Buttonless, guideless fixed-height single-line inline measure input anchored directly
