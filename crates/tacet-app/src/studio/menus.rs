@@ -237,6 +237,7 @@ impl TacetStudio {
                     MenuItem::separator(),
                     MenuItem::action(b.actions.use_builtin_piano.as_str(), UseBuiltinPianoAction)
                         .checked(self.active_external_synth.is_none()),
+                    MenuItem::action(b.actions.cycle_synth.as_str(), CycleSynthAction),
                 ];
                 let has_file_adapter = self
                     .synth_adapters
@@ -284,6 +285,30 @@ impl TacetStudio {
                         }
                     }
                 }
+                for recent in &self.prefs.recent_synth_targets {
+                    if self
+                        .synth_adapters
+                        .iter()
+                        .any(|a| a.manifest.id == recent.adapter_id)
+                        && std::path::Path::new(&recent.target).is_file()
+                    {
+                        let is_active = self.active_external_synth.as_ref().is_some_and(|s| {
+                            s.adapter_id == recent.adapter_id
+                                && s.target.as_deref() == Some(recent.target.as_str())
+                        });
+                        items.push(
+                            MenuItem::action(
+                                recent.label.clone(),
+                                SelectExternalSynthAction {
+                                    adapter_id: recent.adapter_id.clone().into(),
+                                    target: Some(recent.target.clone().into()),
+                                    label: recent.label.clone().into(),
+                                },
+                            )
+                            .checked(is_active),
+                        );
+                    }
+                }
                 if has_file_adapter {
                     items.push(MenuItem::action(
                         b.actions.load_synth_file.as_str(),
@@ -293,6 +318,10 @@ impl TacetStudio {
                 items.push(MenuItem::action(
                     b.actions.reload_synth_adapters.as_str(),
                     ReloadSynthAdaptersAction,
+                ));
+                items.push(MenuItem::action(
+                    b.actions.open_synth_adapters_dir.as_str(),
+                    OpenSynthAdaptersDirAction,
                 ));
                 items.push(MenuItem::separator());
                 items.push(

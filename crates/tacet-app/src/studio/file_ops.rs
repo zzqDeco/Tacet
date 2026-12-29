@@ -737,6 +737,15 @@ impl TacetStudio {
                             };
                             this.prefs.synth_adapter_id = Some(spec.adapter_id.clone());
                             this.prefs.synth_target = spec.target.clone();
+                            if let Some(t) = &spec.target {
+                                if Path::new(t).is_file() {
+                                    this.prefs.record_recent_synth_target(
+                                        spec.adapter_id.clone(),
+                                        t.clone(),
+                                        display.clone(),
+                                    );
+                                }
+                            }
                             this.active_external_synth = Some(spec);
                             this.active_synth_label = Some(display.clone());
                             this.save_prefs();
@@ -753,6 +762,111 @@ impl TacetStudio {
                 });
             })
             .detach();
+    }
+
+    pub(super) fn collect_selectable_synths(&self) -> Vec<(ExternalSynthSpec, String)> {
+        let mut out: Vec<(ExternalSynthSpec, String)> = Vec::new();
+        for adapter in &self.synth_adapters {
+            if adapter.targets.is_empty() {
+                if adapter.manifest.supports_system_targets {
+                    out.push((
+                        ExternalSynthSpec {
+                            executable: adapter.executable_path.clone(),
+                            adapter_id: adapter.manifest.id.clone(),
+                            target: None,
+                        },
+                        adapter.manifest.display_name.clone(),
+                    ));
+                }
+            } else {
+                for target in &adapter.targets {
+                    let label = format!(
+                        "{} · {}",
+                        adapter.manifest.display_name, target.display_name
+                    );
+                    out.push((
+                        ExternalSynthSpec {
+                            executable: adapter.executable_path.clone(),
+                            adapter_id: adapter.manifest.id.clone(),
+                            target: Some(target.id.clone()),
+                        },
+                        label,
+                    ));
+                }
+            }
+        }
+        for recent in &self.prefs.recent_synth_targets {
+            if !Path::new(&recent.target).is_file() {
+                continue;
+            }
+            if let Some(adapter) = self
+                .synth_adapters
+                .iter()
+                .find(|a| a.manifest.id == recent.adapter_id)
+            {
+                let already = out.iter().any(|(s, _)| {
+                    s.adapter_id == recent.adapter_id
+                        && s.target.as_deref() == Some(recent.target.as_str())
+                });
+                if !already {
+                    out.push((
+                        ExternalSynthSpec {
+                            executable: adapter.executable_path.clone(),
+                            adapter_id: adapter.manifest.id.clone(),
+                            target: Some(recent.target.clone()),
+                        },
+                        recent.label.clone(),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn use_builtin_piano(&mut self, cx: &mut Context<Self>) {
+        self.audio.reset_builtin_piano();
+        self.active_external_synth = None;
+        self.active_synth_label = None;
+        self.prefs.synth_adapter_id = None;
+        self.prefs.synth_target = None;
+        self.save_prefs();
+        let b = bundle(self.locale);
+        self.status_toast = b.notice_synth_loaded(b.actions.use_builtin_piano.as_str());
+        self.refresh_app_menus(cx);
+        cx.notify();
+    }
+
+    pub(super) fn cycle_synthesizer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let choices = self.collect_selectable_synths();
+        if choices.is_empty() {
+            self.use_builtin_piano(cx);
+            return;
+        }
+        let cur_idx = self.active_external_synth.as_ref().and_then(|cur| {
+            choices
+                .iter()
+                .position(|(s, _)| s.adapter_id == cur.adapter_id && s.target == cur.target)
+        });
+        match cur_idx {
+            None => {
+                let (spec, label) = choices[0].clone();
+                self.activate_external_synth_async(spec, label, window, cx);
+            }
+            Some(i) if i + 1 < choices.len() => {
+                let (spec, label) = choices[i + 1].clone();
+                self.activate_external_synth_async(spec, label, window, cx);
+            }
+            Some(_) => {
+                self.use_builtin_piano(cx);
+            }
+        }
+    }
+
+    pub(super) fn open_synth_adapters_dir(&mut self, cx: &mut Context<Self>) {
+        if let Some(dir) = tacet_synth_protocol::default_synth_adapter_dir() {
+            let _ = fs::create_dir_all(&dir);
+            cx.reveal_path(&dir);
+        }
     }
 
     pub(super) fn load_synth_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {

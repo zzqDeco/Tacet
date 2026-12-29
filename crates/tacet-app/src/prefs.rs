@@ -7,6 +7,15 @@ use serde::{Deserialize, Serialize};
 use tacet_i18n::Locale;
 
 const MAX_RECENT_FILES: usize = 8;
+const MAX_RECENT_SYNTH_TARGETS: usize = 6;
+
+/// Persisted recently loaded file-based external synth patch (e.g. `.sf2` SoundFont or `.wasm` DSP).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecentSynthTarget {
+    pub adapter_id: String,
+    pub target: String,
+    pub label: String,
+}
 
 /// Persisted studio preferences loaded on startup and updated on user toggles.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -22,6 +31,7 @@ pub struct UserPreferences {
     pub midi_output_port: Option<String>,
     pub synth_adapter_id: Option<String>,
     pub synth_target: Option<String>,
+    pub recent_synth_targets: Vec<RecentSynthTarget>,
     pub notation_view: String,
 }
 
@@ -38,6 +48,7 @@ impl Default for UserPreferences {
             midi_output_port: None,
             synth_adapter_id: None,
             synth_target: None,
+            recent_synth_targets: Vec::new(),
             notation_view: "staff".to_owned(),
         }
     }
@@ -110,6 +121,26 @@ impl UserPreferences {
         self.recent_files.insert(0, normalized);
         self.recent_files.truncate(MAX_RECENT_FILES);
     }
+
+    /// Records a recently loaded file-based external synthesizer target (`.sf2`, `.wasm`, etc.).
+    pub fn record_recent_synth_target(
+        &mut self,
+        adapter_id: String,
+        target: String,
+        label: String,
+    ) {
+        self.recent_synth_targets
+            .retain(|entry| !(entry.adapter_id == adapter_id && entry.target == target));
+        self.recent_synth_targets.insert(
+            0,
+            RecentSynthTarget {
+                adapter_id,
+                target,
+                label,
+            },
+        );
+        self.recent_synth_targets.truncate(MAX_RECENT_SYNTH_TARGETS);
+    }
 }
 
 #[cfg(test)]
@@ -137,6 +168,11 @@ mod tests {
             midi_output_port: None,
             synth_adapter_id: Some("macos-au".to_owned()),
             synth_target: Some("aumu:dls :appl".to_owned()),
+            recent_synth_targets: vec![RecentSynthTarget {
+                adapter_id: "sf2".to_owned(),
+                target: "/tmp/grand.sf2".to_owned(),
+                label: "grand.sf2".to_owned(),
+            }],
             notation_view: "staff".to_owned(),
         };
         for i in 0..12 {
