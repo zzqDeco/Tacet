@@ -252,6 +252,59 @@ empty_tuplet = "连音组为空：'{}' 中至少需要一个音符"
 wasm_plugin_fuel_exhausted = "WASM 方言插件 '{plugin}' 超出执行步数上限，已安全终止"
 wasm_plugin_trap = "WASM 方言插件 '{plugin}' 执行异常：{reason}"
 
+[workbench]
+close_tab = "关闭"
+close_others = "关闭其他标签页"
+close_right = "关闭右侧标签页"
+close_saved = "关闭已保存标签页"
+close_all = "全部关闭"
+pin_tab = "固定标签页"
+unpin_tab = "取消固定"
+keep_preview_open = "保持标签页打开"
+reopen_closed_tab = "重新打开已关闭的标签页"
+copy_path = "复制文件路径"
+copy_relative_path = "复制相对路径"
+split_right = "向右分屏"
+split_down = "向下分屏"
+close_split_pane = "关闭分屏"
+focus_next_pane = "切换活动分屏"
+badge_pinned = "已固定"
+badge_preview = "预览"
+badge_unsaved = "未保存"
+notice_tab_pinned = "标签页已固定 · 取消固定后可按 ⌘W 关闭"
+notice_path_copied = "已复制文件路径"
+all_open_tabs = "所有已打开标签页"
+quick_open_action = "快速打开文件与标签页…"
+go_to_measure_action = "跳转到小节…"
+go_to_symbol_action = "跳转到声部 / 排练记号…"
+find_in_score_action = "在乐谱中查找…"
+quick_open_placeholder = "搜索标签页或文件（输入 : 跳小节，@ 跳声部/记号，> 搜命令）"
+go_to_measure_hint = "输入小节号（如 :38 或 :38.2）"
+go_to_symbol_hint = "筛选声部、排练记号或反复跳转点"
+badge_open_tab = "已打开"
+badge_workspace_file = "工作区"
+badge_recent_file = "最近"
+badge_part = "声部"
+badge_rehearsal = "记号"
+badge_measure = "小节"
+find_placeholder = "查找歌词、和弦、排练记号或小节…"
+find_no_results = "无匹配"
+breadcrumb_root = "乐谱工作区"
+layout_continuous = "连续"
+layout_a4 = "A4"
+layout_source = "源码"
+builtin_piano_short = "内置钢琴"
+open_folder = "打开文件夹…"
+close_folder = "关闭文件夹"
+refresh_folder = "刷新目录树"
+workspace_folder_section = "工作区目录"
+no_folder_open = "打开曲谱文件夹…"
+notice_disk_reloaded = "已从磁盘自动同步 {name}"
+disk_conflict_modified = "磁盘上的文件已被外部修改"
+disk_conflict_deleted = "磁盘上的文件已被删除或移动"
+disk_reload_btn = "从磁盘重新加载"
+disk_keep_btn = "保留当前修改"
+
 [[manual]]
 number = "第一章"
 title = "设计理念与极简工作区"
@@ -401,7 +454,7 @@ table = [
     [".svg（独立矢量导出）", "通过 ⌘E 导出；所有 SMuFL 音符字形均已转换为纯矢量路径，任意浏览器与排版软件无需安装字体即可高清打开。"],
     [".musicxml / .mxl（MusicXML 4.0）", "支持 ⌘O 双向导入与菜单栏导出，含压缩 .mxl 封包，无障碍衔接 Finale/Sibelius/MuseScore。"],
     [".mid / .midi（标准 MIDI）", "支持 Format 0/1 导出与智能二/三连音量化导入。"],
-    [".pdf（多页纯矢量 A4 排版）", "通过 ⌘P 或 --export-pdf 导出；含 Flate 压缩矢量 SMuFL 字形、Type1 西文字体与系统 CJK 矢量轮廓。⌥⌘P 可在应用内切换分页 A4 预览。"],
+    [".pdf（多页纯矢量 A4 排版）", "通过 ⌃⌘P 或 --export-pdf 导出；含 Flate 压缩矢量 SMuFL 字形、Type1 西文字体与系统 CJK 矢量轮廓。⌥⌘P 可在应用内切换分页 A4 预览。"],
     [".wav 与 .sf2（音频导出与音色库）", "通过 ⌥⌘W 或 --export-wav 离线渲染 16-bit 立体声 WAV；菜单栏「回放」支持加载自定义 .sf2 SoundFont 音色库或切回内置钢琴。"],
 ]
 code_example = """# 命令行打开指定乐谱或强制语言（支持 zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE）
@@ -426,16 +479,19 @@ subtitle = "所有命令同时收录于顶部 macOS 原生菜单栏"
 [[manual.sections]]
 heading = "文件与多标签页"
 table = [
-    ["⌘N / ⌘T", "新建空白乐谱标签页"],
-    ["⌘O", "打开 .tacet / .abc 文件（已打开文件自动聚焦去重）"],
+    ["⌘N / ⌘T / ⇧⌘T", "新建空白乐谱标签页 / 重新打开已关闭的标签页"],
+    ["⌘O / ⌥⌘O", "打开乐谱文件 / 打开工作区文件夹"],
+    ["⌘P / ⌘G / ⇧⌘O", "快速打开文件与标签 / 跳到小节 (:) / 跳到声部与排练记号 (@)"],
+    ["⌘F", "在当前乐谱中查找歌词、和弦、记号与音型"],
+    ["⌘\\ / ⇧⌘\\ / ⌥⌘\\", "向右分屏 / 向下分屏 / 关闭分屏（同源乐谱多视口实时同步）"],
     ["⌘S / ⇧⌘S", "保存 / 另存为…"],
     ["⌘E / ⇧⌘E", "导出矢量 SVG / 导出 ABC 文本谱"],
-    ["⌘P / ⌥⌘P", "导出多页纯矢量 PDF / 切换 A4 分页打印预览"],
+    ["⌃⌘P / ⌥⌘P", "导出多页纯矢量 PDF / 切换 A4 分页打印预览"],
     ["⌥⌘W", "离线导出 16-bit 立体声 WAV 音频"],
-    ["⌥⌘R", "在 Finder 中显示当前文件"],
-    ["⌘W", "关闭当前标签页"],
-    ["⌃Tab / ⇧⌘]", "切换到下一个标签页"],
-    ["⌃⇧Tab / ⇧⌘[", "切换到上一个标签页"],
+    ["⌥⌘R / ⌥⌘C", "在 Finder 中显示当前文件 / 复制文件路径"],
+    ["⌘W", "关闭当前标签页（固定标签受保护）"],
+    ["⌃Tab / ⌃⇧Tab", "按最近使用顺序 (MRU) 切换标签页"],
+    ["⇧⌘] / ⇧⌘[", "按物理顺序切换下一个 / 上一个标签页"],
     ["⌘1 – ⌘9", "快速跳转到第 1–9 个标签页（⌘9 跳至末页）"],
 ]
 
@@ -445,7 +501,7 @@ table = [
     ["⌘Z / ⇧⌘Z (⌘Y)", "撤销 / 重做"],
     ["⌘I", "原地编辑乐谱标题、作曲者与速度"],
     ["⇧⌘M / ⇧⌘⌫", "末尾新增小节 / 删除最后一个小节"],
-    ["⇧⌘P / ⌥⇧⌘⌫", "添加大谱表声部 / 移除末个谱表声部"],
+    ["⌥⇧⌘P / ⌥⇧⌘⌫", "添加大谱表声部 / 移除末个谱表声部"],
     ["⌃⌥C / ⌥V", "循环谱号（高/低/中音谱号，或直接点击谱号） / 切换第 1/2 声部"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "全选小节区间 / 复制 / 剪切 / 粘贴乐句（支持 Shift+点击与 Shift+←/→）"],
     ["⌘L", "在当前系统下方打开 / 关闭内联歌词输入条（中文自动逐字对齐）"],

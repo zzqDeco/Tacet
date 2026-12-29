@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use gpui::{point, px, size, Bounds, WindowBounds};
 use serde::{Deserialize, Serialize};
 use tacet_authoring_api::ScoreSelection;
+use tacet_engraving::NotationViewMode;
 use tacet_i18n::Locale;
 use tacet_ir::ScoreDocument;
 
 use crate::autosave::AutosaveManager;
 use crate::cli::load_score_from_path;
 use crate::prefs::UserPreferences;
-use crate::studio::SamplePreset;
-use crate::tab::{compute_doc_fingerprint, EditorTab};
+use crate::studio::{AuthoringMode, SamplePreset};
+use crate::tab::{compute_doc_fingerprint, EditorTab, TabViewConfig};
 
 const SESSION_SCHEMA_VERSION: u32 = 1;
 
@@ -108,7 +109,7 @@ impl PersistedWindowBounds {
     }
 }
 
-/// Serializable state for a single open editor tab, including score location and scroll offset.
+/// Serializable state for a single open editor tab, including score location, view mode, and scroll offset.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PersistedTabState {
@@ -118,6 +119,18 @@ pub struct PersistedTabState {
     pub active_preset: Option<String>,
     pub is_dirty: bool,
     pub has_snapshot: bool,
+    pub is_pinned: bool,
+    pub is_preview: bool,
+    pub pane_idx: usize,
+    pub buffer_group_id: Option<u64>,
+    pub notation_view: Option<String>,
+    pub page_view_mode: Option<bool>,
+    pub source_view_mode: Option<bool>,
+    pub concert_pitch_mode: Option<bool>,
+    pub px_per_sp: Option<f32>,
+    pub authoring_mode: Option<String>,
+    pub lyrics_mode: Option<bool>,
+    pub active_lyric_verse: Option<u8>,
     pub part_idx: usize,
     pub measure_idx: usize,
     pub voice_idx: usize,
@@ -137,6 +150,18 @@ impl Default for PersistedTabState {
             active_preset: None,
             is_dirty: false,
             has_snapshot: false,
+            is_pinned: false,
+            is_preview: false,
+            pane_idx: 0,
+            buffer_group_id: None,
+            notation_view: None,
+            page_view_mode: None,
+            source_view_mode: None,
+            concert_pitch_mode: None,
+            px_per_sp: None,
+            authoring_mode: None,
+            lyrics_mode: None,
+            active_lyric_verse: None,
             part_idx: 0,
             measure_idx: 0,
             voice_idx: 0,
@@ -320,6 +345,39 @@ pub fn restore_workspace_tabs(
 
             let mut tab = EditorTab::from_document(pt.tab_id, doc, pt.file_path.clone(), preset);
             tab.untitled_num = pt.untitled_num;
+            tab.is_pinned = pt.is_pinned;
+            tab.is_preview = pt.is_preview && !pt.is_pinned && !pt.is_dirty;
+            tab.pane_idx = pt.pane_idx.min(1);
+            tab.buffer_group_id = pt.buffer_group_id.unwrap_or(pt.tab_id);
+
+            let fallback_authoring = AuthoringMode::from_pref_key(&prefs.authoring_mode);
+            let tab_authoring = pt
+                .authoring_mode
+                .as_deref()
+                .map(AuthoringMode::from_pref_key)
+                .unwrap_or(fallback_authoring);
+            let tab_page_view = pt.page_view_mode.unwrap_or(sess.page_view_mode);
+            let tab_source_view =
+                pt.source_view_mode.unwrap_or(sess.source_view_mode) && !tab_page_view;
+            let tab_px = pt.px_per_sp.unwrap_or(sess.px_per_sp).clamp(7.0, 22.0);
+            tab.view = TabViewConfig {
+                notation_view: pt
+                    .notation_view
+                    .as_deref()
+                    .map(NotationViewMode::from_pref_key)
+                    .unwrap_or_else(|| NotationViewMode::from_pref_key(&prefs.notation_view)),
+                page_view_mode: tab_page_view,
+                source_view_mode: tab_source_view,
+                concert_pitch_mode: pt.concert_pitch_mode.unwrap_or(sess.concert_pitch_mode),
+                px_per_sp: if tab_px.is_finite() { tab_px } else { 11.5 },
+                lyrics_mode: tab_authoring != AuthoringMode::VimStep
+                    && pt.lyrics_mode.unwrap_or(sess.lyrics_mode),
+                active_lyric_verse: pt
+                    .active_lyric_verse
+                    .unwrap_or(sess.active_lyric_verse)
+                    .max(1),
+                authoring_mode: tab_authoring,
+            };
 
             if pt.is_dirty {
                 if let Some(ref p) = tab.file_path {
@@ -504,6 +562,18 @@ mod tests {
                 active_preset: None,
                 is_dirty: true,
                 has_snapshot: true,
+                is_pinned: true,
+                is_preview: false,
+                pane_idx: 0,
+                buffer_group_id: Some(3),
+                notation_view: Some("jianpu".to_owned()),
+                page_view_mode: Some(true),
+                source_view_mode: Some(false),
+                concert_pitch_mode: Some(true),
+                px_per_sp: Some(15.0),
+                authoring_mode: Some("jianpu".to_owned()),
+                lyrics_mode: Some(true),
+                active_lyric_verse: Some(2),
                 part_idx: 1,
                 measure_idx: 12,
                 voice_idx: 0,
@@ -697,6 +767,28 @@ mod tests {
         );
         assert_eq!(appended.tabs.len(), 4);
         assert_eq!(appended.active_tab_idx, 3);
+
+        // Per-tab independent view config & pinned flag roundtrip + v1 JSON backwards compatibility.
+        let v1_json = r#"{
+            "version": 1,
+            "tabs": [{"tab_id": 1, "active_preset": "ode_to_joy", "measure_idx": 2}],
+            "active_tab_idx": 0,
+            "px_per_sp": 13.5,
+            "concert_pitch_mode": true
+        }"#;
+        let v1_sess: WorkspaceSession = serde_json::from_str(v1_json).expect("v1 compat parse");
+        let v1_restored = restore_workspace_tabs(
+            &prefs,
+            Some(&v1_sess),
+            &autosave,
+            None,
+            ScoreDocument::sample_autumn_leaves_etude(),
+            Locale::ZhCn,
+        );
+        assert_eq!(v1_restored.tabs.len(), 1);
+        assert!(!v1_restored.tabs[0].is_pinned);
+        assert!((v1_restored.tabs[0].view.px_per_sp - 13.5).abs() < 0.01);
+        assert!(v1_restored.tabs[0].view.concert_pitch_mode);
 
         let _ = fs::remove_dir_all(&dir);
     }

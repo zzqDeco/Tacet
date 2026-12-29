@@ -252,6 +252,59 @@ empty_tuplet = "Leere N-ole: '{}' benötigt mindestens eine Note"
 wasm_plugin_fuel_exhausted = "WASM-Plugin '{plugin}' hat das Schrittlimit überschritten"
 wasm_plugin_trap = "WASM-Plugin '{plugin}' Fehler: {reason}"
 
+[workbench]
+close_tab = "Schließen"
+close_others = "Andere schließen"
+close_right = "Rechte Tabs schließen"
+close_saved = "Gespeicherte schließen"
+close_all = "Alle schließen"
+pin_tab = "Tab anheften"
+unpin_tab = "Tab lösen"
+keep_preview_open = "Geöffnet lassen"
+reopen_closed_tab = "Geschlossenen Tab wiederherstellen"
+copy_path = "Pfad kopieren"
+copy_relative_path = "Relativen Pfad kopieren"
+split_right = "Nach rechts teilen"
+split_down = "Nach unten teilen"
+close_split_pane = "Geteilte Ansicht schließen"
+focus_next_pane = "Aktiven Bereich wechseln"
+badge_pinned = "Angeheftet"
+badge_preview = "Vorschau"
+badge_unsaved = "Ungespeichert"
+notice_tab_pinned = "Tab ist angeheftet — vor ⌘W bitte lösen"
+notice_path_copied = "Dateipfad kopiert"
+all_open_tabs = "Alle offenen Tabs"
+quick_open_action = "Schnell öffnen…"
+go_to_measure_action = "Zu Takt springen…"
+go_to_symbol_action = "Zu Stimme / Studienziffer…"
+find_in_score_action = "In Partitur suchen…"
+quick_open_placeholder = "Tabs oder Dateien suchen (: Takt, @ Stimme/Ziffer, > Befehl)"
+go_to_measure_hint = "Taktnummer eingeben (z. B. :38 oder :38.2)"
+go_to_symbol_hint = "Stimmen, Studienziffern oder Sprungmarken filtern"
+badge_open_tab = "Offen"
+badge_workspace_file = "Ordner"
+badge_recent_file = "Zuletzt"
+badge_part = "Stimme"
+badge_rehearsal = "Ziffer"
+badge_measure = "Takt"
+find_placeholder = "Liedtext, Akkorde, Studienziffer oder Takt suchen…"
+find_no_results = "Keine Treffer"
+breadcrumb_root = "Arbeitsbereich"
+layout_continuous = "Fortlaufend"
+layout_a4 = "A4"
+layout_source = "Quelle"
+builtin_piano_short = "Klavier"
+open_folder = "Ordner öffnen…"
+close_folder = "Ordner schließen"
+refresh_folder = "Ordner aktualisieren"
+workspace_folder_section = "Projektordner"
+no_folder_open = "Partitur-Ordner öffnen…"
+notice_disk_reloaded = "{name} vom Datenträger neu geladen"
+disk_conflict_modified = "Datei wurde extern auf dem Datenträger geändert"
+disk_conflict_deleted = "Datei wurde auf dem Datenträger gelöscht oder verschoben"
+disk_reload_btn = "Neu laden"
+disk_keep_btn = "Änderungen behalten"
+
 [[manual]]
 number = "Kapitel 1"
 title = "Philosophie & minimalistischer Arbeitsbereich"
@@ -401,7 +454,7 @@ table = [
     [".svg (Vektor-Notensatz)", "Export per ⌘E mit eingebetteten SMuFL-Vektorpfaden — gestochen scharf ohne installierte Musikschriften."],
     [".musicxml / .mxl (MusicXML 4.0)", "Bidirektionaler Import (⌘O) & Export inkl. komprimiertem .mxl (kompatibel mit Finale/Sibelius/MuseScore)."],
     [".mid / .midi (Standard-MIDI)", "Format-0/1-Export und intelligenter Binär-/Triolen-Quantisierungsimport."],
-    [".pdf (Mehrseitiges A4-Vektor-PDF)", "Export via ⌘P oder --export-pdf mit Flate-komprimierten SMuFL-Vektoren und CJK-Systemkonturen. A4-Vorschau via ⌥⌘P."],
+    [".pdf (Mehrseitiges A4-Vektor-PDF)", "Export via ⌃⌘P oder --export-pdf mit Flate-komprimierten SMuFL-Vektoren und CJK-Systemkonturen. A4-Vorschau via ⌥⌘P."],
     [".wav & .sf2 (Audio & SoundFont)", "Offline-WAV-Export (16-bit Stereo) via ⌥⌘W oder --export-wav; eigene .sf2-SoundFonts laden oder im Wiedergabe-Menü zurücksetzen."],
 ]
 code_example = """# Partitur öffnen oder Sprache vorgeben (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
@@ -426,16 +479,19 @@ subtitle = "Alle Befehle stehen auch in der nativen macOS-Menüleiste bereit"
 [[manual.sections]]
 heading = "Ablage & Tabs"
 table = [
-    ["⌘N / ⌘T", "Neuen leeren Partitur-Tab erstellen"],
-    ["⌘O", ".tacet / .abc öffnen (bereits offene Tabs werden fokussiert)"],
+    ["⌘N / ⌘T / ⇧⌘T", "Neuen leeren Tab erstellen / Geschlossenen Tab wiederherstellen"],
+    ["⌘O / ⌥⌘O", "Partitur öffnen / Projektordner öffnen"],
+    ["⌘P / ⌘G / ⇧⌘O", "Schnell öffnen / Zu Takt (:) / Zu Stimme oder Ziffer (@)"],
+    ["⌘F", "Liedtext, Akkorde, Ziffern oder Noten suchen"],
+    ["⌘\\ / ⇧⌘\\ / ⌥⌘\\", "Nach rechts / unten teilen / Geteilte Ansicht schließen"],
     ["⌘S / ⇧⌘S", "Sichern / Sichern unter…"],
     ["⌘E / ⇧⌘E", "Vektor-SVG exportieren / ABC exportieren"],
-    ["⌘P / ⌥⌘P", "Vektor-PDF exportieren / A4-Seitenansicht umschalten"],
+    ["⌃⌘P / ⌥⌘P", "Vektor-PDF exportieren / A4-Seitenansicht umschalten"],
     ["⌥⌘W", "16-bit Stereo-WAV exportieren"],
-    ["⌥⌘R", "Aktive Datei im Finder anzeigen"],
-    ["⌘W", "Aktiven Tab schließen"],
-    ["⌃Tab / ⇧⌘]", "Nächster offener Tab"],
-    ["⌃⇧Tab / ⇧⌘[", "Vorheriger offener Tab"],
+    ["⌥⌘R / ⌥⌘C", "Im Finder anzeigen / Dateipfad kopieren"],
+    ["⌘W", "Aktiven Tab schließen (angeheftete Tabs geschützt)"],
+    ["⌃Tab / ⌃⇧Tab", "Tabs nach letzter Nutzung (MRU) wechseln"],
+    ["⇧⌘] / ⇧⌘[", "Nächster / Vorheriger Tab in der Leiste"],
     ["⌘1 – ⌘9", "Direkt zu Tab 1–9 springen (⌘9 wählt den letzten)"],
 ]
 
@@ -445,7 +501,7 @@ table = [
     ["⌘Z / ⇧⌘Z (⌘Y)", "Widerrufen / Wiederholen"],
     ["⌘I", "Titel, Komponist und Tempo direkt bearbeiten"],
     ["⇧⌘M / ⇧⌘⌫", "Leeren Takt anfügen / Letzten Takt löschen"],
-    ["⇧⌘P / ⌥⇧⌘⌫", "Akkoladen-System hinzufügen / Letztes System entfernen"],
+    ["⌥⇧⌘P / ⌥⇧⌘⌫", "Akkoladen-System hinzufügen / Letztes System entfernen"],
     ["⌃⌥C / ⌥V", "Schlüssel wechseln (Violin/Bass/Alt, oder Klick) / Stimme 1–2"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "Alle Takte / Kopieren / Ausschneiden / Einfügen (Shift+Klick / Shift+←→)"],
     ["⌘L", "Inline-Liedtextzeile umschalten (automatische CJK-Zeichentrennung)"],

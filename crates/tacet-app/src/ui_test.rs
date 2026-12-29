@@ -21,17 +21,20 @@ use crate::inline_input::{Copy, Paste, SelectAll};
 use crate::prefs::UserPreferences;
 use crate::session::{restore_workspace_tabs, WorkspaceSession};
 use crate::studio::{
-    AddStaffPartAction, AppendMeasureAction, AuthoringMode, CycleClefAction, CycleMeterAction,
-    CycleRepeatAction, CycleSynthAction, CycleTheme, DeleteLastMeasureAction, DismissModalOrRibbon,
-    EditMetadataAction, HeaderEditField, KeyFifthsUpAction, NewTabAction, NextTabAction,
-    PlayFromStartAction, PrevTabAction, RedoAction, RemoveLastPartAction, SamplePreset,
-    SelectDialectAction, SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction,
-    SelectTab1, SwitchVoiceAction, TacetStudio, TempoUpAction, ToggleAboutManualAction,
-    ToggleConcertPitchAction, ToggleFocusModeAction, ToggleLocaleAction, ToggleLyricsRibbonAction,
-    ToggleMetronomeAction, TogglePageViewAction, TogglePlayback, ToggleSidebarAction,
-    ToggleSourceView, ToggleStaccatoAction, TransposeOctaveDown, TransposeOctaveUp,
-    TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction, ZoomResetAction,
+    AddStaffPartAction, AppendMeasureAction, AuthoringMode, CloseSavedTabsAction, CloseTabAction,
+    CycleClefAction, CycleMeterAction, CycleRepeatAction, CycleSynthAction, CycleTheme,
+    DeleteLastMeasureAction, DismissModalOrRibbon, EditMetadataAction, HeaderEditField,
+    KeyFifthsUpAction, MruNextTabAction, NewTabAction, NextTabAction, OpenTabMode,
+    PinActiveTabAction, PlayFromStartAction, PrevTabAction, RedoAction, RemoveLastPartAction,
+    ReopenClosedTabAction, SamplePreset, SelectDialectAction, SelectLocaleAction,
+    SelectNextMeasureAction, SelectPrevMeasureAction, SelectTab1, SwitchVoiceAction, TacetStudio,
+    TempoUpAction, ToggleAboutManualAction, ToggleConcertPitchAction, ToggleFocusModeAction,
+    ToggleLocaleAction, ToggleLyricsRibbonAction, ToggleMetronomeAction, TogglePageViewAction,
+    TogglePlayback, ToggleSidebarAction, ToggleSourceView, ToggleStaccatoAction,
+    TransposeOctaveDown, TransposeOctaveUp, TransposeStepDown, TransposeStepUp, UndoAction,
+    ZoomInAction, ZoomOutAction, ZoomResetAction,
 };
+use crate::tab::compute_disambiguated_tab_titles;
 use crate::theme::StudioTheme;
 
 fn fail(msg: impl AsRef<str>) -> ! {
@@ -2075,7 +2078,7 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                         "stage 20 Tab 1 untitled tab must restore cleanly",
                     );
 
-                    // Reset transient studio modes cleanly before exiting self-test.
+                    // Reset transient studio modes cleanly before Stage 21.
                     if studio.read(cx).audio.metronome_enabled() {
                         dispatch_studio_action(&studio, &ToggleMetronomeAction, window, cx);
                     }
@@ -2089,8 +2092,206 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
 
                     let _ = fs::remove_dir_all(&tmp_dir);
 
+                    // Stage 21: VS Code / Zed-grade Tab System (disambiguation, preview slot reuse,
+                    // pinned protection, per-tab independent view state, ⇧⌘T reopen closed, MRU).
+                    let stage21_stamp = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let stage21_dir =
+                        tmp_dir.with_file_name(format!("tacet-stage21-{stage21_stamp}"));
+                    let dir_a = stage21_dir.join("draft");
+                    let dir_b = stage21_dir.join("final");
+                    let _ = fs::create_dir_all(&dir_a);
+                    let _ = fs::create_dir_all(&dir_b);
+                    let file_a = dir_a.join("etude.tacet");
+                    let file_b = dir_b.join("etude.tacet");
+                    let file_c = dir_b.join("preview_c.tacet");
+                    let _ = fs::write(
+                        &file_a,
+                        tacet_format::to_tacet_string(&tacet_ir::ScoreDocument::sample_ode_to_joy())
+                            .expect("serialize file_a"),
+                    );
+                    let _ = fs::write(
+                        &file_b,
+                        tacet_format::to_tacet_string(
+                            &tacet_ir::ScoreDocument::sample_minuet_two_part(),
+                        )
+                        .expect("serialize file_b"),
+                    );
+                    let _ = fs::write(
+                        &file_c,
+                        tacet_format::to_tacet_string(
+                            &tacet_ir::ScoreDocument::sample_autumn_leaves_etude(),
+                        )
+                        .expect("serialize file_c"),
+                    );
+                    let file_a = fs::canonicalize(&file_a).unwrap_or(file_a);
+                    let file_b = fs::canonicalize(&file_b).unwrap_or(file_b);
+                    let file_c = fs::canonicalize(&file_c).unwrap_or(file_c);
+
+                    studio.update(cx, |s, cx| {
+                        while s.tabs.len() > 1 {
+                            s.close_tab_force(s.tabs.len() - 1, window, cx);
+                        }
+                        s.closed_tabs.clear();
+                        let _ = s.open_path_in_tab_with_mode(
+                            file_a.clone(),
+                            OpenTabMode::Permanent,
+                            window,
+                            cx,
+                        );
+                        let _ = s.open_path_in_tab_with_mode(
+                            file_b.clone(),
+                            OpenTabMode::Preview,
+                            window,
+                            cx,
+                        );
+                    });
+
+                    // 21A: Disambiguated tab titles for draft/etude.tacet vs final/etude.tacet.
+                    {
+                        let s = studio.read(cx);
+                        let titles = compute_disambiguated_tab_titles(&s.tabs, s.locale);
+                        assert_cond(
+                            titles.iter().any(|t| t == "etude.tacet — draft")
+                                && titles.iter().any(|t| t == "etude.tacet — final"),
+                            format!("stage 21A expected disambiguated titles, got {titles:?}"),
+                        );
+                        assert_cond(
+                            s.active_tab().is_preview,
+                            "stage 21A file_b should open as Preview tab",
+                        );
+                    }
+
+                    // 21B: Opening another file in Preview mode reuses the same Preview slot.
+                    let tabs_before_preview = studio.read(cx).tabs.len();
+                    studio.update(cx, |s, cx| {
+                        let _ = s.open_path_in_tab_with_mode(
+                            file_c.clone(),
+                            OpenTabMode::Preview,
+                            window,
+                            cx,
+                        );
+                    });
+                    assert_cond(
+                        studio.read(cx).tabs.len() == tabs_before_preview
+                            && studio.read(cx).active_tab().is_preview,
+                        "stage 21B Preview mode must reuse existing clean Preview tab slot",
+                    );
+
+                    // Editing promotes Preview tab to Permanent automatically.
+                    dispatch_studio_action(&studio, &AppendMeasureAction, window, cx);
+                    assert_cond(
+                        !studio.read(cx).active_tab().is_preview && studio.read(cx).active_tab().is_dirty(),
+                        "stage 21B edit must auto-promote Preview tab to Permanent",
+                    );
+
+                    // 21C: Per-tab independent view state (Jianpu + 16.0 px/sp on file_c vs Staff + A4 on file_a).
+                    studio.update(cx, |s, cx| {
+                        s.notation_view = tacet_engraving::NotationViewMode::Jianpu;
+                        s.px_per_sp = 16.0;
+                        s.page_view_mode = false;
+                        // Switch to file_a and set Staff + A4 + 11.5 px/sp.
+                        let idx_a = s
+                            .tabs
+                            .iter()
+                            .position(|t| t.file_path.as_deref() == Some(file_a.as_path()))
+                            .unwrap_or(0);
+                        s.switch_to_tab(idx_a, window, cx);
+                        s.notation_view = tacet_engraving::NotationViewMode::Staff;
+                        s.px_per_sp = 11.5;
+                        s.page_view_mode = true;
+                    });
+                    // MRU Ctrl+Tab switches right back to file_c with its independent Jianpu + 16.0 state!
+                    dispatch_studio_action(&studio, &MruNextTabAction, window, cx);
+                    {
+                        let s = studio.read(cx);
+                        assert_cond(
+                            s.active_tab().file_path.as_deref() == Some(file_c.as_path())
+                                && s.notation_view == tacet_engraving::NotationViewMode::Jianpu
+                                && (s.px_per_sp - 16.0).abs() < 0.01
+                                && !s.page_view_mode,
+                            format!(
+                                "stage 21C MRU + per-tab view state mismatch: view={:?}, px={}, page={}",
+                                s.notation_view, s.px_per_sp, s.page_view_mode
+                            ),
+                        );
+                    }
+                    // Switch back to file_a via MRU and verify A4 + Staff + 11.5 restored!
+                    dispatch_studio_action(&studio, &MruNextTabAction, window, cx);
+                    {
+                        let s = studio.read(cx);
+                        assert_cond(
+                            s.active_tab().file_path.as_deref() == Some(file_a.as_path())
+                                && s.notation_view == tacet_engraving::NotationViewMode::Staff
+                                && (s.px_per_sp - 11.5).abs() < 0.01
+                                && s.page_view_mode,
+                            "stage 21C switching back to file_a must restore its Staff + A4 view state",
+                        );
+                    }
+
+                    // 21D: Pinned tab moves to index 0, is protected from ⌘W & Close Saved.
+                    dispatch_studio_action(&studio, &PinActiveTabAction, window, cx);
+                    assert_cond(
+                        studio.read(cx).tabs[0].is_pinned
+                            && studio.read(cx).tabs[0].file_path.as_deref() == Some(file_a.as_path()),
+                        "stage 21D pinning active tab must move it to pinned left partition (idx 0)",
+                    );
+                    let count_before_pin_close = studio.read(cx).tabs.len();
+                    dispatch_studio_action(&studio, &CloseTabAction, window, cx);
+                    assert_cond(
+                        studio.read(cx).tabs.len() == count_before_pin_close
+                            && studio.read(cx).tabs[0].is_pinned,
+                        "stage 21D CloseTabAction (⌘W) must protect pinned tab",
+                    );
+                    dispatch_studio_action(&studio, &CloseSavedTabsAction, window, cx);
+                    assert_cond(
+                        studio.read(cx).tabs[0].is_pinned
+                            && studio.read(cx).tabs[0].file_path.as_deref() == Some(file_a.as_path()),
+                        "stage 21D CloseSavedTabsAction must keep pinned clean tabs",
+                    );
+
+                    // 21E: Close dirty file_c and restore it losslessly with ⇧⌘T (ReopenClosedTabAction)!
+                    let (expected_c_bars, expected_c_idx) = {
+                        let s = studio.read(cx);
+                        let i = s
+                            .tabs
+                            .iter()
+                            .position(|t| t.file_path.as_deref() == Some(file_c.as_path()))
+                            .expect("file_c still open");
+                        (s.tabs[i].document.measure_count(), i)
+                    };
+                    studio.update(cx, |s, cx| {
+                        s.close_tab_force(expected_c_idx, window, cx);
+                    });
+                    dispatch_studio_action(&studio, &ReopenClosedTabAction, window, cx);
+                    {
+                        let s = studio.read(cx);
+                        assert_cond(
+                            s.active_tab().file_path.as_deref() == Some(file_c.as_path())
+                                && s.active_tab().is_dirty()
+                                && s.active_tab().document.measure_count() == expected_c_bars
+                                && s.notation_view == tacet_engraving::NotationViewMode::Jianpu
+                                && (s.px_per_sp - 16.0).abs() < 0.01,
+                            "stage 21E ⇧⌘T must restore closed dirty tab, measure count, and per-tab view config",
+                        );
+                    }
+
+                    // Clean up Stage 21 temp directory & restore clean view defaults.
+                    studio.update(cx, |s, cx| {
+                        if s.tabs[0].is_pinned {
+                            let id = s.tabs[0].id;
+                            s.toggle_pin_tab(id, window, cx);
+                        }
+                        s.notation_view = tacet_engraving::NotationViewMode::Staff;
+                        s.page_view_mode = false;
+                        s.px_per_sp = 11.5;
+                    });
+                    let _ = fs::remove_dir_all(&stage21_dir);
+
                     println!(
-                        "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence verified",
+                        "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 industrial tabs verified",
                         env!("CARGO_PKG_VERSION")
                     );
                     cx.quit();

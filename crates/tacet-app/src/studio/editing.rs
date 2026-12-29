@@ -1371,7 +1371,13 @@ impl TacetStudio {
     }
 
     pub(super) fn dismiss_top_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.about_manual_open {
+        if self.tab_context_menu.is_some() {
+            self.tab_context_menu = None;
+            window.focus(&self.canvas_focus, cx);
+        } else if self.tab_overflow_open.is_some() {
+            self.tab_overflow_open = None;
+            window.focus(&self.canvas_focus, cx);
+        } else if self.about_manual_open {
             self.about_manual_open = false;
             window.focus(&self.canvas_focus, cx);
         } else if self.palette_open {

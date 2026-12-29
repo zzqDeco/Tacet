@@ -252,6 +252,59 @@ empty_tuplet = "빈 잇단음표: '{}' 안에 최소 하나의 음표가 필요�
 wasm_plugin_fuel_exhausted = "WASM 플러그인 '{plugin}'이 실행 한도를 초과해 안전하게 중단되었습니다"
 wasm_plugin_trap = "WASM 플러그인 '{plugin}' 실행 오류: {reason}"
 
+[workbench]
+close_tab = "닫기"
+close_others = "다른 탭 닫기"
+close_right = "오른쪽 탭 닫기"
+close_saved = "저장된 탭 닫기"
+close_all = "모두 닫기"
+pin_tab = "탭 고정"
+unpin_tab = "고정 해제"
+keep_preview_open = "열어 두기"
+reopen_closed_tab = "닫은 탭 다시 열기"
+copy_path = "경로 복사"
+copy_relative_path = "상대 경로 복사"
+split_right = "오른쪽으로 분할"
+split_down = "아래로 분할"
+close_split_pane = "분할 창 닫기"
+focus_next_pane = "활성 창 전환"
+badge_pinned = "고정됨"
+badge_preview = "미리보기"
+badge_unsaved = "미저장"
+notice_tab_pinned = "고정된 탭입니다 — 고정 해제 후 ⌘W로 닫을 수 있습니다"
+notice_path_copied = "파일 경로를 복사했습니다"
+all_open_tabs = "열린 모든 탭"
+quick_open_action = "파일 및 탭 빠른 열기…"
+go_to_measure_action = "마디로 이동…"
+go_to_symbol_action = "파트 / 리허설 마크로 이동…"
+find_in_score_action = "악보에서 찾기…"
+quick_open_placeholder = "탭 또는 파일 검색 (: 마디, @ 파트/마크, > 명령)"
+go_to_measure_hint = "마디 번호 입력 (예: :38 또는 :38.2)"
+go_to_symbol_hint = "파트, 리허설 마크, 반복 기호 필터링"
+badge_open_tab = "열림"
+badge_workspace_file = "폴더"
+badge_recent_file = "최근"
+badge_part = "파트"
+badge_rehearsal = "마크"
+badge_measure = "마디"
+find_placeholder = "가사, 코드, 리허설 마크 또는 마디 검색…"
+find_no_results = "결과 없음"
+breadcrumb_root = "작업 영역"
+layout_continuous = "연속"
+layout_a4 = "A4"
+layout_source = "소스"
+builtin_piano_short = "피아노"
+open_folder = "폴더 열기…"
+close_folder = "폴더 닫기"
+refresh_folder = "폴더 새로고침"
+workspace_folder_section = "작업 폴더"
+no_folder_open = "악보 폴더 열기…"
+notice_disk_reloaded = "디스크에서 {name}을(를) 다시 불러왔습니다"
+disk_conflict_modified = "외부에서 디스크의 파일이 변경되었습니다"
+disk_conflict_deleted = "디스크의 파일이 삭제되었거나 이동되었습니다"
+disk_reload_btn = "디스크에서 다시 불러오기"
+disk_keep_btn = "현재 변경 유지"
+
 [[manual]]
 number = "제1장"
 title = "설계 철학과 미니멀 워크스페이스"
@@ -401,7 +454,7 @@ table = [
     [".svg (독립 벡터 정서)", "⌘E로 내보냅니다. 모든 SMuFL 글리프가 순수 벡터 경로로 변환되어 폰트 없이도 선명하게 출력됩니다."],
     [".musicxml / .mxl (MusicXML 4.0)", "⌘O 양방향 가져오기 및 압축 .mxl 내보내기 지원(Finale/Sibelius/MuseScore 호환)."],
     [".mid / .midi (표준 MIDI)", "Format 0/1 내보내기 및 2/3연음 스마트 양자화 가져오기."],
-    [".pdf (다중 페이지 A4 벡터)", "⌘P 또는 --export-pdf로 Flate 압축 SMuFL 벡터와 시스템 CJK 윤곽 PDF 생성. ⌥⌘P로 앱 내 A4 페이지 미리보기."],
+    [".pdf (다중 페이지 A4 벡터)", "⌃⌘P 또는 --export-pdf로 Flate 압축 SMuFL 벡터와 시스템 CJK 윤곽 PDF 생성. ⌥⌘P로 앱 내 A4 페이지 미리보기."],
     [".wav 및 .sf2 (오디오·SoundFont)", "⌥⌘W 또는 --export-wav로 16-bit 스테레오 WAV 렌더링. 재생 메뉴에서 .sf2 사운드폰트 로드 및 내장 피아노 복귀."],
 ]
 code_example = """# 지정 악보 열기 또는 언어 강제 지정 (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
@@ -426,16 +479,19 @@ subtitle = "모든 명령은 macOS 네이티브 메뉴 바에서도 실행할 �
 [[manual.sections]]
 heading = "파일 및 탭"
 table = [
-    ["⌘N / ⌘T", "새 빈 악보 탭 만들기"],
-    ["⌘O", ".tacet / .abc 파일 열기 (이미 열린 탭은 자동 포커스)"],
+    ["⌘N / ⌘T / ⇧⌘T", "새 빈 악보 탭 / 닫은 탭 다시 열기"],
+    ["⌘O / ⌥⌘O", "악보 파일 열기 / 작업 폴더 열기"],
+    ["⌘P / ⌘G / ⇧⌘O", "빠른 열기 / 마디 이동 (:) / 파트·리허설 마크 이동 (@)"],
+    ["⌘F", "가사, 코드, 마크 및 음표 검색"],
+    ["⌘\\ / ⇧⌘\\ / ⌥⌘\\", "오른쪽 분할 / 아래 분할 / 분할 닫기 (실시간 동기화)"],
     ["⌘S / ⇧⌘S", "저장 / 다른 이름으로 저장…"],
     ["⌘E / ⇧⌘E", "벡터 SVG 내보내기 / ABC 내보내기"],
-    ["⌘P / ⌥⌘P", "벡터 PDF 내보내기 / A4 페이지 미리보기 전환"],
+    ["⌃⌘P / ⌥⌘P", "벡터 PDF 내보내기 / A4 페이지 미리보기 전환"],
     ["⌥⌘W", "16-bit 스테레오 WAV 내보내기"],
-    ["⌥⌘R", "Finder에서 현재 파일 보기"],
-    ["⌘W", "현재 탭 닫기"],
-    ["⌃Tab / ⇧⌘]", "다음 열린 탭으로 이동"],
-    ["⌃⇧Tab / ⇧⌘[", "이전 열린 탭으로 이동"],
+    ["⌥⌘R / ⌥⌘C", "Finder에서 보기 / 파일 경로 복사"],
+    ["⌘W", "현재 탭 닫기 (고정 탭 보호)"],
+    ["⌃Tab / ⌃⇧Tab", "최근 사용 순 (MRU)으로 탭 전환"],
+    ["⇧⌘] / ⇧⌘[", "순서대로 다음 / 이전 탭 이동"],
     ["⌘1 – ⌘9", "1–9번 탭으로 바로 이동 (⌘9는 마지막 탭)"],
 ]
 
@@ -445,7 +501,7 @@ table = [
     ["⌘Z / ⇧⌘Z (⌘Y)", "실행 취소 / 다시 실행"],
     ["⌘I", "제목, 작곡가, 템포 인라인 편집"],
     ["⇧⌘M / ⇧⌘⌫", "끝에 빈 마디 추가 / 마지막 마디 삭제"],
-    ["⇧⌘P / ⌥⇧⌘⌫", "큰보표 파트 추가 / 마지막 파트 삭제"],
+    ["⌥⇧⌘P / ⌥⇧⌘⌫", "큰보표 파트 추가 / 마지막 파트 삭제"],
     ["⌃⌥C / ⌥V", "음자리표 순환(높은/낮은/가온, 클릭 가능) / 성부 1–2 전환"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "전체 선택 / 복사 / 잘라내기 / 붙여넣기 (Shift+클릭 / Shift+←→)"],
     ["⌘L", "인라인 가사 입력줄 열기 / 닫기 (CJK 글자 자동 정렬)"],

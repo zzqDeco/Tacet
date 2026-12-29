@@ -4,171 +4,20 @@ use tacet_engraving::{EngravedPage, RectSp};
 use tacet_i18n::bundle;
 
 use crate::score_canvas::ScoreSystemElement;
+use crate::tab::compute_disambiguated_tab_titles;
 use crate::theme::prefers_serif_latin;
 
 use super::actions::*;
+use super::tabs_ui::OpenTabMode;
 use super::TacetStudio;
 
 impl TacetStudio {
     // -------------------------------------------------------------------------
-    // Minimalist Chrome Renderers (Tab Strip Only, File Drawer, Buttonless Ribbon, About Manual)
+    // Minimalist Chrome Renderers (File Drawer, Buttonless Ribbon, Source/A4 Views)
+    // (Tab bar, context menu & overflow picker live in `tabs_ui.rs`)
     // -------------------------------------------------------------------------
 
-    pub(super) fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.theme.palette();
-
-        let mut tab_items = Vec::with_capacity(self.tabs.len());
-        for (idx, tab) in self.tabs.iter().enumerate() {
-            let active = idx == self.active_tab_idx;
-            let dirty = tab.is_dirty();
-            let tab_id = tab.id;
-            let title = tab.tab_title(self.locale);
-
-            tab_items.push(
-                div()
-                    .id(("tab", tab_id))
-                    .relative()
-                    .overflow_hidden()
-                    .h(if active { px(30.0) } else { px(28.0) })
-                    .when(active, |el| el.mb(px(-1.0)))
-                    .max_w(px(220.0))
-                    .px_3()
-                    .rounded_t_md()
-                    .cursor_pointer()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .border_t_1()
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(if active {
-                        palette.border
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .bg(if active {
-                        palette.page_bg
-                    } else {
-                        palette.tab_bar_bg
-                    })
-                    .when(!active, |el| el.hover(|st| st.bg(palette.hover_bg)))
-                    .when(active, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .h(px(2.0))
-                                .bg(palette.accent),
-                        )
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.switch_to_tab(idx, window, cx);
-                        }),
-                    )
-                    .when(dirty, |el| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .text_color(palette.accent)
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .child("●"),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .font_weight(if active {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .text_color(if active {
-                                palette.text_primary
-                            } else {
-                                palette.text_muted
-                            })
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .id(("tab-close", tab_id))
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(palette.text_muted)
-                            .hover(|st| st.bg(palette.active_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.request_close_tab(idx, window, cx);
-                                }),
-                            )
-                            .child("×"),
-                    ),
-            );
-        }
-
-        div()
-            .w_full()
-            .h(px(35.0))
-            .px_2p5()
-            .pt_1p5()
-            .bg(palette.tab_bar_bg)
-            .border_b_1()
-            .border_color(palette.border)
-            .flex()
-            .flex_row()
-            .items_end()
-            .child(
-                div()
-                    .id("tab-strip")
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .flex()
-                    .flex_row()
-                    .items_end()
-                    .gap_1()
-                    .children(tab_items)
-                    .child(
-                        div()
-                            .id("btn-new-tab")
-                            .mb_0p5()
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded_md()
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_sm()
-                            .text_color(palette.text_muted)
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.new_blank_tab(window, cx);
-                                }),
-                            )
-                            .child("+"),
-                    ),
-            )
-    }
-
-    /// Optional minimal file drawer (`⌘B`, closed by default): ONLY tabs, recents, templates.
+    /// Optional minimal file drawer (`⌘B`, closed by default): tabs, parts, rehearsals, recents, templates.
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.theme.palette();
         let b = bundle(self.locale);
@@ -184,11 +33,14 @@ impl TacetStudio {
                 .child(label)
         };
 
+        let display_titles = compute_disambiguated_tab_titles(&self.tabs, self.locale);
         let mut open_tab_rows = Vec::with_capacity(self.tabs.len());
         for (idx, tab) in self.tabs.iter().enumerate() {
             let is_cur = idx == self.active_tab_idx;
-            let title = tab.tab_title(self.locale);
+            let title = display_titles[idx].clone();
             let dirty = tab.is_dirty();
+            let pinned = tab.is_pinned;
+            let preview = tab.is_preview;
             open_tab_rows.push(
                 div()
                     .id(("side-tab", tab.id))
@@ -218,6 +70,7 @@ impl TacetStudio {
                             .flex_1()
                             .truncate()
                             .text_xs()
+                            .when(preview, |el| el.italic())
                             .text_color(if is_cur {
                                 palette.accent
                             } else {
@@ -230,6 +83,9 @@ impl TacetStudio {
                             })
                             .child(title),
                     )
+                    .when(pinned, |el| {
+                        el.child(div().text_xs().text_color(palette.text_muted).child("◈"))
+                    })
                     .when(dirty, |el| {
                         el.child(div().text_xs().text_color(palette.accent).child("●"))
                     }),
@@ -257,8 +113,15 @@ impl TacetStudio {
                     .hover(|st| st.bg(palette.hover_bg))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            if let Err(err) = this.open_path_in_tab(p_clone.clone(), window, cx) {
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            let mode = if ev.click_count >= 2 {
+                                OpenTabMode::Permanent
+                            } else {
+                                OpenTabMode::Preview
+                            };
+                            if let Err(err) =
+                                this.open_path_in_tab_with_mode(p_clone.clone(), mode, window, cx)
+                            {
                                 let b = bundle(this.locale);
                                 this.status_toast =
                                     b.notice_error(b.actions.open_file.as_str(), &err.to_string());

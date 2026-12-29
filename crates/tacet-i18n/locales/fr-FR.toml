@@ -252,6 +252,59 @@ empty_tuplet = "N-olet vide : '{}' exige au moins une note"
 wasm_plugin_fuel_exhausted = "Le plugin WASM '{plugin}' a dépassé son quota et a été arrêté"
 wasm_plugin_trap = "Erreur dans le plugin WASM '{plugin}' : {reason}"
 
+[workbench]
+close_tab = "Fermer"
+close_others = "Fermer les autres"
+close_right = "Fermer à droite"
+close_saved = "Fermer les enregistrés"
+close_all = "Tout fermer"
+pin_tab = "Épingler l'onglet"
+unpin_tab = "Désépingler"
+keep_preview_open = "Garder ouvert"
+reopen_closed_tab = "Rouvrir l'onglet fermé"
+copy_path = "Copier le chemin"
+copy_relative_path = "Copier le chemin relatif"
+split_right = "Scinder à droite"
+split_down = "Scinder en bas"
+close_split_pane = "Fermer le volet scindé"
+focus_next_pane = "Changer de volet actif"
+badge_pinned = "Épinglé"
+badge_preview = "Aperçu"
+badge_unsaved = "Modifié"
+notice_tab_pinned = "Onglet épinglé — désépinglez-le avant de fermer avec ⌘W"
+notice_path_copied = "Chemin copié"
+all_open_tabs = "Tous les onglets ouverts"
+quick_open_action = "Ouverture rapide…"
+go_to_measure_action = "Aller à la mesure…"
+go_to_symbol_action = "Aller à la partie / repère…"
+find_in_score_action = "Rechercher dans la partition…"
+quick_open_placeholder = "Rechercher onglets ou fichiers (: mesure, @ partie/repère, > commande)"
+go_to_measure_hint = "Saisissez un numéro de mesure (ex. :38 ou :38.2)"
+go_to_symbol_hint = "Filtrer les parties, repères de répétition ou renvois"
+badge_open_tab = "Ouvert"
+badge_workspace_file = "Dossier"
+badge_recent_file = "Récent"
+badge_part = "Partie"
+badge_rehearsal = "Repère"
+badge_measure = "Mesure"
+find_placeholder = "Chercher paroles, accords, repères ou mesure…"
+find_no_results = "Aucun résultat"
+breadcrumb_root = "Espace"
+layout_continuous = "Continu"
+layout_a4 = "A4"
+layout_source = "Source"
+builtin_piano_short = "Piano"
+open_folder = "Ouvrir un dossier…"
+close_folder = "Fermer le dossier"
+refresh_folder = "Actualiser le dossier"
+workspace_folder_section = "Dossier de travail"
+no_folder_open = "Ouvrir un dossier de partitions…"
+notice_disk_reloaded = "{name} rechargé depuis le disque"
+disk_conflict_modified = "Le fichier a été modifié sur le disque"
+disk_conflict_deleted = "Le fichier a été supprimé ou déplacé sur le disque"
+disk_reload_btn = "Recharger du disque"
+disk_keep_btn = "Conserver mes modifications"
+
 [[manual]]
 number = "Chapitre 1"
 title = "Philosophie et espace minimaliste"
@@ -401,7 +454,7 @@ table = [
     [".svg (Gravure vectorielle)", "Export via ⌘E avec glyphes SMuFL tracés en vecteurs purs : rendu net partout sans police musicale installée."],
     [".musicxml / .mxl (MusicXML 4.0)", "Import (⌘O) et export bidirectionnels incluant .mxl compressé (compatible Finale/Sibelius/MuseScore)."],
     [".mid / .midi (MIDI standard)", "Export Format 0/1 et import avec quantification binaire/triolet intelligente."],
-    [".pdf (A4 vectoriel multipage)", "Export via ⌘P ou --export-pdf (vecteurs SMuFL compressés Flate + contours CJK système). Aperçu A4 via ⌥⌘P."],
+    [".pdf (A4 vectoriel multipage)", "Export via ⌃⌘P ou --export-pdf (vecteurs SMuFL compressés Flate + contours CJK système). Aperçu A4 via ⌥⌘P."],
     [".wav et .sf2 (Audio & SoundFont)", "Export WAV stéréo 16 bits via ⌥⌘W ou --export-wav ; chargez un .sf2 ou revenez au piano intégré depuis Lecture."],
 ]
 code_example = """# Ouvrir une partition ou forcer la langue (zh-CN/en-US/ja-JP/ko-KR/fr-FR/de-DE)
@@ -426,16 +479,19 @@ subtitle = "Toutes les commandes sont également accessibles depuis la barre de 
 [[manual.sections]]
 heading = "Fichiers et onglets"
 table = [
-    ["⌘N / ⌘T", "Nouvel onglet de partition vierge"],
-    ["⌘O", "Ouvrir .tacet / .abc (focus automatique si déjà ouvert)"],
+    ["⌘N / ⌘T / ⇧⌘T", "Nouvel onglet vierge / Rouvrir l'onglet fermé"],
+    ["⌘O / ⌥⌘O", "Ouvrir une partition / Ouvrir un dossier de travail"],
+    ["⌘P / ⌘G / ⇧⌘O", "Ouverture rapide / Aller à la mesure (:) / Partie ou repère (@)"],
+    ["⌘F", "Rechercher paroles, accords, repères ou notes"],
+    ["⌘\\ / ⇧⌘\\ / ⌥⌘\\", "Scinder à droite / en bas / Fermer la scission"],
     ["⌘S / ⇧⌘S", "Enregistrer / Enregistrer sous…"],
     ["⌘E / ⇧⌘E", "Exporter SVG vectoriel / Exporter ABC"],
-    ["⌘P / ⌥⌘P", "Exporter PDF vectoriel / Aperçu paginé A4"],
+    ["⌃⌘P / ⌥⌘P", "Exporter PDF vectoriel / Aperçu paginé A4"],
     ["⌥⌘W", "Exporter WAV stéréo 16 bits"],
-    ["⌥⌘R", "Afficher le fichier actif dans le Finder"],
-    ["⌘W", "Fermer l'onglet actif"],
-    ["⌃Tab / ⇧⌘]", "Onglet suivant"],
-    ["⌃⇧Tab / ⇧⌘[", "Onglet précédent"],
+    ["⌥⌘R / ⌥⌘C", "Afficher dans le Finder / Copier le chemin"],
+    ["⌘W", "Fermer l'onglet actif (onglets épinglés protégés)"],
+    ["⌃Tab / ⌃⇧Tab", "Basculer par ordre récent (MRU)"],
+    ["⇧⌘] / ⇧⌘[", "Onglet suivant / précédent dans la barre"],
     ["⌘1 – ⌘9", "Aller à l'onglet 1–9 (⌘9 sélectionne le dernier)"],
 ]
 
@@ -445,7 +501,7 @@ table = [
     ["⌘Z / ⇧⌘Z (⌘Y)", "Annuler / Rétablir"],
     ["⌘I", "Modifier titre, compositeur et tempo sur place"],
     ["⇧⌘M / ⇧⌘⌫", "Ajouter une mesure / Supprimer la dernière mesure"],
-    ["⇧⌘P / ⌥⇧⌘⌫", "Ajouter une portée (grand système) / Supprimer la dernière portée"],
+    ["⌥⇧⌘P / ⌥⇧⌘⌫", "Ajouter une portée (grand système) / Supprimer la dernière portée"],
     ["⌃⌥C / ⌥V", "Changer la clé (Sol/Fa/Ut, ou clic sur la clé) / Voix 1–2"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "Tout sélectionner / Copier / Couper / Coller des mesures (Shift+clic / Shift+←→)"],
     ["⌘L", "Ouvrir / fermer le ruban de paroles (découpage auto CJK)"],
