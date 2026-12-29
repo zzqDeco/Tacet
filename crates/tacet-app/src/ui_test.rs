@@ -24,15 +24,16 @@ use crate::studio::{
     AddStaffPartAction, AppendMeasureAction, AuthoringMode, CloseSavedTabsAction, CloseTabAction,
     CycleClefAction, CycleMeterAction, CycleRepeatAction, CycleSynthAction, CycleTheme,
     DeleteLastMeasureAction, DismissModalOrRibbon, EditMetadataAction, HeaderEditField,
-    KeyFifthsUpAction, MruNextTabAction, NewTabAction, NextTabAction, OpenTabMode,
-    PinActiveTabAction, PlayFromStartAction, PrevTabAction, RedoAction, RemoveLastPartAction,
-    ReopenClosedTabAction, SamplePreset, SelectDialectAction, SelectLocaleAction,
-    SelectNextMeasureAction, SelectPrevMeasureAction, SelectTab1, SwitchVoiceAction, TacetStudio,
-    TempoUpAction, ToggleAboutManualAction, ToggleConcertPitchAction, ToggleFocusModeAction,
-    ToggleLocaleAction, ToggleLyricsRibbonAction, ToggleMetronomeAction, TogglePageViewAction,
-    TogglePlayback, ToggleSidebarAction, ToggleSourceView, ToggleStaccatoAction,
-    TransposeOctaveDown, TransposeOctaveUp, TransposeStepDown, TransposeStepUp, UndoAction,
-    ZoomInAction, ZoomOutAction, ZoomResetAction,
+    KeyFifthsUpAction, MruNextTabAction, NewTabAction, NextTabAction, OpenGoToMeasureAction,
+    OpenGoToSymbolAction, OpenQuickOpenAction, OpenTabMode, PaletteMode, PinActiveTabAction,
+    PlayFromStartAction, PrevTabAction, RedoAction, RemoveLastPartAction, ReopenClosedTabAction,
+    SamplePreset, SelectDialectAction, SelectLocaleAction, SelectNextMeasureAction,
+    SelectPrevMeasureAction, SelectTab1, SwitchVoiceAction, TacetStudio, TempoUpAction,
+    ToggleAboutManualAction, ToggleConcertPitchAction, ToggleFindInScoreAction,
+    ToggleFocusModeAction, ToggleLocaleAction, ToggleLyricsRibbonAction, ToggleMetronomeAction,
+    TogglePageViewAction, TogglePlayback, ToggleSidebarAction, ToggleSourceView,
+    ToggleStaccatoAction, TransposeOctaveDown, TransposeOctaveUp, TransposeStepDown,
+    TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction, ZoomResetAction,
 };
 use crate::tab::compute_disambiguated_tab_titles;
 use crate::theme::StudioTheme;
@@ -2290,8 +2291,123 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     });
                     let _ = fs::remove_dir_all(&stage21_dir);
 
+                    // Stage 22: Unified `⌘P` Quick Open, `:bar` Go-to-Measure, `@symbol` Go-to-Symbol,
+                    // Breadcrumbs, and `⌘F` Find in Score.
+                    studio.update(cx, |s, cx| {
+                        s.load_preset(SamplePreset::AutumnLeaves, window, cx);
+                        // Annotate bar 5 (idx 4) with rehearsal [Bridge] and bar 6 (idx 5) with lyric + chord.
+                        let tab = s.active_tab_mut();
+                        if tab.document.parts[0].measures.len() > 5 {
+                            tab.document.parts[0].measures[4].rehearsal_mark =
+                                Some("Bridge".to_owned());
+                            tab.document.parts[0].measures[5].lyrics.push(
+                                tacet_ir::LyricToken::new(0, "Autumn", false, 1),
+                            );
+                            tab.document.parts[0].measures[5].chords.push(
+                                tacet_ir::AnchoredChordSymbol {
+                                    beat_offset: num_rational::Ratio::new(0, 1),
+                                    text: "Cmaj7".to_owned(),
+                                },
+                            );
+                            tab.bump_revision();
+                        }
+                    });
+
+                    // 22A: `⌘P` Quick Open opens in Files mode and lists open tabs.
+                    dispatch_studio_action(&studio, &OpenQuickOpenAction, window, cx);
+                    {
+                        let s = studio.read(cx);
+                        assert_cond(
+                            s.palette_open && s.palette_mode == PaletteMode::Files,
+                            "stage 22A OpenQuickOpenAction must open palette in Files mode",
+                        );
+                        let entries = s.filtered_palette_entries("");
+                        assert_cond(
+                            !entries.is_empty(),
+                            "stage 22A Quick Open must list open tabs",
+                        );
+                    }
+
+                    // 22B: `:6` Go-to-Measure jumps directly to measure_idx == 5.
+                    dispatch_studio_action(&studio, &OpenGoToMeasureAction, window, cx);
+                    studio.update(cx, |s, cx| {
+                        let entries = s.filtered_palette_entries(":6");
+                        assert_cond(
+                            !entries.is_empty(),
+                            "stage 22B ':6' must yield GoToMeasure entry",
+                        );
+                        s.execute_palette_entry(entries[0].clone(), window, cx);
+                    });
+                    assert_cond(
+                        studio.read(cx).active_tab().selection.measure_idx == 5
+                            && !studio.read(cx).palette_open,
+                        "stage 22B executing ':6' must jump to measure_idx 5 and close palette",
+                    );
+
+                    // 22C: `@Bridge` Go-to-Symbol jumps to rehearsal mark [Bridge] at measure_idx == 4.
+                    dispatch_studio_action(&studio, &OpenGoToSymbolAction, window, cx);
+                    studio.update(cx, |s, cx| {
+                        let entries = s.filtered_palette_entries("@Bridge");
+                        assert_cond(
+                            !entries.is_empty(),
+                            "stage 22C '@Bridge' must match rehearsal mark [Bridge]",
+                        );
+                        s.execute_palette_entry(entries[0].clone(), window, cx);
+                    });
+                    assert_cond(
+                        studio.read(cx).active_tab().selection.measure_idx == 4,
+                        "stage 22C executing '@Bridge' must jump to measure_idx 4",
+                    );
+
+                    // 22D: `⌘F` Find in Score finds lyric "Autumn" (bar 6) and chord "Cmaj7".
+                    dispatch_studio_action(&studio, &ToggleFindInScoreAction, window, cx);
+                    assert_cond(
+                        studio.read(cx).find_open,
+                        "stage 22D ToggleFindInScoreAction must open Find in Score bar",
+                    );
+                    studio.update(cx, |s, cx| {
+                        s.update_find_query("Autumn", window, cx);
+                    });
+                    assert_cond(
+                        studio.read(cx).find_matches.len() == 1
+                            && studio.read(cx).active_tab().selection.measure_idx == 5,
+                        "stage 22D Find in Score must match lyric 'Autumn' at measure_idx 5",
+                    );
+                    studio.update(cx, |s, cx| {
+                        s.update_find_query("cmaj7", window, cx);
+                    });
+                    assert_cond(
+                        studio.read(cx).find_matches.len() >= 2
+                            && studio
+                                .read(cx)
+                                .find_matches
+                                .iter()
+                                .any(|h| h.measure_idx == 5),
+                        "stage 22D Find in Score must match multiple 'cmaj7' chords including measure_idx 5",
+                    );
+                    let first_hit_bar = studio.read(cx).active_tab().selection.measure_idx;
+                    studio.update(cx, |s, cx| {
+                        s.find_next_match(window, cx);
+                    });
+                    assert_cond(
+                        studio.read(cx).active_tab().selection.measure_idx != first_hit_bar,
+                        "stage 22D find_next_match must advance to next chord hit",
+                    );
+                    studio.update(cx, |s, cx| {
+                        s.find_prev_match(window, cx);
+                    });
+                    assert_cond(
+                        studio.read(cx).active_tab().selection.measure_idx == first_hit_bar,
+                        "stage 22D find_prev_match must step back to first chord hit",
+                    );
+                    dispatch_studio_action(&studio, &DismissModalOrRibbon, window, cx);
+                    assert_cond(
+                        !studio.read(cx).find_open,
+                        "stage 22D Esc must close Find in Score bar",
+                    );
+
                     println!(
-                        "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 industrial tabs verified",
+                        "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find verified",
                         env!("CARGO_PKG_VERSION")
                     );
                     cx.quit();

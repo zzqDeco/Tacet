@@ -29,8 +29,11 @@ actions!(
         Copy,
         NextMeasure,
         PrevMeasure,
+        UpItem,
+        DownItem,
         DismissRibbon,
         CommitInput,
+        ShiftCommitInput,
         AuditionPlayback,
     ]
 );
@@ -42,11 +45,14 @@ pub enum InlineInputEvent {
     CursorMoved { cursor_byte: usize },
     RequestNextMeasure,
     RequestPrevMeasure,
+    RequestUp,
+    RequestDown,
     RequestStepPrevMeasureTail,
     RequestStepNextMeasureHead,
     RequestTogglePlayback,
     RequestDismiss,
     RequestCommit,
+    RequestShiftCommit,
 }
 
 /// Registers keybindings for the `InlineMeasureInput` context.
@@ -66,8 +72,11 @@ pub fn bind_inline_input_keys(cx: &mut App) {
         KeyBinding::new("end", End, Some("InlineMeasureInput")),
         KeyBinding::new("tab", NextMeasure, Some("InlineMeasureInput")),
         KeyBinding::new("shift-tab", PrevMeasure, Some("InlineMeasureInput")),
+        KeyBinding::new("up", UpItem, Some("InlineMeasureInput")),
+        KeyBinding::new("down", DownItem, Some("InlineMeasureInput")),
         KeyBinding::new("escape", DismissRibbon, Some("InlineMeasureInput")),
         KeyBinding::new("enter", CommitInput, Some("InlineMeasureInput")),
+        KeyBinding::new("shift-enter", ShiftCommitInput, Some("InlineMeasureInput")),
         KeyBinding::new("shift-space", AuditionPlayback, Some("InlineMeasureInput")),
     ]);
 }
@@ -310,12 +319,24 @@ impl InlineTextInput {
         cx.emit(InlineInputEvent::RequestPrevMeasure);
     }
 
+    fn up_item(&mut self, _: &UpItem, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(InlineInputEvent::RequestUp);
+    }
+
+    fn down_item(&mut self, _: &DownItem, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(InlineInputEvent::RequestDown);
+    }
+
     fn dismiss(&mut self, _: &DismissRibbon, _window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(InlineInputEvent::RequestDismiss);
     }
 
     fn commit(&mut self, _: &CommitInput, _window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(InlineInputEvent::RequestCommit);
+    }
+
+    fn shift_commit(&mut self, _: &ShiftCommitInput, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(InlineInputEvent::RequestShiftCommit);
     }
 
     fn audition_playback(
@@ -1020,8 +1041,11 @@ impl Render for InlineTextInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::next_measure))
             .on_action(cx.listener(Self::prev_measure))
+            .on_action(cx.listener(Self::up_item))
+            .on_action(cx.listener(Self::down_item))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::commit))
+            .on_action(cx.listener(Self::shift_commit))
             .on_action(cx.listener(Self::audition_playback))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

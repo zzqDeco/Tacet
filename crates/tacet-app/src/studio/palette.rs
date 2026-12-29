@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use gpui::{div, prelude::*, px, Context, MouseButton, Window};
 use num_rational::Ratio;
 use tacet_i18n::{bundle, Locale};
@@ -6,7 +8,19 @@ use tacet_ir::{
     ScoreTransaction, SpannerKind, TimeSignature,
 };
 
+use crate::studio::tabs_ui::OpenTabMode;
+use crate::tab::compute_disambiguated_tab_titles;
+
 use super::TacetStudio;
+
+/// Default search mode when opening the unified Quick Open / Command Palette overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteMode {
+    /// `⌘P` — bare query searches Open Tabs (MRU), Workspace Folder files, and Recent Files.
+    Files,
+    /// `⌘K` / `⇧⌘P` / `/` — bare query searches Score & Workbench commands.
+    Commands,
+}
 
 #[derive(Clone, Debug)]
 pub struct PaletteCommand {
@@ -496,10 +510,73 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
 #[derive(Clone, Debug)]
 pub(crate) enum PaletteEntry {
     Static(&'static PaletteCommand),
+    WorkbenchCmd {
+        id: &'static str,
+        label: String,
+        shortcut: &'static str,
+    },
     DynamicSynth {
         spec: tacet_audio::ExternalSynthSpec,
         label: String,
     },
+    SwitchTab {
+        tab_id: u64,
+        title: String,
+        subtitle: String,
+        is_dirty: bool,
+        is_pinned: bool,
+    },
+    OpenFile {
+        path: PathBuf,
+        title: String,
+        subtitle: String,
+        badge: String,
+    },
+    GoToMeasure {
+        measure_idx: usize,
+        label: String,
+        subtitle: String,
+    },
+    GoToSymbol {
+        part_idx: Option<usize>,
+        measure_idx: usize,
+        label: String,
+        badge: String,
+    },
+}
+
+fn fuzzy_match_score(haystack: &str, query: &str) -> Option<i32> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let hay = haystack.to_lowercase();
+    if hay.starts_with(&q) {
+        return Some(300 - hay.len() as i32);
+    }
+    if hay.contains(&q) {
+        return Some(200 - hay.len() as i32);
+    }
+    if q.split_whitespace().all(|tok| hay.contains(tok)) {
+        return Some(150 - hay.len() as i32);
+    }
+    // Subsequence match for compact initials like "dd" -> "dearest-drop".
+    let mut hi = hay.chars();
+    let mut gaps = 0i32;
+    for qc in q.chars().filter(|c| !c.is_whitespace()) {
+        let mut found = false;
+        for hc in hi.by_ref() {
+            if hc == qc {
+                found = true;
+                break;
+            }
+            gaps += 1;
+        }
+        if !found {
+            return None;
+        }
+    }
+    Some(80 - gaps.min(75))
 }
 
 pub fn filter_palette_commands(query: &str, locale: Locale) -> Vec<&'static PaletteCommand> {
@@ -522,15 +599,35 @@ pub fn filter_palette_commands(query: &str, locale: Locale) -> Vec<&'static Pale
 
 impl TacetStudio {
     pub(crate) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_quick_open("", PaletteMode::Commands, window, cx);
+    }
+
+    pub(crate) fn open_quick_open(
+        &mut self,
+        initial_text: &str,
+        mode: PaletteMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.palette_open = true;
+        self.palette_mode = mode;
         self.palette_selected_idx = 0;
+        self.tab_context_menu = None;
+        self.tab_overflow_open = None;
+        self.breadcrumb_popover = None;
         let theme = self.theme;
+        let placeholder = match mode {
+            PaletteMode::Files => bundle(self.locale).workbench.quick_open_placeholder.clone(),
+            PaletteMode::Commands => bundle(self.locale).actions.command_palette.clone(),
+        };
         let mut focus_fh = None;
+        let cursor = initial_text.len();
         self.palette_input.update(cx, |inp, cx| {
             inp.theme = theme;
             inp.monospace = false;
             inp.pipe_advances_measure = false;
-            inp.set_text_and_cursor(String::new(), 0, window, cx);
+            inp.set_placeholder(placeholder, cx);
+            inp.set_text_and_cursor(initial_text.to_owned(), cursor, window, cx);
             focus_fh = Some(inp.focus_handle.clone());
         });
         if let Some(fh) = focus_fh {
@@ -545,6 +642,12 @@ impl TacetStudio {
         cx.notify();
     }
 
+    fn record_recent_palette_cmd(&mut self, cmd_id: &str) {
+        self.recent_palette_cmd_ids.retain(|id| id != cmd_id);
+        self.recent_palette_cmd_ids.insert(0, cmd_id.to_owned());
+        self.recent_palette_cmd_ids.truncate(8);
+    }
+
     pub(crate) fn execute_palette_command(
         &mut self,
         cmd_id: &str,
@@ -552,6 +655,7 @@ impl TacetStudio {
         cx: &mut Context<Self>,
     ) {
         self.palette_open = false;
+        self.record_recent_palette_cmd(cmd_id);
         let mut mutated = false;
         match cmd_id {
             "spanner_cresc" | "spanner_dim" | "spanner_pedal" | "spanner_8va" | "spanner_8vb"
@@ -1125,23 +1229,387 @@ impl TacetStudio {
         cx.notify();
     }
 
-    pub(crate) fn filtered_palette_entries(&self, query: &str) -> Vec<PaletteEntry> {
-        let mut entries: Vec<PaletteEntry> = filter_palette_commands(query, self.locale)
-            .into_iter()
-            .map(PaletteEntry::Static)
-            .collect();
-        let q = query.trim().to_lowercase();
-        for (spec, label) in self.collect_selectable_synths() {
-            let hay = format!(
-                "{} {} synth synthesizer audio tsp 音源 音色",
-                label.to_lowercase(),
-                spec.adapter_id.to_lowercase()
-            );
-            if q.is_empty() || q.split_whitespace().all(|tok| hay.contains(tok)) {
-                entries.push(PaletteEntry::DynamicSynth { spec, label });
+    fn workbench_palette_commands(
+        &self,
+    ) -> Vec<(&'static str, String, &'static str, &'static str)> {
+        let b = bundle(self.locale);
+        let wb = &b.workbench;
+        vec![
+            (
+                "wb_quick_open",
+                wb.quick_open_action.clone(),
+                "quick open file tab switcher 快速打开 文件 标签",
+                "⌘P",
+            ),
+            (
+                "wb_goto_measure",
+                wb.go_to_measure_action.clone(),
+                "go to measure bar jump 跳转 小节",
+                "⌘G",
+            ),
+            (
+                "wb_goto_symbol",
+                wb.go_to_symbol_action.clone(),
+                "go to symbol part rehearsal 跳转 声部 排练记号",
+                "⇧⌘O",
+            ),
+            (
+                "wb_find_in_score",
+                wb.find_in_score_action.clone(),
+                "find search lyrics chord 查找 搜索 歌词 和弦",
+                "⌘F",
+            ),
+            (
+                "wb_pin_tab",
+                if self.active_tab().is_pinned {
+                    wb.unpin_tab.clone()
+                } else {
+                    wb.pin_tab.clone()
+                },
+                "pin unpin tab 固定 标签",
+                "",
+            ),
+            (
+                "wb_reopen_closed",
+                wb.reopen_closed_tab.clone(),
+                "reopen closed tab undo close 恢复 已关闭 标签",
+                "⇧⌘T",
+            ),
+            (
+                "wb_close_saved",
+                wb.close_saved.clone(),
+                "close saved clean tabs 关闭 已保存 标签",
+                "",
+            ),
+            (
+                "wb_keep_preview",
+                wb.keep_preview_open.clone(),
+                "keep preview tab open 保持 预览 标签",
+                "",
+            ),
+        ]
+    }
+
+    fn execute_workbench_command(
+        &mut self,
+        cmd_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette_open = false;
+        self.record_recent_palette_cmd(cmd_id);
+        match cmd_id {
+            "wb_quick_open" => self.open_quick_open("", PaletteMode::Files, window, cx),
+            "wb_goto_measure" => self.open_quick_open(":", PaletteMode::Files, window, cx),
+            "wb_goto_symbol" => self.open_quick_open("@", PaletteMode::Files, window, cx),
+            "wb_find_in_score" => self.open_find_in_score(window, cx),
+            "wb_pin_tab" => {
+                let id = self.active_tab().id;
+                self.toggle_pin_tab(id, window, cx);
+                self.refresh_app_menus(cx);
+            }
+            "wb_reopen_closed" => {
+                self.reopen_closed_tab(window, cx);
+            }
+            "wb_close_saved" => {
+                let pane = self.active_tab().pane_idx;
+                self.close_saved_tabs(pane, window, cx);
+            }
+            "wb_keep_preview" => {
+                let id = self.active_tab().id;
+                self.keep_preview_tab_open(id, cx);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn filtered_palette_entries(&self, raw_query: &str) -> Vec<PaletteEntry> {
+        let trimmed = raw_query.trim_start();
+        let b = bundle(self.locale);
+
+        // 1. `:` prefix -> Go to Measure
+        if let Some(rest) = trimmed.strip_prefix(':') {
+            let tab = self.active_tab();
+            let total = tab.document.measure_count().max(1);
+            let rest = rest.trim();
+            if let Some(bar_str) = rest.split(['.', ':']).next().filter(|s| !s.is_empty()) {
+                if let Ok(bar_num) = bar_str.parse::<usize>() {
+                    let clamped = bar_num.clamp(1, total);
+                    let m_idx = clamped - 1;
+                    let rehearsal = tab
+                        .document
+                        .parts
+                        .first()
+                        .and_then(|p| p.measures.get(m_idx))
+                        .and_then(|m| m.rehearsal_mark.as_ref())
+                        .map(|r| format!("[{r}] · "))
+                        .unwrap_or_default();
+                    let time = tab.document.effective_time(tab.selection.part_idx, m_idx);
+                    return vec![PaletteEntry::GoToMeasure {
+                        measure_idx: m_idx,
+                        label: b.measure_indicator(clamped, total),
+                        subtitle: format!("{rehearsal}{time}"),
+                    }];
+                }
+            }
+            // Empty `:` -> quick jump landmarks (M1, current, rehearsals, final bar).
+            let mut entries = Vec::new();
+            let mut seen_bars = std::collections::HashSet::new();
+            let mut push_bar = |m_idx: usize, extra: String| {
+                if m_idx < total && seen_bars.insert(m_idx) {
+                    entries.push(PaletteEntry::GoToMeasure {
+                        measure_idx: m_idx,
+                        label: b.measure_indicator(m_idx + 1, total),
+                        subtitle: extra,
+                    });
+                }
+            };
+            if let Some(p0) = tab.document.parts.first() {
+                for (m_idx, m) in p0.measures.iter().enumerate() {
+                    if let Some(ref r) = m.rehearsal_mark {
+                        push_bar(m_idx, format!("[{r}]"));
+                    }
+                }
+            }
+            push_bar(0, b.workbench.go_to_measure_hint.clone());
+            push_bar(tab.selection.measure_idx, b.workbench.badge_measure.clone());
+            if total > 1 {
+                push_bar(total - 1, format!("M{total}"));
+            }
+            return entries;
+        }
+
+        // 2. `@` prefix -> Go to Symbol (Parts, Rehearsals, Navigation Marks, Meter/Clef changes)
+        if let Some(rest) = trimmed.strip_prefix('@') {
+            let tab = self.active_tab();
+            let q = rest.trim();
+            let mut scored: Vec<(i32, PaletteEntry)> = Vec::new();
+            for (p_idx, part) in tab.document.parts.iter().enumerate() {
+                let label = format!("P{} · {}", p_idx + 1, part.name);
+                if let Some(sc) = fuzzy_match_score(&label, q) {
+                    scored.push((
+                        sc + 20,
+                        PaletteEntry::GoToSymbol {
+                            part_idx: Some(p_idx),
+                            measure_idx: tab.selection.measure_idx,
+                            label,
+                            badge: b.workbench.badge_part.clone(),
+                        },
+                    ));
+                }
+            }
+            if let Some(p0) = tab.document.parts.first() {
+                for (m_idx, m) in p0.measures.iter().enumerate() {
+                    if let Some(ref r) = m.rehearsal_mark {
+                        let label = format!("[{r}] · M{}", m.number);
+                        if let Some(sc) = fuzzy_match_score(&label, q) {
+                            scored.push((
+                                sc + 30,
+                                PaletteEntry::GoToSymbol {
+                                    part_idx: None,
+                                    measure_idx: m_idx,
+                                    label,
+                                    badge: b.workbench.badge_rehearsal.clone(),
+                                },
+                            ));
+                        }
+                    }
+                    for &nav in &m.navigation {
+                        let label = format!("{} · M{}", nav.display_label(), m.number);
+                        if let Some(sc) = fuzzy_match_score(&label, q) {
+                            scored.push((
+                                sc + 15,
+                                PaletteEntry::GoToSymbol {
+                                    part_idx: None,
+                                    measure_idx: m_idx,
+                                    label,
+                                    badge: b.workbench.badge_rehearsal.clone(),
+                                },
+                            ));
+                        }
+                    }
+                    if let Some(attr) = m.attributes_change {
+                        if let Some(ts) = attr.time {
+                            let label = format!("{ts} · M{}", m.number);
+                            if let Some(sc) = fuzzy_match_score(&label, q) {
+                                scored.push((
+                                    sc,
+                                    PaletteEntry::GoToSymbol {
+                                        part_idx: None,
+                                        measure_idx: m_idx,
+                                        label,
+                                        badge: b.workbench.badge_measure.clone(),
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+            return scored.into_iter().map(|(_, e)| e).collect();
+        }
+
+        // 3. `>` prefix OR `PaletteMode::Commands` -> Commands + Workbench + External Synths
+        let explicit_cmd_query = trimmed.strip_prefix('>');
+        if explicit_cmd_query.is_some() || self.palette_mode == PaletteMode::Commands {
+            let cmd_q = explicit_cmd_query.unwrap_or(trimmed).trim();
+            let q_low = cmd_q.to_lowercase();
+            let mut entries: Vec<PaletteEntry> = Vec::new();
+
+            // Workbench commands first when matching.
+            for (id, label, kw, shortcut) in self.workbench_palette_commands() {
+                let hay = format!("{} {kw}", label.to_lowercase());
+                if q_low.is_empty() || q_low.split_whitespace().all(|tok| hay.contains(tok)) {
+                    entries.push(PaletteEntry::WorkbenchCmd {
+                        id,
+                        label,
+                        shortcut,
+                    });
+                }
+            }
+
+            let static_cmds = filter_palette_commands(cmd_q, self.locale);
+            for cmd in static_cmds {
+                entries.push(PaletteEntry::Static(cmd));
+            }
+            for (spec, label) in self.collect_selectable_synths() {
+                let hay = format!(
+                    "{} {} synth synthesizer audio tsp 音源 音色",
+                    label.to_lowercase(),
+                    spec.adapter_id.to_lowercase()
+                );
+                if q_low.is_empty() || q_low.split_whitespace().all(|tok| hay.contains(tok)) {
+                    entries.push(PaletteEntry::DynamicSynth { spec, label });
+                }
+            }
+
+            // Bubble recently used commands to the top when query is empty.
+            if q_low.is_empty() && !self.recent_palette_cmd_ids.is_empty() {
+                entries.sort_by_key(|entry| {
+                    let id = match entry {
+                        PaletteEntry::Static(c) => Some(c.id),
+                        PaletteEntry::WorkbenchCmd { id, .. } => Some(*id),
+                        _ => None,
+                    };
+                    id.and_then(|cid| self.recent_palette_cmd_ids.iter().position(|r| r == cid))
+                        .unwrap_or(usize::MAX)
+                });
+            }
+            return entries;
+        }
+
+        // 4. `PaletteMode::Files` (`⌘P`) -> Open Tabs (MRU order) + Workspace Files + Recent Files
+        let titles = compute_disambiguated_tab_titles(&self.tabs, self.locale);
+        let mut open_paths: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        let mut scored: Vec<(i32, PaletteEntry)> = Vec::new();
+
+        // Build MRU-ordered list of open tab indices.
+        let mut ordered_indices: Vec<usize> = Vec::with_capacity(self.tabs.len());
+        for &mru_id in &self.mru_tab_ids {
+            if let Some(i) = self.tabs.iter().position(|t| t.id == mru_id) {
+                ordered_indices.push(i);
             }
         }
-        entries
+        for i in 0..self.tabs.len() {
+            if !ordered_indices.contains(&i) {
+                ordered_indices.push(i);
+            }
+        }
+
+        for (rank, idx) in ordered_indices.into_iter().enumerate() {
+            let tab = &self.tabs[idx];
+            if let Some(ref p) = tab.file_path {
+                open_paths.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
+            }
+            let title = titles[idx].clone();
+            let subtitle = tab
+                .file_path
+                .as_ref()
+                .and_then(|p| p.parent())
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_else(|| tab.document.meta.title.clone());
+            let hay = format!("{title} {subtitle} {}", tab.document.meta.title);
+            if let Some(sc) = fuzzy_match_score(&hay, trimmed) {
+                scored.push((
+                    sc + 500 - (rank as i32 * 4),
+                    PaletteEntry::SwitchTab {
+                        tab_id: tab.id,
+                        title,
+                        subtitle,
+                        is_dirty: tab.is_dirty(),
+                        is_pinned: tab.is_pinned,
+                    },
+                ));
+            }
+        }
+
+        // Workspace folder files (indexed in Phase 4)
+        for path in &self.workspace_files {
+            let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            if open_paths.contains(&canon) {
+                continue;
+            }
+            let title = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("score.tacet")
+                .to_owned();
+            let subtitle = path
+                .parent()
+                .and_then(|d| d.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_owned();
+            let hay = format!("{title} {}", path.to_string_lossy());
+            if let Some(sc) = fuzzy_match_score(&hay, trimmed) {
+                open_paths.insert(canon);
+                scored.push((
+                    sc + 250,
+                    PaletteEntry::OpenFile {
+                        path: path.clone(),
+                        title,
+                        subtitle,
+                        badge: b.workbench.badge_workspace_file.clone(),
+                    },
+                ));
+            }
+        }
+
+        // Recent files from preferences
+        for path in &self.prefs.recent_files {
+            if !path.is_file() {
+                continue;
+            }
+            let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            if open_paths.contains(&canon) {
+                continue;
+            }
+            let title = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("score.tacet")
+                .to_owned();
+            let subtitle = path
+                .parent()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let hay = format!("{title} {subtitle}");
+            if let Some(sc) = fuzzy_match_score(&hay, trimmed) {
+                scored.push((
+                    sc + 120,
+                    PaletteEntry::OpenFile {
+                        path: path.clone(),
+                        title,
+                        subtitle,
+                        badge: b.workbench.badge_recent_file.clone(),
+                    },
+                ));
+            }
+        }
+
+        scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+        scored.into_iter().map(|(_, e)| e).collect()
     }
 
     pub(crate) fn execute_palette_entry(
@@ -1152,11 +1620,46 @@ impl TacetStudio {
     ) {
         match entry {
             PaletteEntry::Static(cmd) => self.execute_palette_command(cmd.id, window, cx),
+            PaletteEntry::WorkbenchCmd { id, .. } => self.execute_workbench_command(id, window, cx),
             PaletteEntry::DynamicSynth { spec, label } => {
                 self.palette_open = false;
                 self.activate_external_synth_async(spec, label, window, cx);
                 window.focus(&self.canvas_focus, cx);
                 cx.notify();
+            }
+            PaletteEntry::SwitchTab { tab_id, .. } => {
+                self.palette_open = false;
+                if let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) {
+                    self.switch_to_tab(idx, window, cx);
+                }
+                window.focus(&self.canvas_focus, cx);
+                cx.notify();
+            }
+            PaletteEntry::OpenFile { path, .. } => {
+                self.palette_open = false;
+                if let Err(err) =
+                    self.open_path_in_tab_with_mode(path, OpenTabMode::Permanent, window, cx)
+                {
+                    let b = bundle(self.locale);
+                    self.status_toast =
+                        b.notice_error(b.actions.open_file.as_str(), &err.to_string());
+                }
+                window.focus(&self.canvas_focus, cx);
+                cx.notify();
+            }
+            PaletteEntry::GoToMeasure { measure_idx, .. } => {
+                self.palette_open = false;
+                self.jump_to_measure_and_part(None, measure_idx, window, cx);
+                window.focus(&self.canvas_focus, cx);
+            }
+            PaletteEntry::GoToSymbol {
+                part_idx,
+                measure_idx,
+                ..
+            } => {
+                self.palette_open = false;
+                self.jump_to_measure_and_part(part_idx, measure_idx, window, cx);
+                window.focus(&self.canvas_focus, cx);
             }
         }
     }
@@ -1176,23 +1679,66 @@ impl TacetStudio {
             .enumerate()
             .map(|(idx, entry)| {
                 let active = idx == sel;
-                let (label, shortcut, is_active_synth) = match &entry {
-                    PaletteEntry::Static(cmd) => (
-                        b.palette_label(cmd.id).unwrap_or(cmd.label).to_owned(),
-                        cmd.shortcut,
-                        false,
-                    ),
-                    PaletteEntry::DynamicSynth { spec, label } => {
-                        let is_cur = self.active_external_synth.as_ref().is_some_and(|cur| {
-                            cur.adapter_id == spec.adapter_id && cur.target == spec.target
-                        });
-                        (
-                            format!("🎹 {label}"),
-                            if is_cur { "●" } else { "TSP" },
-                            is_cur,
-                        )
-                    }
-                };
+                let (label, subtitle, right_badge, is_accent): (String, String, String, bool) =
+                    match &entry {
+                        PaletteEntry::Static(cmd) => (
+                            b.palette_label(cmd.id).unwrap_or(cmd.label).to_owned(),
+                            String::new(),
+                            cmd.shortcut.to_owned(),
+                            false,
+                        ),
+                        PaletteEntry::WorkbenchCmd {
+                            label, shortcut, ..
+                        } => (label.clone(), String::new(), (*shortcut).to_owned(), false),
+                        PaletteEntry::DynamicSynth { spec, label } => {
+                            let is_cur = self.active_external_synth.as_ref().is_some_and(|cur| {
+                                cur.adapter_id == spec.adapter_id && cur.target == spec.target
+                            });
+                            (
+                                format!("🎹 {label}"),
+                                String::new(),
+                                if is_cur {
+                                    "●".to_owned()
+                                } else {
+                                    "TSP".to_owned()
+                                },
+                                is_cur,
+                            )
+                        }
+                        PaletteEntry::SwitchTab {
+                            title,
+                            subtitle,
+                            is_dirty,
+                            is_pinned,
+                            ..
+                        } => {
+                            let mut badge = b.workbench.badge_open_tab.clone();
+                            if *is_pinned {
+                                badge.push_str(" ◈");
+                            }
+                            if *is_dirty {
+                                badge.push_str(" ●");
+                            }
+                            (title.clone(), subtitle.clone(), badge, *is_dirty)
+                        }
+                        PaletteEntry::OpenFile {
+                            title,
+                            subtitle,
+                            badge,
+                            ..
+                        } => (title.clone(), subtitle.clone(), badge.clone(), false),
+                        PaletteEntry::GoToMeasure {
+                            label, subtitle, ..
+                        } => (
+                            label.clone(),
+                            subtitle.clone(),
+                            b.workbench.badge_measure.clone(),
+                            true,
+                        ),
+                        PaletteEntry::GoToSymbol { label, badge, .. } => {
+                            (label.clone(), String::new(), badge.clone(), false)
+                        }
+                    };
                 div()
                     .id(("pal-row", idx))
                     .w_full()
@@ -1204,6 +1750,7 @@ impl TacetStudio {
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .bg(if active {
                         palette.accent.opacity(0.14)
                     } else {
@@ -1219,21 +1766,41 @@ impl TacetStudio {
                     )
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(if active || is_active_synth {
-                                palette.accent
-                            } else {
-                                palette.text_primary
-                            })
-                            .child(label),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .items_baseline()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(if active || is_accent {
+                                        palette.accent
+                                    } else {
+                                        palette.text_primary
+                                    })
+                                    .child(label),
+                            )
+                            .when(!subtitle.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(palette.text_muted)
+                                        .child(subtitle),
+                                )
+                            }),
                     )
-                    .when(!shortcut.is_empty(), |el| {
+                    .when(!right_badge.is_empty(), |el| {
                         el.child(
                             div()
+                                .flex_none()
                                 .font_family("Menlo")
                                 .text_xs()
                                 .text_color(palette.text_muted)
-                                .child(shortcut),
+                                .child(right_badge),
                         )
                     })
             })
