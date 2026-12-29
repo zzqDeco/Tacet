@@ -401,7 +401,46 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         keywords: "midi refresh ports device",
         shortcut: "",
     },
+    PaletteCommand {
+        id: "synth_builtin",
+        label: "Synthesizer: Built-in Acoustic Piano",
+        keywords: "synth synthesizer audio piano builtin 音源 音色 钢琴",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "synth_cycle",
+        label: "Synthesizer: Cycle Installed / Recent Synths",
+        keywords: "synth synthesizer cycle switch audio tsp 音源 切换",
+        shortcut: "⌥⌘S",
+    },
+    PaletteCommand {
+        id: "synth_load_file",
+        label: "Synthesizer: Load External SoundFont / WASM File…",
+        keywords: "synth sf2 soundfont wasm dsp load file 音源 音色库",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "synth_reload",
+        label: "Synthesizer: Reload Installed TSP Adapters",
+        keywords: "synth reload refresh adapters tsp au audiounit 音源 刷新",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "synth_open_dir",
+        label: "Synthesizer: Reveal TSP Adapters Folder",
+        keywords: "synth folder directory reveal finder adapters tsp 音源 目录",
+        shortcut: "",
+    },
 ];
+
+#[derive(Clone, Debug)]
+pub(crate) enum PaletteEntry {
+    Static(&'static PaletteCommand),
+    DynamicSynth {
+        spec: tacet_audio::ExternalSynthSpec,
+        label: String,
+    },
+}
 
 pub fn filter_palette_commands(query: &str, locale: Locale) -> Vec<&'static PaletteCommand> {
     let q = query.trim().to_lowercase();
@@ -929,6 +968,31 @@ impl TacetStudio {
                 cx.notify();
                 return;
             }
+            "synth_builtin" => {
+                self.use_builtin_piano(cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "synth_cycle" => {
+                self.cycle_synthesizer(window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "synth_load_file" => {
+                self.load_synth_file_dialog(window, cx);
+                return;
+            }
+            "synth_reload" => {
+                self.synth_adapters = tacet_synth_protocol::discover_adapters();
+                self.refresh_app_menus(cx);
+                cx.notify();
+                return;
+            }
+            "synth_open_dir" => {
+                self.open_synth_adapters_dir(cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
             _ => {}
         }
 
@@ -940,11 +1004,47 @@ impl TacetStudio {
         cx.notify();
     }
 
+    pub(crate) fn filtered_palette_entries(&self, query: &str) -> Vec<PaletteEntry> {
+        let mut entries: Vec<PaletteEntry> = filter_palette_commands(query, self.locale)
+            .into_iter()
+            .map(PaletteEntry::Static)
+            .collect();
+        let q = query.trim().to_lowercase();
+        for (spec, label) in self.collect_selectable_synths() {
+            let hay = format!(
+                "{} {} synth synthesizer audio tsp 音源 音色",
+                label.to_lowercase(),
+                spec.adapter_id.to_lowercase()
+            );
+            if q.is_empty() || q.split_whitespace().all(|tok| hay.contains(tok)) {
+                entries.push(PaletteEntry::DynamicSynth { spec, label });
+            }
+        }
+        entries
+    }
+
+    pub(crate) fn execute_palette_entry(
+        &mut self,
+        entry: PaletteEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match entry {
+            PaletteEntry::Static(cmd) => self.execute_palette_command(cmd.id, window, cx),
+            PaletteEntry::DynamicSynth { spec, label } => {
+                self.palette_open = false;
+                self.activate_external_synth_async(spec, label, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn render_command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.theme.palette();
         let b = bundle(self.locale);
         let query = self.palette_input.read(cx).content.to_string();
-        let matches = filter_palette_commands(&query, self.locale);
+        let matches = self.filtered_palette_entries(&query);
         let sel = self
             .palette_selected_idx
             .min(matches.len().saturating_sub(1));
@@ -953,10 +1053,25 @@ impl TacetStudio {
             .into_iter()
             .take(12)
             .enumerate()
-            .map(|(idx, cmd)| {
+            .map(|(idx, entry)| {
                 let active = idx == sel;
-                let id = cmd.id;
-                let label = b.palette_label(cmd.id).unwrap_or(cmd.label);
+                let (label, shortcut, is_active_synth) = match &entry {
+                    PaletteEntry::Static(cmd) => (
+                        b.palette_label(cmd.id).unwrap_or(cmd.label).to_owned(),
+                        cmd.shortcut,
+                        false,
+                    ),
+                    PaletteEntry::DynamicSynth { spec, label } => {
+                        let is_cur = self.active_external_synth.as_ref().is_some_and(|cur| {
+                            cur.adapter_id == spec.adapter_id && cur.target == spec.target
+                        });
+                        (
+                            format!("🎹 {label}"),
+                            if is_cur { "●" } else { "TSP" },
+                            is_cur,
+                        )
+                    }
+                };
                 div()
                     .id(("pal-row", idx))
                     .w_full()
@@ -978,26 +1093,26 @@ impl TacetStudio {
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.execute_palette_command(id, window, cx);
+                            this.execute_palette_entry(entry.clone(), window, cx);
                         }),
                     )
                     .child(
                         div()
                             .text_sm()
-                            .text_color(if active {
+                            .text_color(if active || is_active_synth {
                                 palette.accent
                             } else {
                                 palette.text_primary
                             })
                             .child(label),
                     )
-                    .when(!cmd.shortcut.is_empty(), |el| {
+                    .when(!shortcut.is_empty(), |el| {
                         el.child(
                             div()
                                 .font_family("Menlo")
                                 .text_xs()
                                 .text_color(palette.text_muted)
-                                .child(cmd.shortcut),
+                                .child(shortcut),
                         )
                     })
             })

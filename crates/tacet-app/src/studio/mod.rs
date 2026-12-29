@@ -151,21 +151,22 @@ impl TacetStudio {
                 }
                 InlineInputEvent::RequestCommit => {
                     let q = entity.read(cx).content.to_string();
-                    let matches = palette::filter_palette_commands(&q, this.locale);
-                    if let Some(cmd) = matches.get(
-                        this.palette_selected_idx
-                            .min(matches.len().saturating_sub(1)),
-                    ) {
-                        this.execute_palette_command(cmd.id, window, cx);
+                    let matches = this.filtered_palette_entries(&q);
+                    if let Some(entry) = matches
+                        .get(
+                            this.palette_selected_idx
+                                .min(matches.len().saturating_sub(1)),
+                        )
+                        .cloned()
+                    {
+                        this.execute_palette_entry(entry, window, cx);
                     } else {
                         this.close_command_palette(window, cx);
                     }
                 }
                 InlineInputEvent::RequestNextMeasure => {
                     let q = entity.read(cx).content.to_string();
-                    let len = palette::filter_palette_commands(&q, this.locale)
-                        .len()
-                        .min(12);
+                    let len = this.filtered_palette_entries(&q).len().min(12);
                     if len > 0 {
                         this.palette_selected_idx = (this.palette_selected_idx + 1) % len;
                     }
@@ -173,9 +174,7 @@ impl TacetStudio {
                 }
                 InlineInputEvent::RequestPrevMeasure => {
                     let q = entity.read(cx).content.to_string();
-                    let len = palette::filter_palette_commands(&q, this.locale)
-                        .len()
-                        .min(12);
+                    let len = this.filtered_palette_entries(&q).len().min(12);
                     if len > 0 {
                         this.palette_selected_idx = if this.palette_selected_idx == 0 {
                             len - 1
@@ -1317,7 +1316,23 @@ impl Render for TacetStudio {
                     .when(active_voice_idx > 0, |el| {
                         el.child(b.voice_indicator(active_voice_idx + 1))
                     })
-                    .when(zoom_pct != 100, |el| el.child(format!("{zoom_pct}%"))),
+                    .when(zoom_pct != 100, |el| el.child(format!("{zoom_pct}%")))
+                    .when_some(self.active_synth_label.clone(), |el, synth_name| {
+                        el.child(
+                            div()
+                                .id("status-active-synth")
+                                .cursor_pointer()
+                                .text_color(palette.accent)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.cycle_synthesizer(window, cx);
+                                    }),
+                                )
+                                .child(format!("♪ {synth_name}")),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1737,14 +1752,13 @@ impl Render for TacetStudio {
                 }),
             )
             .on_action(cx.listener(|this, _: &UseBuiltinPianoAction, _, cx| {
-                this.audio.reset_builtin_piano();
-                this.active_external_synth = None;
-                this.active_synth_label = None;
-                this.prefs.synth_adapter_id = None;
-                this.prefs.synth_target = None;
-                this.save_prefs();
-                this.refresh_app_menus(cx);
-                cx.notify();
+                this.use_builtin_piano(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleSynthAction, window, cx| {
+                this.cycle_synthesizer(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSynthAdaptersDirAction, _, cx| {
+                this.open_synth_adapters_dir(cx);
             }))
             .on_action(cx.listener(|this, action: &SelectMidiInputAction, _, cx| {
                 let target = action.0.as_ref().map(|s| s.as_ref());

@@ -19,7 +19,7 @@ use tacet_i18n::{bundle, Locale};
 use crate::inline_input::{Copy, Paste, SelectAll};
 use crate::studio::{
     AddStaffPartAction, AppendMeasureAction, AuthoringMode, CycleClefAction, CycleMeterAction,
-    CycleRepeatAction, CycleTheme, DeleteLastMeasureAction, DismissModalOrRibbon,
+    CycleRepeatAction, CycleSynthAction, CycleTheme, DeleteLastMeasureAction, DismissModalOrRibbon,
     EditMetadataAction, HeaderEditField, KeyFifthsUpAction, NewTabAction, NextTabAction,
     PrevTabAction, RedoAction, RemoveLastPartAction, SamplePreset, SelectDialectAction,
     SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction, SelectTab1,
@@ -650,6 +650,11 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     assert_cond(
                         !studio.read(cx).audio.playback_snapshot().is_playing,
                         "second TogglePlayback should stop playback cleanly",
+                    );
+                    dispatch_studio_action(&studio, &CycleSynthAction, window, cx);
+                    assert_cond(
+                        !studio.read(cx).filtered_palette_entries("synth").is_empty(),
+                        "command palette should surface synth switching commands",
                     );
 
                     let stamp = SystemTime::now()

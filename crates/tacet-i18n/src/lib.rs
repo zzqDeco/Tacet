@@ -236,6 +236,8 @@ pub struct ActionLabels {
     pub load_synth_file: String,
     pub reload_synth_adapters: String,
     pub use_builtin_piano: String,
+    pub cycle_synth: String,
+    pub open_synth_adapters_dir: String,
     pub midi_in_auto: String,
     pub midi_out_disabled: String,
     pub midi_out_virtual: String,
@@ -325,6 +327,11 @@ pub struct PaletteLabels {
     pub gm_flute: String,
     pub gm_synth_pad: String,
     pub refresh_midi: String,
+    pub synth_builtin: String,
+    pub synth_cycle: String,
+    pub synth_load_file: String,
+    pub synth_reload: String,
+    pub synth_open_dir: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -508,6 +515,11 @@ impl LocaleBundle {
             "gm_flute" => &p.gm_flute,
             "gm_synth_pad" => &p.gm_synth_pad,
             "refresh_midi" => &p.refresh_midi,
+            "synth_builtin" => &p.synth_builtin,
+            "synth_cycle" => &p.synth_cycle,
+            "synth_load_file" => &p.synth_load_file,
+            "synth_reload" => &p.synth_reload,
+            "synth_open_dir" => &p.synth_open_dir,
             _ => return None,
         })
     }
