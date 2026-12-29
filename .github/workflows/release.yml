@@ -134,7 +134,7 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/tacet-build.keychain-db" >/dev/null 2>&1 || true
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-macos
           path: |
@@ -187,7 +187,7 @@ jobs:
           chmod +x scripts/package-linux.sh
           ./scripts/package-linux.sh "$RELEASE_VERSION" ./target/release/tacet-app dist
           (cd dist && sha256sum -c SHA256SUMS-linux.txt)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-linux
           path: dist/tacet-*-linux-x86_64.tar.gz
@@ -223,7 +223,7 @@ jobs:
           & .\target\release\tacet-app.exe --smoke-test | Out-Host
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\package-windows.ps1 -Version $env:RELEASE_VERSION -BinaryPath .\target\release\tacet-app.exe -OutDir dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-windows
           path: dist/Tacet-*-windows-x86_64.zip
