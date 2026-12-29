@@ -233,6 +233,8 @@ pub struct ActionLabels {
     pub toggle_metronome: String,
     pub toggle_midi_record: String,
     pub load_soundfont: String,
+    pub load_synth_file: String,
+    pub reload_synth_adapters: String,
     pub use_builtin_piano: String,
     pub midi_in_auto: String,
     pub midi_out_disabled: String,
@@ -343,6 +345,7 @@ pub struct DialogLabels {
     pub unsaved_prompt_detail: String,
     pub open_dialog_prompt: String,
     pub open_soundfont_prompt: String,
+    pub open_synth_file_prompt: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -361,6 +364,8 @@ pub struct MessageTemplates {
     pub notice_exported: String,
     pub notice_wasm_reloaded: String,
     pub notice_soundfont_loaded: String,
+    pub notice_synth_loaded: String,
+    pub notice_synth_fallback: String,
     pub notice_error: String,
 }
 
@@ -549,6 +554,14 @@ impl LocaleBundle {
 
     pub fn notice_soundfont_loaded(&self, name: &str) -> String {
         render_template(&self.templates.notice_soundfont_loaded, &[("name", name)])
+    }
+
+    pub fn notice_synth_loaded(&self, name: &str) -> String {
+        render_template(&self.templates.notice_synth_loaded, &[("name", name)])
+    }
+
+    pub fn notice_synth_fallback(&self) -> String {
+        self.templates.notice_synth_fallback.clone()
     }
 
     pub fn key_display(&self, key_name: &str) -> String {
@@ -778,6 +791,8 @@ mod tests {
                 b.notice_exported("SVG", "etude.svg"),
                 b.notice_wasm_reloaded(2),
                 b.notice_soundfont_loaded("Piano.sf2"),
+                b.notice_synth_loaded("DLSMusicDevice"),
+                b.notice_synth_fallback(),
                 b.notice_error("Save", "disk full"),
             ];
             for s in rendered_templates {

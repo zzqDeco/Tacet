@@ -20,6 +20,8 @@ pub struct UserPreferences {
     pub recent_files: Vec<PathBuf>,
     pub midi_input_port: Option<String>,
     pub midi_output_port: Option<String>,
+    pub synth_adapter_id: Option<String>,
+    pub synth_target: Option<String>,
     pub notation_view: String,
 }
 
@@ -34,6 +36,8 @@ impl Default for UserPreferences {
             recent_files: Vec::new(),
             midi_input_port: None,
             midi_output_port: None,
+            synth_adapter_id: None,
+            synth_target: None,
             notation_view: "staff".to_owned(),
         }
     }
@@ -131,6 +135,8 @@ mod tests {
             recent_files: Vec::new(),
             midi_input_port: None,
             midi_output_port: None,
+            synth_adapter_id: Some("macos-au".to_owned()),
+            synth_target: Some("aumu:dls :appl".to_owned()),
             notation_view: "staff".to_owned(),
         };
         for i in 0..12 {

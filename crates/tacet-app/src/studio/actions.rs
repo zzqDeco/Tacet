@@ -27,6 +27,15 @@ pub struct SelectMidiInputAction(pub Option<SharedString>);
 #[action(namespace = tacet_studio, no_json)]
 pub struct SelectMidiOutputAction(pub Option<SharedString>);
 
+/// Activates an external `TSP v1` synthesizer adapter and optional target instrument/patch.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = tacet_studio, no_json)]
+pub struct SelectExternalSynthAction {
+    pub adapter_id: SharedString,
+    pub target: Option<SharedString>,
+    pub label: SharedString,
+}
+
 actions!(
     tacet_studio,
     [
@@ -115,7 +124,8 @@ actions!(
         PlayFromStartAction,
         ToggleMetronomeAction,
         ToggleMidiRecordAction,
-        LoadSoundFontAction,
+        LoadSynthFileAction,
+        ReloadSynthAdaptersAction,
         UseBuiltinPianoAction,
         RefreshMidiPortsAction,
         ToggleSidebarAction,

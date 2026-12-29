@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use tacet_audio::{render_score_to_wav, AudioEngine, BuiltinPianoSynth};
+use tacet_audio::{render_score_to_wav, AudioEngine, BuiltinPianoSynth, ExternalSynthSpec};
 use tacet_authoring_api::{
     DialectContext, InlineSessionState, KeystrokeInput, ModalInputController, ScoreSelection,
     TextDialect,
@@ -46,7 +46,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
-             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-parts-pdf <INPUT> <OUT_DIR>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav>\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --generate-ico <OUT.ico>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --benchmark\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg>\n  tacet --export-pdf <INPUT> <OUTPUT.pdf>\n  tacet --export-parts-pdf <INPUT> <OUT_DIR>\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav> [--synth <ADAPTER_ID[:TARGET]>]\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --generate-ico <OUT.ico>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --benchmark\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -196,10 +196,45 @@ pub fn handle_cli_args() -> Result<CliAction> {
         let output = args
             .get(pos + 2)
             .context("--export-wav requires <INPUT> <OUTPUT.wav>")?;
+        let synth_arg = args
+            .iter()
+            .position(|a| a == "--synth")
+            .and_then(|i| args.get(i + 1).map(String::as_str))
+            .or_else(|| args.iter().find_map(|a| a.strip_prefix("--synth=")));
+        let external_spec = if let Some(spec_str) = synth_arg {
+            let (adapter_id, target) = match spec_str.split_once(':') {
+                Some((id, tgt)) => (id, Some(tgt.to_owned())),
+                None => (spec_str, None),
+            };
+            let adapters = tacet_synth_protocol::discover_adapters();
+            let found = adapters
+                .into_iter()
+                .find(|a| a.manifest.id == adapter_id)
+                .with_context(|| {
+                    format!(
+                        "external TSP synth adapter '{adapter_id}' not found in {:?}",
+                        tacet_synth_protocol::default_synth_adapter_dir()
+                    )
+                })?;
+            Some(ExternalSynthSpec {
+                executable: found.executable_path,
+                adapter_id: found.manifest.id,
+                target,
+            })
+        } else {
+            None
+        };
         let doc = load_score_from_path(Path::new(input))?;
-        let wav = render_score_to_wav(&doc, None, 44_100, false)?;
+        let wav = render_score_to_wav(&doc, external_spec.as_ref(), 44_100, false)?;
         fs::write(output, wav).with_context(|| format!("failed to write WAV to {output}"))?;
-        println!("Exported WAV -> {output}");
+        if let Some(spec) = external_spec {
+            println!(
+                "Exported WAV (synth={} target={:?}) -> {output}",
+                spec.adapter_id, spec.target
+            );
+        } else {
+            println!("Exported WAV -> {output}");
+        }
         return Ok(CliAction::ExitOk);
     }
     if let Some(pos) = args.iter().position(|a| a == "--generate-iconset") {
@@ -248,6 +283,27 @@ pub fn handle_cli_args() -> Result<CliAction> {
                 eprintln!("  ✗ {}: {err}", path.display());
             }
             bail!("{} WASM plugin(s) failed to load", reg.load_errors().len());
+        }
+        if let Some(synth_dir) = tacet_synth_protocol::default_synth_adapter_dir() {
+            let adapters = tacet_synth_protocol::discover_adapters_in_dir(&synth_dir);
+            println!(
+                "tacet {} synth-adapters: {} external TSP v1 adapter(s) from {}",
+                env!("CARGO_PKG_VERSION"),
+                adapters.len(),
+                synth_dir.display()
+            );
+            for a in adapters {
+                println!(
+                    "  ✓ {} ({}, exts={:?}, targets={})",
+                    a.manifest.id,
+                    a.manifest.display_name,
+                    a.manifest.file_extensions,
+                    a.targets.len()
+                );
+                for t in &a.targets {
+                    println!("      - {} ({})", t.id, t.display_name);
+                }
+            }
         }
         return Ok(CliAction::ExitOk);
     }

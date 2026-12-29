@@ -8,7 +8,7 @@ repository.workspace = true
 keywords.workspace = true
 categories = ["multimedia::audio"]
 readme = "../../README.md"
-description = "Real-time safe cpal piano synthesizer, SoundFont (.sf2) playback, offline WAV renderer, and hardware/virtual MIDI I/O"
+description = "Real-time safe cpal piano synthesizer, unified Tacet Synth Protocol (TSP v1) external adapter bridge, offline WAV renderer, and hardware/virtual MIDI I/O"
 
 [lints]
 workspace = true
@@ -18,5 +18,9 @@ anyhow.workspace = true
 cpal.workspace = true
 midir.workspace = true
 num-rational.workspace = true
-rustysynth.workspace = true
 tacet-ir.workspace = true
+tacet-synth-protocol.workspace = true
+
+[[test]]
+name = "tsp_e2e"
+harness = false

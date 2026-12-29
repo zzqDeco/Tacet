@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui::{Context, PathPromptOptions, PromptLevel, Window};
+use tacet_audio::ExternalSynthSpec;
 use tacet_engraving::{engrave_score_with_view, render_to_svg};
 use tacet_format::{export_abc, to_tacet_string};
 use tacet_i18n::bundle;
@@ -631,7 +632,12 @@ impl TacetStudio {
         &mut self,
         ext: &'static str,
         kind_label: &'static str,
-        build: impl FnOnce(&ScoreDocument, StudioTheme, Option<&[u8]>, bool) -> anyhow::Result<Vec<u8>>
+        build: impl FnOnce(
+                &ScoreDocument,
+                StudioTheme,
+                Option<&ExternalSynthSpec>,
+                bool,
+            ) -> anyhow::Result<Vec<u8>>
             + Send
             + 'static,
         window: &mut Window,
@@ -656,7 +662,7 @@ impl TacetStudio {
                                     Some((
                                         this.tabs[idx].document.clone(),
                                         this.theme,
-                                        this.loaded_soundfont_bytes.clone(),
+                                        this.active_external_synth.clone(),
                                         this.audio.metronome_enabled(),
                                     ))
                                 })
@@ -665,15 +671,14 @@ impl TacetStudio {
                         })
                         .ok()
                         .flatten();
-                    let Some((doc, theme, sf2_arc, metro)) = snapshot else {
+                    let Some((doc, theme, ext_synth, metro)) = snapshot else {
                         return;
                     };
                     let out_path = chosen.clone();
                     let result = cx
                         .background_executor()
                         .spawn(async move {
-                            let bytes =
-                                build(&doc, theme, sf2_arc.as_deref().map(Vec::as_slice), metro)?;
+                            let bytes = build(&doc, theme, ext_synth.as_ref(), metro)?;
                             fs::write(&out_path, bytes)?;
                             Ok::<(), anyhow::Error>(())
                         })
@@ -702,53 +707,100 @@ impl TacetStudio {
             .detach();
     }
 
-    pub(super) fn load_soundfont_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = bundle(self.locale).dialogs.open_soundfont_prompt.as_str();
+    pub(super) fn activate_external_synth_async(
+        &mut self,
+        spec: ExternalSynthSpec,
+        fallback_label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sample_rate = self.audio.sample_rate();
+        let studio = cx.weak_entity();
+        let action_label = bundle(self.locale).actions.load_synth_file.clone();
+        window
+            .spawn(cx, async move |cx| {
+                let spawn_spec = spec.clone();
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        tacet_audio::ActiveSynth::from_realtime_external(&spawn_spec, sample_rate)
+                    })
+                    .await;
+                let _ = cx.update(|_, cx| {
+                    let _ = studio.update(cx, |this, cx| match loaded {
+                        Ok((synth, target_name)) => {
+                            this.audio.swap_synth(synth);
+                            let display = if target_name.is_empty() {
+                                fallback_label
+                            } else {
+                                target_name
+                            };
+                            this.prefs.synth_adapter_id = Some(spec.adapter_id.clone());
+                            this.prefs.synth_target = spec.target.clone();
+                            this.active_external_synth = Some(spec);
+                            this.active_synth_label = Some(display.clone());
+                            this.save_prefs();
+                            this.status_toast = bundle(this.locale).notice_synth_loaded(&display);
+                            this.refresh_app_menus(cx);
+                            cx.notify();
+                        }
+                        Err(err) => {
+                            this.status_toast =
+                                bundle(this.locale).notice_error(&action_label, &err.to_string());
+                            cx.notify();
+                        }
+                    });
+                });
+            })
+            .detach();
+    }
+
+    pub(super) fn load_synth_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = bundle(self.locale).dialogs.open_synth_file_prompt.as_str();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some(prompt.into()),
         });
-        let sample_rate = self.audio.sample_rate();
         let studio = cx.weak_entity();
         window
             .spawn(cx, async move |cx| {
                 if let Ok(Ok(Some(paths))) = rx.await {
                     if let Some(path) = paths.into_iter().next() {
-                        let load_path = path.clone();
-                        let loaded = cx
-                            .background_executor()
-                            .spawn(async move {
-                                let bytes = fs::read(&load_path)?;
-                                let synth = tacet_audio::ActiveSynth::from_soundfont_bytes(
-                                    &bytes,
-                                    sample_rate,
-                                )?;
-                                Ok::<(Vec<u8>, tacet_audio::ActiveSynth), anyhow::Error>((
-                                    bytes, synth,
-                                ))
-                            })
-                            .await;
-                        let _ = cx.update(|_, cx| {
-                            let _ = studio.update(cx, |this, cx| match loaded {
-                                Ok((bytes, synth)) => {
-                                    this.audio.swap_synth(synth);
-                                    this.loaded_soundfont_bytes = Some(std::sync::Arc::new(bytes));
-                                    let name = path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("bank.sf2");
-                                    this.status_toast =
-                                        bundle(this.locale).notice_soundfont_loaded(name);
-                                    this.refresh_app_menus(cx);
-                                    cx.notify();
-                                }
-                                Err(err) => {
+                        let ext = path
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let target_str = path.to_string_lossy().into_owned();
+                        let file_name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("synth")
+                            .to_owned();
+                        let _ = cx.update(|window, cx| {
+                            let _ = studio.update(cx, |this, cx| {
+                                let matched = this.synth_adapters.iter().find(|a| {
+                                    a.manifest
+                                        .file_extensions
+                                        .iter()
+                                        .any(|e| e.eq_ignore_ascii_case(&ext))
+                                });
+                                if let Some(adapter) = matched {
+                                    let spec = ExternalSynthSpec {
+                                        executable: adapter.executable_path.clone(),
+                                        adapter_id: adapter.manifest.id.clone(),
+                                        target: Some(target_str),
+                                    };
+                                    this.activate_external_synth_async(spec, file_name, window, cx);
+                                } else {
                                     let b = bundle(this.locale);
                                     this.status_toast = b.notice_error(
-                                        b.actions.load_soundfont.as_str(),
-                                        &err.to_string(),
+                                        b.actions.load_synth_file.as_str(),
+                                        &format!(
+                                            "no installed TSP synth adapter handles '.{ext}' files"
+                                        ),
                                     );
                                     cx.notify();
                                 }
