@@ -64,6 +64,8 @@ impl TacetStudio {
                     MenuItem::action(b.sidebar.template_minuet.as_str(), OpenTemplateMinuetAction),
                 ])),
                 MenuItem::action(b.actions.open_file.as_str(), OpenFileAction),
+                MenuItem::action(b.workbench.open_folder.as_str(), OpenFolderAction),
+                MenuItem::action(b.workbench.close_folder.as_str(), CloseFolderAction),
                 MenuItem::separator(),
                 MenuItem::action(b.actions.save.as_str(), SaveTacetAction),
                 MenuItem::action(b.actions.save_as.as_str(), SaveAsAction),

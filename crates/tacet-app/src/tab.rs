@@ -11,6 +11,7 @@ use tacet_ir::{DirtySummary, DocumentHistory, ScoreDocument, ScoreTransaction};
 
 use crate::studio::{AuthoringMode, SamplePreset};
 use crate::theme::StudioTheme;
+use crate::workspace_fs::{DiskConflictKind, DiskFileStamp};
 
 /// Computes a fast, zero-allocation deterministic content fingerprint for dirty-state detection.
 /// Because this hashes canonical logical score content, undoing back to the saved state
@@ -95,6 +96,8 @@ pub struct EditorTab {
     pub active_preset: Option<SamplePreset>,
     pub scroll_offset_y: f32,
     pub last_snapshotted_fingerprint: Option<u64>,
+    pub disk_stamp: Option<DiskFileStamp>,
+    pub disk_conflict: Option<DiskConflictKind>,
 }
 
 impl EditorTab {
@@ -131,6 +134,8 @@ impl EditorTab {
             active_preset: Some(SamplePreset::BlankScore),
             scroll_offset_y: 0.0,
             last_snapshotted_fingerprint: None,
+            disk_stamp: None,
+            disk_conflict: None,
         }
     }
 
@@ -142,6 +147,7 @@ impl EditorTab {
         preset: Option<SamplePreset>,
     ) -> Self {
         let fp = compute_doc_fingerprint(&document);
+        let disk_stamp = file_path.as_deref().and_then(DiskFileStamp::capture);
         Self {
             id,
             document,
@@ -168,6 +174,8 @@ impl EditorTab {
             active_preset: preset,
             scroll_offset_y: 0.0,
             last_snapshotted_fingerprint: None,
+            disk_stamp,
+            disk_conflict: None,
         }
     }
 
@@ -265,6 +273,8 @@ impl EditorTab {
             self.active_preset = None;
         }
         self.is_preview = false;
+        self.disk_conflict = None;
+        self.disk_stamp = self.file_path.as_deref().and_then(DiskFileStamp::capture);
         self.current_fingerprint = compute_doc_fingerprint(&self.document);
         self.saved_fingerprint = self.current_fingerprint;
     }

@@ -1311,6 +1311,24 @@ impl TacetStudio {
                 "focus switch next split pane 切换 分屏",
                 "",
             ),
+            (
+                "wb_open_folder",
+                wb.open_folder.clone(),
+                "open folder workspace project directory 打开 文件夹 工作区",
+                "⌥⌘O",
+            ),
+            (
+                "wb_close_folder",
+                wb.close_folder.clone(),
+                "close folder workspace 关闭 文件夹",
+                "",
+            ),
+            (
+                "wb_refresh_folder",
+                wb.refresh_folder.clone(),
+                "refresh workspace folder tree 刷新 目录树",
+                "",
+            ),
         ]
     }
 
@@ -1355,6 +1373,15 @@ impl TacetStudio {
             "wb_focus_next_pane" => {
                 let next_pane = if self.focused_pane == 0 { 1 } else { 0 };
                 self.focus_pane(next_pane, window, cx);
+            }
+            "wb_open_folder" => {
+                self.open_folder_dialog(window, cx);
+            }
+            "wb_close_folder" => {
+                self.close_workspace_folder(cx);
+            }
+            "wb_refresh_folder" => {
+                self.refresh_workspace_folder(cx);
             }
             _ => {}
         }

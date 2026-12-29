@@ -209,6 +209,7 @@ pub struct WorkspaceSession {
     pub split_ratio: f32,
     pub focused_pane: usize,
     pub pane_active_tab_ids: [Option<u64>; 2],
+    pub workspace_root: Option<PathBuf>,
 }
 
 impl Default for WorkspaceSession {
@@ -234,6 +235,7 @@ impl Default for WorkspaceSession {
             split_ratio: default_split_ratio(),
             focused_pane: 0,
             pane_active_tab_ids: [None, None],
+            workspace_root: None,
         }
     }
 }
@@ -613,6 +615,7 @@ mod tests {
             split_ratio: 0.55,
             focused_pane: 1,
             pane_active_tab_ids: [Some(3), Some(4)],
+            workspace_root: Some(PathBuf::from("/tmp/my-scores")),
         };
 
         sess.save_to(&path).expect("save session");

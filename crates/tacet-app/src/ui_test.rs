@@ -23,21 +23,23 @@ use crate::session::{restore_workspace_tabs, WorkspaceSession};
 use crate::studio::{
     AddStaffPartAction, AppendMeasureAction, AuthoringMode, CloseSavedTabsAction,
     CloseSplitPaneAction, CloseTabAction, CycleClefAction, CycleMeterAction, CycleRepeatAction,
-    CycleSynthAction, CycleTheme, DeleteLastMeasureAction, DismissModalOrRibbon,
-    EditMetadataAction, FocusPrimaryPaneAction, HeaderEditField, KeyFifthsUpAction,
-    MruNextTabAction, NewTabAction, NextTabAction, OpenGoToMeasureAction, OpenGoToSymbolAction,
-    OpenQuickOpenAction, OpenTabMode, PaletteMode, PinActiveTabAction, PlayFromStartAction,
-    PrevTabAction, RedoAction, RemoveLastPartAction, ReopenClosedTabAction, SamplePreset,
-    SelectDialectAction, SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction,
-    SelectTab1, SplitDirection, SplitEditorRightAction, SwitchVoiceAction, TacetStudio,
-    TempoUpAction, ToggleAboutManualAction, ToggleConcertPitchAction, ToggleFindInScoreAction,
-    ToggleFocusModeAction, ToggleLocaleAction, ToggleLyricsRibbonAction, ToggleMetronomeAction,
-    TogglePageViewAction, TogglePlayback, ToggleSidebarAction, ToggleSourceView,
-    ToggleStaccatoAction, TransposeOctaveDown, TransposeOctaveUp, TransposeStepDown,
-    TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction, ZoomResetAction,
+    CycleSynthAction, CycleTheme, DeleteLastMeasureAction, DismissDiskConflictAction,
+    DismissModalOrRibbon, EditMetadataAction, FocusPrimaryPaneAction, HeaderEditField,
+    KeyFifthsUpAction, MruNextTabAction, NewTabAction, NextTabAction, OpenGoToMeasureAction,
+    OpenGoToSymbolAction, OpenQuickOpenAction, OpenTabMode, PaletteMode, PinActiveTabAction,
+    PlayFromStartAction, PrevTabAction, RedoAction, ReloadFromDiskAction, RemoveLastPartAction,
+    ReopenClosedTabAction, SamplePreset, SelectDialectAction, SelectLocaleAction,
+    SelectNextMeasureAction, SelectPrevMeasureAction, SelectTab1, SplitDirection,
+    SplitEditorRightAction, SwitchVoiceAction, TacetStudio, TempoUpAction, ToggleAboutManualAction,
+    ToggleConcertPitchAction, ToggleFindInScoreAction, ToggleFocusModeAction, ToggleLocaleAction,
+    ToggleLyricsRibbonAction, ToggleMetronomeAction, TogglePageViewAction, TogglePlayback,
+    ToggleSidebarAction, ToggleSourceView, ToggleStaccatoAction, TransposeOctaveDown,
+    TransposeOctaveUp, TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction,
+    ZoomResetAction,
 };
 use crate::tab::compute_disambiguated_tab_titles;
 use crate::theme::StudioTheme;
+use crate::workspace_fs::DiskConflictKind;
 
 fn fail(msg: impl AsRef<str>) -> ! {
     eprintln!("tacet ui-self-test FAILED: {}", msg.as_ref());
@@ -2506,8 +2508,167 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                         "stage 23F CloseSplitPaneAction must collapse split cleanly",
                     );
 
+                    // Stage 24: Workspace Folder Tree, `⌘P` Project File Index & External Disk
+                    // Change Watcher (silent clean hot-reload, dirty conflict banner, keep/reload,
+                    // and DeletedOnDisk buffer protection).
+                    let stage24_stamp = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let proj_dir =
+                        tmp_dir.with_file_name(format!("tacet-stage24-{stage24_stamp}"));
+                    fs::create_dir_all(proj_dir.join("movements"))
+                        .expect("stage 24 mkdir movements");
+                    fs::create_dir_all(proj_dir.join(".git")).expect("stage 24 mkdir .git");
+                    fs::create_dir_all(proj_dir.join("empty_folder"))
+                        .expect("stage 24 mkdir empty_folder");
+
+                    let minuet_doc = tacet_ir::ScoreDocument::sample_minuet_two_part();
+                    let ode_doc = tacet_ir::ScoreDocument::sample_ode_to_joy();
+                    let autumn_doc = tacet_ir::ScoreDocument::sample_autumn_leaves_etude();
+                    let ode_bars = ode_doc.measure_count();
+                    let autumn_bars = autumn_doc.measure_count();
+
+                    let raw_intro = proj_dir.join("movements/01_intro.tacet");
+                    let raw_coda = proj_dir.join("movements/02_coda.tacet");
+                    let raw_sketch = proj_dir.join("sketch.abc");
+                    fs::write(
+                        &raw_intro,
+                        tacet_format::to_tacet_string(&minuet_doc).expect("encode minuet"),
+                    )
+                    .expect("write 01_intro.tacet");
+                    fs::write(
+                        &raw_coda,
+                        tacet_format::to_tacet_string(&ode_doc).expect("encode ode"),
+                    )
+                    .expect("write 02_coda.tacet");
+                    fs::write(&raw_sketch, tacet_format::export_abc(&ode_doc))
+                        .expect("write sketch.abc");
+                    fs::write(
+                        proj_dir.join(".git/ignored.tacet"),
+                        tacet_format::to_tacet_string(&ode_doc).expect("encode ignored"),
+                    )
+                    .expect("write ignored.tacet");
+                    let intro_path = fs::canonicalize(&raw_intro).unwrap_or(raw_intro);
+
+                    // 24A: Workspace folder scan prunes .git & empty_folder, indexes 3 scores,
+                    // and surfaces project files in `⌘P` Quick Open.
+                    studio.update(cx, |s, cx| {
+                        let opened = s.open_workspace_folder(proj_dir.clone(), cx);
+                        assert_cond(opened, "stage 24A open_workspace_folder must succeed");
+                        let pruned_ok = s
+                            .workspace_folder
+                            .as_ref()
+                            .map(|w| {
+                                w.visible_tree
+                                    .iter()
+                                    .all(|n| n.name != "empty_folder" && n.name != ".git")
+                            })
+                            .unwrap_or(false);
+                        s.palette_mode = PaletteMode::Files;
+                        let hits = s.filtered_palette_entries("02_coda");
+                        assert_cond(
+                            s.workspace_files.len() == 3 && pruned_ok && !hits.is_empty(),
+                            "stage 24A workspace scanner must index 3 score files, prune .git/empty_folder, and expose 02_coda in Cmd+P",
+                        );
+                    });
+
+                    // 24B: Open project file and capture initial disk stamp.
+                    studio
+                        .update(cx, |s, cx| s.open_path_in_tab(intro_path.clone(), window, cx))
+                        .unwrap_or_else(|e| fail(format!("stage 24B open intro_path failed: {e}")));
+                    assert_cond(
+                        studio.read(cx).active_tab().disk_stamp.is_some()
+                            && !studio.read(cx).active_tab().is_dirty(),
+                        "stage 24B opened project file must capture disk_stamp and start clean",
+                    );
+
+                    // 24C: External disk write on a clean tab silently hot-reloads in place.
+                    fs::write(
+                        &intro_path,
+                        tacet_format::to_tacet_string(&ode_doc).expect("encode ode reload"),
+                    )
+                    .expect("stage 24C external write ode");
+                    studio.update(cx, |s, cx| s.poll_disk_changes_now(window, cx));
+                    {
+                        let tab = studio.read(cx).active_tab();
+                        assert_cond(
+                            tab.document.measure_count() == ode_bars
+                                && tab.document.meta.title == ode_doc.meta.title
+                                && !tab.is_dirty()
+                                && tab.disk_conflict.is_none(),
+                            "stage 24C clean tab must silently hot-reload when modified externally on disk",
+                        );
+                    }
+
+                    // 24D: External disk write on a dirty tab preserves local edits and raises
+                    // `DiskConflictKind::ModifiedOnDisk`.
+                    dispatch_studio_action(&studio, &AppendMeasureAction, window, cx);
+                    assert_cond(
+                        studio.read(cx).active_tab().is_dirty(),
+                        "stage 24D AppendMeasureAction must mark tab dirty",
+                    );
+                    fs::write(
+                        &intro_path,
+                        tacet_format::to_tacet_string(&autumn_doc).expect("encode autumn"),
+                    )
+                    .expect("stage 24D external write autumn");
+                    studio.update(cx, |s, cx| s.poll_disk_changes_now(window, cx));
+                    {
+                        let tab = studio.read(cx).active_tab();
+                        assert_cond(
+                            tab.document.measure_count() == ode_bars + 1
+                                && tab.document.meta.title == ode_doc.meta.title
+                                && tab.disk_conflict == Some(DiskConflictKind::ModifiedOnDisk),
+                            "stage 24D dirty tab must preserve unsaved edits and surface ModifiedOnDisk conflict",
+                        );
+                    }
+
+                    // 24E: Dismiss ("Keep Mine") clears banner while staying dirty; Reload from
+                    // Disk adopts disk contents cleanly.
+                    dispatch_studio_action(&studio, &DismissDiskConflictAction, window, cx);
+                    assert_cond(
+                        studio.read(cx).active_tab().disk_conflict.is_none()
+                            && studio.read(cx).active_tab().is_dirty(),
+                        "stage 24E DismissDiskConflictAction must clear banner and keep buffer dirty",
+                    );
+                    dispatch_studio_action(&studio, &ReloadFromDiskAction, window, cx);
+                    {
+                        let tab = studio.read(cx).active_tab();
+                        assert_cond(
+                            tab.document.meta.title == autumn_doc.meta.title
+                                && tab.document.measure_count() == autumn_bars
+                                && !tab.is_dirty()
+                                && tab.disk_conflict.is_none(),
+                            "stage 24E ReloadFromDiskAction must load disk file cleanly and clear dirty flag",
+                        );
+                    }
+
+                    // 24F: External file deletion raises `DeletedOnDisk` and marks buffer dirty
+                    // so hot-exit autosave protects the user's score; then clean up.
+                    fs::remove_file(&intro_path).expect("stage 24F remove intro_path");
+                    studio.update(cx, |s, cx| s.poll_disk_changes_now(window, cx));
+                    {
+                        let tab = studio.read(cx).active_tab();
+                        assert_cond(
+                            tab.disk_conflict == Some(DiskConflictKind::DeletedOnDisk)
+                                && tab.is_dirty(),
+                            "stage 24F deleting open file on disk must raise DeletedOnDisk and mark dirty",
+                        );
+                    }
+                    studio.update(cx, |s, cx| {
+                        s.dismiss_active_disk_conflict(window, cx);
+                        s.close_workspace_folder(cx);
+                    });
+                    assert_cond(
+                        studio.read(cx).workspace_folder.is_none()
+                            && studio.read(cx).workspace_files.is_empty(),
+                        "stage 24F close_workspace_folder must clear workspace state",
+                    );
+                    let _ = fs::remove_dir_all(&proj_dir);
+
                     println!(
-                        "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes verified",
+                        "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher verified",
                         env!("CARGO_PKG_VERSION")
                     );
                     cx.quit();

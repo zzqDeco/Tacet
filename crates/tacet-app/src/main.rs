@@ -18,6 +18,7 @@ mod studio;
 mod tab;
 mod theme;
 mod ui_test;
+mod workspace_fs;
 
 use std::backtrace::Backtrace;
 use std::fs::{self, OpenOptions};
@@ -195,6 +196,7 @@ fn main() -> anyhow::Result<()> {
                     headless_audio: ui_self_test && std::env::var_os("CI").is_some(),
                     persist_prefs: !ui_self_test,
                     locale_override: cli_locale,
+                    enable_disk_watcher: !ui_self_test,
                 };
                 let studio = cx.new(|cx| {
                     TacetStudio::new_with_options(

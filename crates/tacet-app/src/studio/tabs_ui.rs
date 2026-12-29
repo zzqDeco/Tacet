@@ -673,7 +673,7 @@ impl TacetStudio {
         }
     }
 
-    /// Handles external file paths dropped from Finder onto the tab bar or score workspace.
+    /// Handles external file or folder paths dropped from Finder onto the tab bar or score workspace.
     pub(crate) fn handle_external_paths_drop(
         &mut self,
         paths: &[PathBuf],
@@ -681,6 +681,15 @@ impl TacetStudio {
         cx: &mut Context<Self>,
     ) {
         for path in paths {
+            if path.is_dir() {
+                if self.open_workspace_folder(path.clone(), cx) {
+                    self.sidebar_open = true;
+                    self.save_prefs();
+                    self.flush_workspace_session(Some(window));
+                    self.refresh_app_menus(cx);
+                }
+                continue;
+            }
             if !path.is_file() || !is_droppable_score_file(path) {
                 continue;
             }
