@@ -33,10 +33,17 @@ impl TacetStudio {
         let num = self.next_untitled_num;
         self.next_untitled_num += 1;
         let mut tab = EditorTab::new_blank(id, num, self.locale);
+        let pane_idx = if self.split_direction.is_some() {
+            self.focused_pane
+        } else {
+            0
+        };
+        tab.pane_idx = pane_idx;
         tab.view = self.default_new_tab_view_config();
         self.tabs.push(tab);
         let idx = self.tabs.len() - 1;
         self.active_tab_idx = idx;
+        self.pane_active_tab_id[pane_idx] = Some(id);
         self.load_active_tab_view_state();
         self.record_mru_tab(id);
         self.scroll_tab_into_view(idx);
@@ -76,10 +83,17 @@ impl TacetStudio {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let mut tab = EditorTab::from_document(id, doc, None, Some(preset));
+        let pane_idx = if self.split_direction.is_some() {
+            self.focused_pane
+        } else {
+            0
+        };
+        tab.pane_idx = pane_idx;
         tab.view = self.default_new_tab_view_config();
         self.tabs.push(tab);
         let idx = self.tabs.len() - 1;
         self.active_tab_idx = idx;
+        self.pane_active_tab_id[pane_idx] = Some(id);
         self.load_active_tab_view_state();
         self.record_mru_tab(id);
         self.scroll_tab_into_view(idx);
@@ -134,11 +148,14 @@ impl TacetStudio {
         self.reset_canvas_transient_state();
         self.status_toast.clear();
         self.active_tab_idx = idx;
-        self.load_active_tab_view_state();
+        let target_pane = self.tabs[idx].pane_idx;
+        self.focused_pane = target_pane;
         let new_id = self.tabs[idx].id;
+        self.pane_active_tab_id[target_pane] = Some(new_id);
+        self.load_active_tab_view_state();
         self.record_mru_tab(new_id);
         let restored_y = self.active_tab().scroll_offset_y;
-        self.score_scroll_handle
+        self.pane_scroll_handle(target_pane)
             .set_offset(point(px(0.0), px(restored_y)));
         self.scroll_tab_into_view(idx);
         self.session_dirty = true;
@@ -229,18 +246,22 @@ impl TacetStudio {
         self.reset_canvas_transient_state();
         self.status_toast.clear();
 
+        let pane_idx = if self.split_direction.is_some() {
+            self.focused_pane
+        } else {
+            0
+        };
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let mut new_tab = EditorTab::from_document(id, doc, Some(canonical.clone()), None);
         new_tab.is_preview = mode == OpenTabMode::Preview;
+        new_tab.pane_idx = pane_idx;
         new_tab.view = self.default_new_tab_view_config();
 
         let idx = if mode == OpenTabMode::Preview {
-            if let Some(preview_idx) = self
-                .tabs
-                .iter()
-                .position(|t| t.is_preview && !t.is_pinned && !t.is_dirty())
-            {
+            if let Some(preview_idx) = self.tabs.iter().position(|t| {
+                t.pane_idx == pane_idx && t.is_preview && !t.is_pinned && !t.is_dirty()
+            }) {
                 let old_id = self.tabs[preview_idx].id;
                 self.autosave.remove_snapshot(old_id);
                 self.tabs[preview_idx] = new_tab;
@@ -255,6 +276,7 @@ impl TacetStudio {
         };
 
         self.active_tab_idx = idx;
+        self.pane_active_tab_id[pane_idx] = Some(id);
         self.load_active_tab_view_state();
         self.record_mru_tab(id);
         self.scroll_tab_into_view(idx);
@@ -344,6 +366,7 @@ impl TacetStudio {
         self.tabs[idx].mark_saved(Some(target.clone()));
         self.tabs[idx].last_snapshotted_fingerprint = None;
         self.autosave.remove_snapshot(tab_id);
+        self.propagate_shared_buffer(idx);
         self.prefs.record_recent_file(target.clone());
         self.save_prefs();
         self.sync_window_title(window);
@@ -534,7 +557,7 @@ impl TacetStudio {
         if idx >= self.tabs.len() {
             return;
         }
-        if !self.tabs[idx].is_dirty() {
+        if !self.tabs[idx].is_dirty() || self.shared_buffer_sibling_count(idx) > 0 {
             self.close_tab_force(idx, window, cx);
             return;
         }
@@ -632,12 +655,13 @@ impl TacetStudio {
                 self.active_tab_idx -= 1;
             }
         }
+        self.normalize_split_panes_after_change();
         self.load_active_tab_view_state();
         self.prune_mru_tabs();
         let active_id = self.active_tab().id;
         self.record_mru_tab(active_id);
         let restored_y = self.active_tab().scroll_offset_y;
-        self.score_scroll_handle
+        self.active_scroll_handle()
             .set_offset(point(px(0.0), px(restored_y)));
         self.scroll_tab_into_view(self.active_tab_idx);
         let should_focus = !self.source_view_mode

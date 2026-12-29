@@ -1287,6 +1287,30 @@ impl TacetStudio {
                 "keep preview tab open 保持 预览 标签",
                 "",
             ),
+            (
+                "wb_split_right",
+                wb.split_right.clone(),
+                "split editor right pane horizontal 向右 分屏 左右",
+                "⌘\\",
+            ),
+            (
+                "wb_split_down",
+                wb.split_down.clone(),
+                "split editor down pane vertical 向下 分屏 上下",
+                "⇧⌘\\",
+            ),
+            (
+                "wb_close_split",
+                wb.close_split_pane.clone(),
+                "close unsplit editor pane 关闭 分屏",
+                "⌥⌘\\",
+            ),
+            (
+                "wb_focus_next_pane",
+                wb.focus_next_pane.clone(),
+                "focus switch next split pane 切换 分屏",
+                "",
+            ),
         ]
     }
 
@@ -1318,6 +1342,19 @@ impl TacetStudio {
             "wb_keep_preview" => {
                 let id = self.active_tab().id;
                 self.keep_preview_tab_open(id, cx);
+            }
+            "wb_split_right" => {
+                self.split_editor(super::SplitDirection::Horizontal, None, window, cx);
+            }
+            "wb_split_down" => {
+                self.split_editor(super::SplitDirection::Vertical, None, window, cx);
+            }
+            "wb_close_split" => {
+                self.close_split_pane(window, cx);
+            }
+            "wb_focus_next_pane" => {
+                let next_pane = if self.focused_pane == 0 { 1 } else { 0 };
+                self.focus_pane(next_pane, window, cx);
             }
             _ => {}
         }

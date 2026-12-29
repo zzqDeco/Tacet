@@ -258,7 +258,8 @@ impl TacetStudio {
             .take(tab_idx)
             .filter(|t| t.pane_idx == pane_idx)
             .count();
-        self.tab_strip_scroll_handle.scroll_to_item(visual_pos);
+        self.pane_tab_strip_scroll(pane_idx)
+            .scroll_to_item(visual_pos);
     }
 
     /// Records a snapshot of `self.tabs[idx]` into `self.closed_tabs` before closing it.
@@ -494,6 +495,7 @@ impl TacetStudio {
         if let Some(new_active) = self.tabs.iter().position(|t| t.id == active_id) {
             self.active_tab_idx = new_active;
         }
+        self.normalize_split_panes_after_change();
         self.tab_drag_over = None;
         self.session_dirty = true;
         self.flush_workspace_session(Some(window));
@@ -527,6 +529,7 @@ impl TacetStudio {
         if let Some(new_active) = self.tabs.iter().position(|t| t.id == active_id) {
             self.active_tab_idx = new_active;
         }
+        self.normalize_split_panes_after_change();
         self.tab_drag_over = None;
         self.session_dirty = true;
         self.flush_workspace_session(Some(window));
@@ -692,10 +695,6 @@ impl TacetStudio {
     }
 
     /// Renders the VS Code / Zed-grade tab strip for `pane_idx`.
-    pub(super) fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_tab_bar_for_pane(0, true, cx)
-    }
-
     pub(super) fn render_tab_bar_for_pane(
         &self,
         pane_idx: usize,
@@ -714,10 +713,11 @@ impl TacetStudio {
             .collect();
         let pane_tab_count = pane_tab_indices.len();
 
+        let active_for_pane = self.pane_active_tab_index(pane_idx);
         let mut tab_items = Vec::with_capacity(pane_tab_count);
         for &idx in &pane_tab_indices {
             let tab = &self.tabs[idx];
-            let active = idx == self.active_tab_idx;
+            let active = active_for_pane == Some(idx);
             let dirty = tab.is_dirty();
             let pinned = tab.is_pinned;
             let preview = tab.is_preview;
@@ -953,7 +953,7 @@ impl TacetStudio {
             );
         }
 
-        let scroll_handle = self.tab_strip_scroll_handle.clone();
+        let scroll_handle = self.pane_tab_strip_scroll(pane_idx).clone();
         let scroll_handle_for_wheel = scroll_handle.clone();
 
         div()
@@ -1009,9 +1009,12 @@ impl TacetStudio {
                             }))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                     this.tab_context_menu = None;
                                     this.tab_overflow_open = None;
+                                    if this.focused_pane != pane_idx {
+                                        this.focus_pane(pane_idx, window, cx);
+                                    }
                                     if ev.click_count >= 2 {
                                         this.new_blank_tab(window, cx);
                                     }
@@ -1043,9 +1046,12 @@ impl TacetStudio {
                             .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
+                                cx.listener(move |this, _, window, cx| {
                                     this.tab_context_menu = None;
                                     this.tab_overflow_open = None;
+                                    if this.focused_pane != pane_idx {
+                                        this.focus_pane(pane_idx, window, cx);
+                                    }
                                     this.new_blank_tab(window, cx);
                                 }),
                             )
@@ -1275,6 +1281,39 @@ impl TacetStudio {
             }),
             cx,
         ));
+        items.push(sep().into_any_element());
+        items.push(make_item(
+            "tctx-split-right",
+            wb.split_right.clone(),
+            "⌘\\",
+            true,
+            Box::new(move |this, _, window, cx| {
+                this.split_editor(super::SplitDirection::Horizontal, Some(tab_id), window, cx);
+            }),
+            cx,
+        ));
+        items.push(make_item(
+            "tctx-split-down",
+            wb.split_down.clone(),
+            "⇧⌘\\",
+            true,
+            Box::new(move |this, _, window, cx| {
+                this.split_editor(super::SplitDirection::Vertical, Some(tab_id), window, cx);
+            }),
+            cx,
+        ));
+        if self.split_direction.is_some() {
+            items.push(make_item(
+                "tctx-close-split",
+                wb.close_split_pane.clone(),
+                "⌥⌘\\",
+                true,
+                Box::new(|this, _, window, cx| {
+                    this.close_split_pane(window, cx);
+                }),
+                cx,
+            ));
+        }
         items.push(sep().into_any_element());
         items.push(make_item(
             "tctx-copy-path",

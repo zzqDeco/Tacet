@@ -556,12 +556,23 @@ impl TacetStudio {
         div().w(px(sys_w_px)).pl(px(left_px)).child(ribbon)
     }
 
-    pub(super) fn render_projected_source_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_projected_source_view_for_tab(
+        &self,
+        pane_idx: usize,
+        tab_idx: usize,
+        is_focused_pane: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let palette = self.theme.palette();
         let b = bundle(self.locale);
-        let tab = self.active_tab();
-        let Some(dialect) = self
-            .active_text_dialect()
+        let Some(tab) = self.tabs.get(tab_idx) else {
+            return div();
+        };
+        let Some(dialect) = tab
+            .view
+            .authoring_mode
+            .dialect_id()
+            .and_then(|id| self.registry.get_text_dialect(id))
             .or_else(|| self.registry.get_text_dialect("lily-relative"))
         else {
             return div();
@@ -590,7 +601,7 @@ impl TacetStudio {
                 let projected = dialect.project_measure(&ctx, measure, &tab.document, 0);
                 let is_selected =
                     tab.selection.part_idx == p_idx && tab.selection.measure_idx == m_idx;
-                let is_editing_here = is_selected && self.source_editing_active;
+                let is_editing_here = is_focused_pane && is_selected && self.source_editing_active;
 
                 let row_content = if is_editing_here {
                     let time = tab.document.effective_time(p_idx, m_idx);
@@ -642,7 +653,7 @@ impl TacetStudio {
 
                 rows.push(
                     div()
-                        .id(("src-row", p_idx * 1000 + m_idx))
+                        .id(("src-row", pane_idx * 100_000 + p_idx * 1000 + m_idx))
                         .px_3()
                         .py_1p5()
                         .rounded_md()
@@ -667,6 +678,9 @@ impl TacetStudio {
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
+                                if this.focused_pane != pane_idx {
+                                    this.focus_pane(pane_idx, window, cx);
+                                }
                                 {
                                     let t = this.active_tab_mut();
                                     t.selection.part_idx = p_idx;
@@ -735,8 +749,10 @@ impl TacetStudio {
     }
 
     /// Renders cached A4 paginated print preview with live playback cursor and auto-page-turn bounds.
-    pub(super) fn render_paginated_view(
+    pub(super) fn render_paginated_view_for_tab(
         &self,
+        pane_idx: usize,
+        _tab_idx: usize,
         pages: &[EngravedPage],
         playback_cursor: Option<(usize, RectSp)>,
         cx: &mut Context<Self>,
@@ -744,6 +760,7 @@ impl TacetStudio {
         let palette = self.theme.palette();
         let b = bundle(self.locale);
         let preview_scale = 1.25f32;
+        let origins_sink = self.pane_system_origins(pane_idx).clone();
 
         let page_cards: Vec<_> = pages
             .iter()
@@ -756,7 +773,10 @@ impl TacetStudio {
                     .iter()
                     .map(|(_, sys)| {
                         let jump_measure = sys.measure_range.start;
-                        let elem_id = ("a4-sys", page.page_number * 1000 + sys.system_idx);
+                        let elem_id = (
+                            "a4-sys",
+                            pane_idx * 100_000 + page.page_number * 1000 + sys.system_idx,
+                        );
                         let sys_cursor = playback_cursor
                             .filter(|(idx, _)| *idx == sys.system_idx)
                             .map(|(_, rect)| rect);
@@ -769,6 +789,9 @@ impl TacetStudio {
                                 MouseButton::Left,
                                 cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
+                                    if this.focused_pane != pane_idx {
+                                        this.focus_pane(pane_idx, window, cx);
+                                    }
                                     {
                                         let t = this.active_tab_mut();
                                         t.selection.measure_idx = jump_measure;
@@ -799,7 +822,7 @@ impl TacetStudio {
                                 playback_cursor_sp: sys_cursor,
                                 ghost_note: None,
                                 drag_pitch_badge: None,
-                                system_bounds_sink: self.system_origins.clone(),
+                                system_bounds_sink: origins_sink.clone(),
                             })
                     })
                     .collect();
