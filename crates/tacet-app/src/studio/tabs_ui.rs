@@ -6,8 +6,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use gpui::{
-    div, point, prelude::*, px, ClipboardItem, Context, ExternalPaths, MouseButton, MouseDownEvent,
-    Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Window,
+    canvas, div, point, prelude::*, px, ClipboardItem, Context, ExternalPaths, MouseButton,
+    MouseDownEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Window,
 };
 use tacet_authoring_api::ScoreSelection;
 use tacet_i18n::bundle;
@@ -33,6 +33,14 @@ pub enum OpenTabMode {
 pub struct DraggedTab {
     pub tab_id: u64,
     pub source_pane: usize,
+}
+
+/// Active interactive tab drag state driving live horizontal midpoint swapping & cross-pane transfer.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ActiveTabDrag {
+    pub(crate) tab_id: u64,
+    pub(crate) start_pos: Point<Pixels>,
+    pub(crate) engaged: bool,
 }
 
 /// Floating semi-transparent drag ghost shown while dragging a tab pill.
@@ -441,6 +449,197 @@ impl TacetStudio {
         }
     }
 
+    /// Drives live Zed/VS Code-style tab reordering as the cursor moves horizontally across
+    /// neighboring tab midpoints (tolerating vertical drift) or enters another split pane's tab bar.
+    pub(crate) fn handle_tab_drag_move(
+        &mut self,
+        pos: Point<Pixels>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut drag) = self.tab_drag else {
+            return;
+        };
+        if !drag.engaged {
+            let dx = f32::from(pos.x - drag.start_pos.x);
+            let dy = f32::from(pos.y - drag.start_pos.y);
+            if dx.hypot(dy) < 4.0 {
+                return;
+            }
+            drag.engaged = true;
+            self.tab_drag = Some(drag);
+            self.tab_context_menu = None;
+            self.tab_overflow_open = None;
+            cx.notify();
+        }
+
+        let Some(init_idx) = self.tabs.iter().position(|t| t.id == drag.tab_id) else {
+            self.tab_drag = None;
+            return;
+        };
+
+        let mut changed = false;
+
+        // Cross-pane transfer when dragging into the other pane's tab bar band.
+        if self.split_direction.is_some() {
+            let cur_pane = self.tabs[init_idx].pane_idx;
+            let other_pane = 1 - cur_pane.min(1);
+            let other_bar = self
+                .tab_bar_bounds
+                .lock()
+                .ok()
+                .and_then(|arr| arr[other_pane]);
+            if let Some(bar_b) = other_bar {
+                let in_other_bar = pos.x >= bar_b.origin.x
+                    && pos.x <= bar_b.origin.x + bar_b.size.width
+                    && pos.y >= bar_b.origin.y - px(12.0)
+                    && pos.y <= bar_b.origin.y + bar_b.size.height + px(24.0);
+                let source_count = self.tabs.iter().filter(|t| t.pane_idx == cur_pane).count();
+                if in_other_bar && source_count > 1 {
+                    let active_id = self.active_tab().id;
+                    let mut tab = self.tabs.remove(init_idx);
+                    tab.pane_idx = other_pane;
+                    let insert_idx = if tab.is_pinned {
+                        self.tabs
+                            .iter()
+                            .rposition(|t| t.pane_idx == other_pane && t.is_pinned)
+                            .map(|i| i + 1)
+                            .unwrap_or_else(|| {
+                                self.tabs
+                                    .iter()
+                                    .position(|t| t.pane_idx == other_pane)
+                                    .unwrap_or(self.tabs.len())
+                            })
+                    } else {
+                        self.tabs.len()
+                    };
+                    self.tabs.insert(insert_idx.min(self.tabs.len()), tab);
+                    self.focused_pane = other_pane;
+                    self.pane_active_tab_id[other_pane] = Some(drag.tab_id);
+                    if let Some(new_active) = self.tabs.iter().position(|t| t.id == active_id) {
+                        self.active_tab_idx = new_active;
+                    }
+                    self.normalize_split_panes_after_change();
+                    changed = true;
+                }
+            }
+        }
+
+        // Live horizontal midpoint swapping within the active `(pane_idx, is_pinned)` partition.
+        let active_id = self.active_tab().id;
+        let max_steps = self.tabs.len();
+        let mut did_swap = false;
+        for _ in 0..max_steps {
+            let Some(cur_idx) = self.tabs.iter().position(|t| t.id == drag.tab_id) else {
+                break;
+            };
+            let cur_pane = self.tabs[cur_idx].pane_idx;
+            let is_pinned = self.tabs[cur_idx].is_pinned;
+            let group: Vec<usize> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.pane_idx == cur_pane && t.is_pinned == is_pinned)
+                .map(|(i, _)| i)
+                .collect();
+            let Some(g_pos) = group.iter().position(|&i| i == cur_idx) else {
+                break;
+            };
+
+            let (cur_b, right_candidate, left_candidate) = {
+                let Ok(bounds_map) = self.tab_pill_bounds.lock() else {
+                    break;
+                };
+                let lookup = |id: u64| {
+                    bounds_map
+                        .get(&id)
+                        .and_then(|&(p, b)| (p == cur_pane).then_some(b))
+                };
+                let cur_b = lookup(drag.tab_id);
+                let right_c = if g_pos + 1 < group.len() {
+                    let r_idx = group[g_pos + 1];
+                    let r_id = self.tabs[r_idx].id;
+                    lookup(r_id).map(|rb| (r_idx, r_id, rb))
+                } else {
+                    None
+                };
+                let left_c = if g_pos > 0 {
+                    let l_idx = group[g_pos - 1];
+                    let l_id = self.tabs[l_idx].id;
+                    lookup(l_id).map(|lb| (l_idx, l_id, lb))
+                } else {
+                    None
+                };
+                (cur_b, right_c, left_c)
+            };
+
+            if let Some((right_idx, right_id, rb)) = right_candidate {
+                if pos.x > rb.origin.x + rb.size.width * 0.5 {
+                    let tab = self.tabs.remove(cur_idx);
+                    self.tabs.insert(right_idx, tab);
+                    if let (Some(cb), Ok(mut bounds_map)) = (cur_b, self.tab_pill_bounds.lock()) {
+                        let gap = px((f32::from(rb.origin.x)
+                            - f32::from(cb.origin.x + cb.size.width))
+                        .max(0.0));
+                        let mut new_rb = rb;
+                        new_rb.origin.x = cb.origin.x;
+                        let mut new_cb = cb;
+                        new_cb.origin.x = cb.origin.x + rb.size.width + gap;
+                        bounds_map.insert(right_id, (cur_pane, new_rb));
+                        bounds_map.insert(drag.tab_id, (cur_pane, new_cb));
+                    }
+                    did_swap = true;
+                    continue;
+                }
+            }
+
+            if let Some((left_idx, left_id, lb)) = left_candidate {
+                if pos.x < lb.origin.x + lb.size.width * 0.5 {
+                    let tab = self.tabs.remove(cur_idx);
+                    self.tabs.insert(left_idx, tab);
+                    if let (Some(cb), Ok(mut bounds_map)) = (cur_b, self.tab_pill_bounds.lock()) {
+                        let gap = px((f32::from(cb.origin.x)
+                            - f32::from(lb.origin.x + lb.size.width))
+                        .max(0.0));
+                        let mut new_cb = cb;
+                        new_cb.origin.x = lb.origin.x;
+                        let mut new_lb = lb;
+                        new_lb.origin.x = lb.origin.x + cb.size.width + gap;
+                        bounds_map.insert(drag.tab_id, (cur_pane, new_cb));
+                        bounds_map.insert(left_id, (cur_pane, new_lb));
+                    }
+                    did_swap = true;
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        if did_swap {
+            if let Some(new_active) = self.tabs.iter().position(|t| t.id == active_id) {
+                self.active_tab_idx = new_active;
+            }
+            changed = true;
+        }
+
+        if changed {
+            self.session_dirty = true;
+            cx.notify();
+        }
+    }
+
+    /// Completes an active interactive tab drag and flushes the updated order to workspace session.
+    pub(crate) fn finish_tab_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.tab_drag.take() {
+            self.tab_drag_over = None;
+            if drag.engaged {
+                self.flush_workspace_session(Some(window));
+                cx.notify();
+            }
+        }
+    }
+
     /// Reorders `dragged_id` onto `target_id` (respecting pinned/unpinned partition in the target pane).
     pub(crate) fn reorder_tab_onto(
         &mut self,
@@ -734,6 +933,10 @@ impl TacetStudio {
             let title = display_titles[idx].clone();
             let is_hovered = self.hovered_tab_id == Some(tab_id);
             let drag_over_here = self.tab_drag_over.is_some_and(|(id, _)| id == tab_id);
+            let is_dragging_this = self
+                .tab_drag
+                .is_some_and(|d| d.engaged && d.tab_id == tab_id);
+            let pill_bounds_sink = self.tab_pill_bounds.clone();
 
             let tooltip_primary: SharedString = tab
                 .file_path
@@ -763,6 +966,7 @@ impl TacetStudio {
             let tooltip_theme = self.theme;
             let drag_title: SharedString = title.clone().into();
             let drag_theme = self.theme;
+            let studio_for_drag = cx.entity().clone();
 
             // Right-slot unified indicator (`● ↔ ×` morphing, `◈` for pinned tabs, hidden when inactive & clean).
             let right_slot = if pinned {
@@ -845,7 +1049,7 @@ impl TacetStudio {
                     .border_t_1()
                     .border_l_1()
                     .border_r_1()
-                    .border_color(if drag_over_here {
+                    .border_color(if is_dragging_this || drag_over_here {
                         palette.accent
                     } else if active {
                         palette.border
@@ -857,7 +1061,20 @@ impl TacetStudio {
                     } else {
                         palette.tab_bar_bg
                     })
+                    .when(is_dragging_this, |el| el.opacity(0.68))
                     .when(!active, |el| el.hover(|st| st.bg(palette.hover_bg)))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                if let Ok(mut map) = pill_bounds_sink.lock() {
+                                    map.insert(tab_id, (pane_idx, bounds));
+                                }
+                            },
+                            |_, _, _, _| (),
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                     .when(active, |el| {
                         el.child(div().absolute().top_0().left_0().right_0().h(px(2.0)).bg(
                             if is_focused_pane {
@@ -892,21 +1109,23 @@ impl TacetStudio {
                             tab_id,
                             source_pane: pane_idx,
                         },
-                        move |_, _, _, cx| {
+                        move |_, _, window, cx| {
+                            let pos = window.mouse_position();
+                            studio_for_drag.update(cx, |this, cx| {
+                                this.handle_tab_drag_move(pos, window, cx);
+                            });
                             cx.new(|_| DraggedTabPreview {
                                 title: drag_title.clone(),
                                 theme: drag_theme,
                             })
                         },
                     )
-                    .on_drag_move::<DraggedTab>(cx.listener(move |this, _, _, cx| {
-                        if this.tab_drag_over != Some((tab_id, false)) {
-                            this.tab_drag_over = Some((tab_id, false));
-                            cx.notify();
-                        }
-                    }))
                     .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
-                        this.reorder_tab_onto(dragged.tab_id, tab_id, window, cx);
+                        if this.tab_drag.is_some() {
+                            this.finish_tab_drag(window, cx);
+                        } else {
+                            this.reorder_tab_onto(dragged.tab_id, tab_id, window, cx);
+                        }
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -917,6 +1136,11 @@ impl TacetStudio {
                                 this.keep_preview_tab_open(tab_id, cx);
                             }
                             this.switch_to_tab(idx, window, cx);
+                            this.tab_drag = Some(ActiveTabDrag {
+                                tab_id,
+                                start_pos: ev.position,
+                                engaged: false,
+                            });
                         }),
                     )
                     .on_mouse_down(
@@ -964,9 +1188,11 @@ impl TacetStudio {
 
         let scroll_handle = self.pane_tab_strip_scroll(pane_idx).clone();
         let scroll_handle_for_wheel = scroll_handle.clone();
+        let bar_bounds_sink = self.tab_bar_bounds.clone();
 
         div()
             .id(("tab-bar", pane_idx))
+            .relative()
             .w_full()
             .h(px(35.0))
             .px_2()
@@ -978,6 +1204,20 @@ impl TacetStudio {
             .flex_row()
             .items_end()
             .gap_1()
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        if let Ok(mut arr) = bar_bounds_sink.lock() {
+                            if pane_idx < arr.len() {
+                                arr[pane_idx] = Some(bounds);
+                            }
+                        }
+                    },
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .inset_0(),
+            )
             .on_drop(cx.listener(|this, ext: &ExternalPaths, window, cx| {
                 this.handle_external_paths_drop(ext.paths(), window, cx);
             }))
@@ -1014,7 +1254,11 @@ impl TacetStudio {
                             .min_w(px(28.0))
                             .h(px(28.0))
                             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
-                                this.move_tab_to_pane_end(dragged.tab_id, pane_idx, window, cx);
+                                if this.tab_drag.is_some() {
+                                    this.finish_tab_drag(window, cx);
+                                } else {
+                                    this.move_tab_to_pane_end(dragged.tab_id, pane_idx, window, cx);
+                                }
                             }))
                             .on_mouse_down(
                                 MouseButton::Left,
