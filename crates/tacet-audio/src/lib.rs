@@ -856,4 +856,197 @@ mod tests {
             "expected rit. playback duration between 4.4s and 5.6s, got {rendered_sec:.2}s"
         );
     }
+
+    #[test]
+    fn pedaled_same_pitch_restrike_releases_cleanly_without_mid_note_chop() {
+        use std::sync::{Arc, Mutex};
+        use tacet_ir::{
+            Clef, DiatonicStep, KeySignature, Pitch, ScoreMetadata, SpannerKind, TimeSignature,
+            TimedEvent,
+        };
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum EvKind {
+            On,
+            Off,
+        }
+
+        type EventLog = Arc<Mutex<Vec<(u64, EvKind, u8, u8)>>>;
+
+        struct RecordingSynth {
+            sample_cursor: u64,
+            log: EventLog,
+        }
+
+        impl SynthBackend for RecordingSynth {
+            fn note_on_ch(
+                &mut self,
+                frame_offset: u16,
+                channel: u8,
+                midi: u8,
+                _velocity: u8,
+                _duration_sec: f32,
+            ) {
+                self.log.lock().unwrap().push((
+                    self.sample_cursor + frame_offset as u64,
+                    EvKind::On,
+                    channel,
+                    midi,
+                ));
+            }
+            fn note_off_ch(&mut self, frame_offset: u16, channel: u8, midi: u8) {
+                self.log.lock().unwrap().push((
+                    self.sample_cursor + frame_offset as u64,
+                    EvKind::Off,
+                    channel,
+                    midi,
+                ));
+            }
+            fn program_change(&mut self, _: u16, _: u8, _: u8) {}
+            fn control_change(&mut self, _: u16, _: u8, _: u8, _: u8) {}
+            fn all_notes_off(&mut self) {}
+            fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+                left.fill(0.0);
+                right.fill(0.0);
+                self.sample_cursor += left.len().min(right.len()) as u64;
+            }
+        }
+
+        // 1. Build a 4/4 pedaled [0/1..7/8] bar where E5 (MIDI 76) is struck at beat 0.75 and again at beat 3.0.
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Pedal Restrike".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(2),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 120,
+        });
+        doc.add_part("rh", "Piano", Clef::Treble);
+        let m0 = doc.alloc_measure(0);
+        doc.push_event(
+            0,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::F, 1, 5), 8, 1),
+        );
+        doc.push_event(
+            0,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 5), 16, 0),
+        );
+        doc.push_event(
+            0,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::D, 0, 5), 2, 0),
+        );
+        doc.push_event(
+            0,
+            0,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 5), 4, 0),
+        );
+        doc.add_spanner(
+            SpannerKind::Pedal,
+            0,
+            m0,
+            num_rational::Ratio::new(0, 1),
+            m0,
+            num_rational::Ratio::new(7, 8),
+            false,
+        );
+
+        let tl = compile_score_timeline(&doc, 0);
+        let e5s: Vec<_> = tl.events.iter().filter(|e| e.midi == 76).collect();
+        assert_eq!(e5s.len(), 2, "expected two E5 strikes");
+        assert!(
+            e5s[0].start_beat + e5s[0].duration_beats <= e5s[1].start_beat,
+            "first E5 must end before beat-4 E5 restrike ({} + {} <= {})",
+            e5s[0].start_beat,
+            e5s[0].duration_beats,
+            e5s[1].start_beat
+        );
+        assert!(
+            e5s[1].duration_beats > 0.9,
+            "beat-4 E5 must keep full duration > 0.9 beats, got {}",
+            e5s[1].duration_beats
+        );
+
+        // 2. Drive AudioKernel on the compiled timeline and verify no NoteOff(E5) fires mid-beat-4.
+        let sr = 24_000u32;
+        let samples_per_beat = sr as f64 / 2.0; // 120 BPM = 2 beats/sec
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let clock = Arc::new(engine::SharedClock::default());
+        let mut kernel = engine::AudioKernel::new(sr, clock.clone());
+        kernel.set_synth_for_test(ActiveSynth::from_custom(Box::new(RecordingSynth {
+            sample_cursor: 0,
+            log: Arc::clone(&log),
+        })));
+        kernel.start_timeline(tl);
+        for _ in 0..260 {
+            kernel.render_block(256);
+            if !clock.snapshot().is_playing {
+                break;
+            }
+        }
+        let e5_events: Vec<(f64, EvKind)> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, _, ch, midi)| *ch == 0 && *midi == 76)
+            .map(|(s, k, _, _)| (*s as f64 / samples_per_beat, *k))
+            .collect();
+        assert_eq!(
+            e5_events.iter().map(|(_, k)| *k).collect::<Vec<_>>(),
+            vec![EvKind::On, EvKind::Off, EvKind::On, EvKind::Off],
+            "expected strictly alternating On/Off pairs for E5, got {e5_events:?}"
+        );
+        assert!(
+            !e5_events
+                .iter()
+                .any(|(b, k)| *k == EvKind::Off && *b > 3.01 && *b < 3.90),
+            "beat-4 E5 was chopped mid-note: {e5_events:?}"
+        );
+
+        // 3. Defense-in-depth: even if a synthetic timeline feeds overlapping same-pitch notes
+        //    directly into AudioKernel, kernel must flush NoteOff before the restrike and never
+        //    fire the stale NoteOff at beat 3.5 mid-note.
+        let mut overlap_tl = compile_score_timeline(&doc, 0);
+        for ev in &mut overlap_tl.events {
+            if ev.midi == 76 && ev.start_beat < 1.0 {
+                ev.duration_beats = 2.75; // Deliberately ends at beat 3.5 inside beat-4 E5!
+            }
+        }
+        log.lock().unwrap().clear();
+        let mut kernel2 = engine::AudioKernel::new(sr, clock.clone());
+        kernel2.set_synth_for_test(ActiveSynth::from_custom(Box::new(RecordingSynth {
+            sample_cursor: 0,
+            log: Arc::clone(&log),
+        })));
+        kernel2.start_timeline(overlap_tl);
+        for _ in 0..260 {
+            kernel2.render_block(256);
+            if !clock.snapshot().is_playing {
+                break;
+            }
+        }
+        let overlap_e5: Vec<(f64, EvKind)> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, _, ch, midi)| *ch == 0 && *midi == 76)
+            .map(|(s, k, _, _)| (*s as f64 / samples_per_beat, *k))
+            .collect();
+        assert_eq!(
+            overlap_e5.iter().map(|(_, k)| *k).collect::<Vec<_>>(),
+            vec![EvKind::On, EvKind::Off, EvKind::On, EvKind::Off],
+            "AudioKernel must replace active_note_offs on same-pitch restrike: {overlap_e5:?}"
+        );
+        assert!(
+            !overlap_e5
+                .iter()
+                .any(|(b, k)| *k == EvKind::Off && *b > 3.05 && *b < 3.90),
+            "stale NoteOff at beat 3.5 chopped beat-4 E5: {overlap_e5:?}"
+        );
+    }
 }

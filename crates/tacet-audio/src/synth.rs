@@ -1,10 +1,13 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+use std::thread::{self, JoinHandle, Thread};
 use std::time::Duration;
 
-use tacet_synth_protocol::{TspAdapterSession, TspMidiEvent, TSP_MAX_EVENTS, TSP_MAX_FRAMES};
+use tacet_synth_protocol::{
+    TspAdapterSession, TspMidiEvent, TSP_EV_ALL_NOTES_OFF, TSP_MAX_EVENTS, TSP_MAX_FRAMES,
+};
 
 use crate::spsc::{spsc_ring, SpscConsumer, SpscProducer};
 
@@ -404,16 +407,57 @@ pub struct ExternalSynthSpec {
     pub target: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct QueuedTspEvent {
+    target_frame: u64,
+    ev: TspMidiEvent,
+}
+
+const REALTIME_TSP_CHUNK_FRAMES: usize = 256;
+const REALTIME_TSP_HIGH_WATER_FRAMES: usize = 1536;
+const REALTIME_TSP_LOOKAHEAD_FRAMES: u64 = REALTIME_TSP_HIGH_WATER_FRAMES as u64;
+const REALTIME_TSP_PCM_RING_FRAMES: usize = 8192;
+
+fn collect_tsp_chunk_events(
+    pending: &mut VecDeque<QueuedTspEvent>,
+    chunk_start_frame: u64,
+    chunk_frames: usize,
+    out: &mut Vec<TspMidiEvent>,
+) {
+    out.clear();
+    let chunk_end = chunk_start_frame + chunk_frames as u64;
+    let max_offset = chunk_frames.saturating_sub(1) as u64;
+    let mut i = 0;
+    while i < pending.len() && out.len() < TSP_MAX_EVENTS {
+        if pending[i].target_frame < chunk_end {
+            if let Some(item) = pending.remove(i) {
+                let mut ev = item.ev;
+                ev.frame_offset = item
+                    .target_frame
+                    .saturating_sub(chunk_start_frame)
+                    .min(max_offset) as u16;
+                out.push(ev);
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
 /// Lock-free, non-blocking real-time bridge to an external `TSP v1` adapter process.
 ///
-/// The `cpal` real-time callback thread only pushes `8`-byte [`TspMidiEvent`] values into a
-/// pre-allocated SPSC ring and pops rendered stereo samples from a pre-allocated PCM SPSC ring.
-/// A dedicated background pump thread drives shared-memory `ProcessBlock` IPC with the child.
+/// The `cpal` real-time callback thread only pushes `16`-byte timestamped [`QueuedTspEvent`]
+/// values into a pre-allocated SPSC ring, pops rendered stereo frames from a pre-allocated PCM
+/// SPSC ring, and wakes the pump thread via wait-free [`Thread::unpark`].
+/// A dedicated background pump thread preserves exact intra-block and cross-block sample offsets
+/// across `ProcessBlock` IPC chunks with the child adapter.
 pub struct RealtimeExternalSynthBackend {
-    ev_tx: SpscProducer<TspMidiEvent>,
+    ev_tx: SpscProducer<QueuedTspEvent>,
     pcm_rx: SpscConsumer<(f32, f32)>,
+    audio_clock_frames: Arc<AtomicU64>,
     faulted: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
+    pump_thread_handle: Thread,
     pump_thread: Option<JoinHandle<()>>,
 }
 
@@ -435,20 +479,35 @@ impl RealtimeExternalSynthBackend {
         )?;
         let display_name = session.target_display_name.clone();
 
-        let (ev_tx, ev_rx) = spsc_ring::<TspMidiEvent>(1024);
-        let (pcm_tx, pcm_rx) = spsc_ring::<(f32, f32)>(8192);
+        let (ev_tx, ev_rx) = spsc_ring::<QueuedTspEvent>(1024);
+        let (pcm_tx, pcm_rx) = spsc_ring::<(f32, f32)>(REALTIME_TSP_PCM_RING_FRAMES);
+        let audio_clock_frames = Arc::new(AtomicU64::new(0));
         let faulted = Arc::new(AtomicBool::new(false));
         let shutdown = Arc::new(AtomicBool::new(false));
 
-        // Prime one small silent 256-frame cushion off-RT so startup jitter never underruns.
-        let mut prime_l = [0.0f32; 256];
-        let mut prime_r = [0.0f32; 256];
-        if session
-            .process_block(&[], 256, false, &mut prime_l, &mut prime_r)
-            .is_ok()
-        {
-            for i in 0..256 {
-                let _ = pcm_tx.try_push((prime_l[i], prime_r[i]));
+        // Pre-prime the exact `HIGH_WATER_FRAMES` cushion off-RT so startup callbacks never
+        // underrun and `pump_clock_frames - audio_clock_frames == buffered_pcm_frames` from frame 0.
+        let mut prime_l = [0.0f32; REALTIME_TSP_CHUNK_FRAMES];
+        let mut prime_r = [0.0f32; REALTIME_TSP_CHUNK_FRAMES];
+        let prime_chunks = REALTIME_TSP_HIGH_WATER_FRAMES / REALTIME_TSP_CHUNK_FRAMES;
+        for _ in 0..prime_chunks {
+            if session
+                .process_block(
+                    &[],
+                    REALTIME_TSP_CHUNK_FRAMES,
+                    false,
+                    &mut prime_l,
+                    &mut prime_r,
+                )
+                .is_ok()
+            {
+                for i in 0..REALTIME_TSP_CHUNK_FRAMES {
+                    let _ = pcm_tx.try_push((prime_l[i], prime_r[i]));
+                }
+            } else {
+                for _ in 0..REALTIME_TSP_CHUNK_FRAMES {
+                    let _ = pcm_tx.try_push((0.0, 0.0));
+                }
             }
         }
 
@@ -457,26 +516,43 @@ impl RealtimeExternalSynthBackend {
         let pump_thread = thread::Builder::new()
             .name("tacet-tsp-pump".to_owned())
             .spawn(move || {
-                const CHUNK: usize = 256;
+                let mut pump_clock_frames: u64 = REALTIME_TSP_HIGH_WATER_FRAMES as u64;
+                let mut pending: VecDeque<QueuedTspEvent> =
+                    VecDeque::with_capacity(TSP_MAX_EVENTS * 2);
                 let mut ev_buf: Vec<TspMidiEvent> = Vec::with_capacity(TSP_MAX_EVENTS);
-                let mut l_buf = [0.0f32; CHUNK];
-                let mut r_buf = [0.0f32; CHUNK];
+                let mut l_buf = [0.0f32; REALTIME_TSP_CHUNK_FRAMES];
+                let mut r_buf = [0.0f32; REALTIME_TSP_CHUNK_FRAMES];
                 while !pump_shutdown.load(Ordering::Acquire) {
-                    if pcm_tx.len() < 1024 && pcm_tx.free() >= CHUNK {
-                        ev_buf.clear();
-                        while ev_buf.len() < TSP_MAX_EVENTS {
-                            if let Some(mut ev) = ev_rx.try_pop() {
-                                ev.frame_offset = 0;
-                                ev_buf.push(ev);
-                            } else {
-                                break;
-                            }
+                    while let Some(mut q) = ev_rx.try_pop() {
+                        if q.ev.kind == TSP_EV_ALL_NOTES_OFF {
+                            pending.clear();
+                            q.target_frame = pump_clock_frames;
                         }
-                        match session.process_block(&ev_buf, CHUNK, false, &mut l_buf, &mut r_buf) {
+                        if pending.len() < TSP_MAX_EVENTS * 4 {
+                            pending.push_back(q);
+                        }
+                    }
+                    if pcm_tx.len() < REALTIME_TSP_HIGH_WATER_FRAMES
+                        && pcm_tx.free() >= REALTIME_TSP_CHUNK_FRAMES
+                    {
+                        collect_tsp_chunk_events(
+                            &mut pending,
+                            pump_clock_frames,
+                            REALTIME_TSP_CHUNK_FRAMES,
+                            &mut ev_buf,
+                        );
+                        match session.process_block(
+                            &ev_buf,
+                            REALTIME_TSP_CHUNK_FRAMES,
+                            false,
+                            &mut l_buf,
+                            &mut r_buf,
+                        ) {
                             Ok(()) => {
-                                for i in 0..CHUNK {
+                                for i in 0..REALTIME_TSP_CHUNK_FRAMES {
                                     let _ = pcm_tx.try_push((l_buf[i], r_buf[i]));
                                 }
+                                pump_clock_frames += REALTIME_TSP_CHUNK_FRAMES as u64;
                             }
                             Err(_) => {
                                 pump_faulted.store(true, Ordering::Release);
@@ -484,27 +560,43 @@ impl RealtimeExternalSynthBackend {
                             }
                         }
                     } else {
-                        thread::sleep(Duration::from_micros(1500));
+                        thread::park_timeout(Duration::from_millis(10));
                     }
                 }
             })?;
+        let pump_thread_handle = pump_thread.thread().clone();
 
         Ok((
             Self {
                 ev_tx,
                 pcm_rx,
+                audio_clock_frames,
                 faulted,
                 shutdown,
+                pump_thread_handle,
                 pump_thread: Some(pump_thread),
             },
             display_name,
         ))
+    }
+
+    fn push_event(&mut self, ev: TspMidiEvent) {
+        let target_frame = if ev.kind == TSP_EV_ALL_NOTES_OFF {
+            0
+        } else {
+            self.audio_clock_frames.load(Ordering::Relaxed)
+                + ev.frame_offset as u64
+                + REALTIME_TSP_LOOKAHEAD_FRAMES
+        };
+        let _ = self.ev_tx.try_push(QueuedTspEvent { target_frame, ev });
+        self.pump_thread_handle.unpark();
     }
 }
 
 impl Drop for RealtimeExternalSynthBackend {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
+        self.pump_thread_handle.unpark();
         if let Some(handle) = self.pump_thread.take() {
             let _ = handle.join();
         }
@@ -520,25 +612,19 @@ impl SynthBackend for RealtimeExternalSynthBackend {
         velocity: u8,
         _duration_sec: f32,
     ) {
-        let _ = self
-            .ev_tx
-            .try_push(TspMidiEvent::note_on(frame_offset, channel, midi, velocity));
+        self.push_event(TspMidiEvent::note_on(frame_offset, channel, midi, velocity));
     }
 
     fn note_off_ch(&mut self, frame_offset: u16, channel: u8, midi: u8) {
-        let _ = self
-            .ev_tx
-            .try_push(TspMidiEvent::note_off(frame_offset, channel, midi));
+        self.push_event(TspMidiEvent::note_off(frame_offset, channel, midi));
     }
 
     fn program_change(&mut self, frame_offset: u16, channel: u8, program: u8) {
-        let _ = self
-            .ev_tx
-            .try_push(TspMidiEvent::program_change(frame_offset, channel, program));
+        self.push_event(TspMidiEvent::program_change(frame_offset, channel, program));
     }
 
     fn control_change(&mut self, frame_offset: u16, channel: u8, controller: u8, value: u8) {
-        let _ = self.ev_tx.try_push(TspMidiEvent::control_change(
+        self.push_event(TspMidiEvent::control_change(
             frame_offset,
             channel,
             controller,
@@ -547,19 +633,25 @@ impl SynthBackend for RealtimeExternalSynthBackend {
     }
 
     fn all_notes_off(&mut self) {
-        let _ = self.ev_tx.try_push(TspMidiEvent::all_notes_off(0));
+        self.push_event(TspMidiEvent::all_notes_off(0));
     }
 
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let mut popped = 0u64;
         for (l_out, r_out) in left.iter_mut().zip(right.iter_mut()) {
             if let Some((l, r)) = self.pcm_rx.try_pop() {
                 *l_out = l;
                 *r_out = r;
+                popped += 1;
             } else {
                 *l_out = 0.0;
                 *r_out = 0.0;
             }
         }
+        if popped > 0 {
+            self.audio_clock_frames.fetch_add(popped, Ordering::Relaxed);
+        }
+        self.pump_thread_handle.unpark();
     }
 
     fn is_faulted(&self) -> bool {
@@ -798,5 +890,62 @@ impl ActiveSynth {
 
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.0.render(left, right);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn realtime_external_synth_preserves_sub_block_frame_offsets() {
+        // Simulate a 512-frame audio callback pushing a NoteOff + NoteOn at offset 30 and a
+        // second NoteOn at offset 310 (280 samples later, spanning across two 256-frame TSP chunks).
+        let base_audio_clock = 0u64;
+        let mut pending = VecDeque::new();
+        pending.push_back(QueuedTspEvent {
+            target_frame: base_audio_clock + 30 + REALTIME_TSP_LOOKAHEAD_FRAMES,
+            ev: TspMidiEvent::note_off(30, 0, 76),
+        });
+        pending.push_back(QueuedTspEvent {
+            target_frame: base_audio_clock + 30 + REALTIME_TSP_LOOKAHEAD_FRAMES,
+            ev: TspMidiEvent::note_on(30, 0, 76, 100),
+        });
+        pending.push_back(QueuedTspEvent {
+            target_frame: base_audio_clock + 310 + REALTIME_TSP_LOOKAHEAD_FRAMES,
+            ev: TspMidiEvent::note_on(310, 0, 79, 96),
+        });
+
+        let mut chunk_events = Vec::new();
+        let chunk0_start = REALTIME_TSP_LOOKAHEAD_FRAMES;
+        collect_tsp_chunk_events(
+            &mut pending,
+            chunk0_start,
+            REALTIME_TSP_CHUNK_FRAMES,
+            &mut chunk_events,
+        );
+        assert_eq!(chunk_events.len(), 2);
+        assert_eq!(chunk_events[0].frame_offset, 30);
+        assert_eq!(chunk_events[0].kind, tacet_synth_protocol::TSP_EV_NOTE_OFF);
+        assert_eq!(chunk_events[1].frame_offset, 30);
+        assert_eq!(chunk_events[1].kind, tacet_synth_protocol::TSP_EV_NOTE_ON);
+        assert_eq!(pending.len(), 1);
+
+        let chunk1_start = chunk0_start + REALTIME_TSP_CHUNK_FRAMES as u64;
+        collect_tsp_chunk_events(
+            &mut pending,
+            chunk1_start,
+            REALTIME_TSP_CHUNK_FRAMES,
+            &mut chunk_events,
+        );
+        assert_eq!(chunk_events.len(), 1);
+        assert_eq!(chunk_events[0].frame_offset, 54);
+        assert_eq!(chunk_events[0].data1, 79);
+        assert!(pending.is_empty());
+
+        // Exact sample spacing across chunk boundary must match original 310 - 30 = 280 samples.
+        let abs_ev1 = chunk0_start + 30;
+        let abs_ev2 = chunk1_start + chunk_events[0].frame_offset as u64;
+        assert_eq!(abs_ev2 - abs_ev1, 280);
     }
 }
