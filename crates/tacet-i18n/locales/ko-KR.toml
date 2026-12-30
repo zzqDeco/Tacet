@@ -40,6 +40,9 @@ paste = "붙여넣기"
 select_all = "전체 선택"
 edit_metadata = "제목 및 템포 편집"
 append_measure = "끝에 마디 추가"
+insert_measure_before = "현재 마디 앞에 삽입"
+insert_measure_after = "현재 마디 뒤에 삽입"
+delete_selected_measures = "선택한 마디 삭제"
 delete_last_measure = "마지막 마디 삭제"
 cycle_dialect = "입력 모드 순환 전환"
 transpose_step_up = "온음계 한 단계 올리기"
@@ -87,6 +90,11 @@ zoom_out = "악보 축소"
 zoom_reset = "실제 크기 (100%)"
 play_stop = "재생 / 정지"
 play_from_start = "첫 마디부터 재생"
+toggle_loop_playback = "선택 구간 / 전체 반복 재생"
+toggle_count_in = "예비박 (Count-in)"
+playback_speed_down = "재생 배속 느리게"
+playback_speed_up = "재생 배속 빠르게"
+playback_speed_reset = "재생 배속 초기화 (100%)"
 toggle_metronome = "메트로놈 클릭"
 load_soundfont = "SoundFont (.sf2) 불러오기…"
 load_synth_file = "외부 음원 파일 불러오기 (.sf2 / .wasm)…"
@@ -305,6 +313,8 @@ disk_conflict_modified = "외부에서 디스크의 파일이 변경되었습니
 disk_conflict_deleted = "디스크의 파일이 삭제되었거나 이동되었습니다"
 disk_reload_btn = "디스크에서 다시 불러오기"
 disk_keep_btn = "현재 변경 유지"
+badge_loop = "반복"
+badge_count_in = "예비박"
 
 [[manual]]
 number = "제1장"
@@ -526,7 +536,12 @@ heading = "입력 모드, 보기, 재생 및 앱"
 table = [
     ["⌘↵ / Space / ⇧Space", "현재 마디부터 재생 / 정지 (입력줄 안에서는 ⇧Space로 즉시 미리 듣기)"],
     ["⇧⌘↵", "1마디부터 처음 재생"],
-    ["⌥⌘K", "메트로놈 켜기 / 끄기"],
+    ["⌥⌘K / ⌃⌥K", "메트로놈 / 1마디 예비박(Count-in) 전환"],
+    ["⌥⌘L", "반복 재생 전환 (범위 선택 시 A–B 구간 반복)"],
+    ["⌃⌥[ / ⌃⌥] / ⌃⌥0", "악보 BPM 변경 없이 연습 배속(50%–150%) 조절 / 100% 복원"],
+    ["재생 중 마디 클릭", "클릭한 마디로 즉시 시크(Seek)"],
+    ["⌥⌘M / ⌥⇧⌘M / ⌥⌘⌫", "현재 마디 앞/뒤에 마디 삽입 / 선택한 마디 삭제"],
+    ["⌥⌘G", "300 DPI 고해상도 PNG 악보 내보내기"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "LilyPond / 이동도 숫자보 / Vim 스텝 전환"],
     ["⇧⌘G", "후속 옥타브 자동 보정 켜기 / 끄기"],
     ["⌘/", "실시간 정서 악보 / 전체 소스 보기 전환"],

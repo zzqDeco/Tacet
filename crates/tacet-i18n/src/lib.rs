@@ -185,6 +185,9 @@ pub struct ActionLabels {
     pub select_all: String,
     pub edit_metadata: String,
     pub append_measure: String,
+    pub insert_measure_before: String,
+    pub insert_measure_after: String,
+    pub delete_selected_measures: String,
     pub delete_last_measure: String,
     pub cycle_dialect: String,
     pub transpose_step_up: String,
@@ -232,6 +235,11 @@ pub struct ActionLabels {
     pub zoom_reset: String,
     pub play_stop: String,
     pub play_from_start: String,
+    pub toggle_loop_playback: String,
+    pub toggle_count_in: String,
+    pub playback_speed_down: String,
+    pub playback_speed_up: String,
+    pub playback_speed_reset: String,
     pub toggle_metronome: String,
     pub toggle_midi_record: String,
     pub load_soundfont: String,
@@ -481,6 +489,8 @@ pub struct WorkbenchLabels {
     pub disk_conflict_deleted: String,
     pub disk_reload_btn: String,
     pub disk_keep_btn: String,
+    pub badge_loop: String,
+    pub badge_count_in: String,
 }
 
 /// Complete, strongly-typed translation bundle deserialized from `locales/<code >.toml`.
@@ -921,6 +931,8 @@ mod tests {
                 ("disk_conflict_deleted", &wb.disk_conflict_deleted),
                 ("disk_reload_btn", &wb.disk_reload_btn),
                 ("disk_keep_btn", &wb.disk_keep_btn),
+                ("badge_loop", &wb.badge_loop),
+                ("badge_count_in", &wb.badge_count_in),
             ] {
                 assert!(
                     !v.trim().is_empty(),

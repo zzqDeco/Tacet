@@ -435,9 +435,13 @@ impl TacetStudio {
             f32::from(local_pos.y) / self.px_per_sp,
         );
 
+        let is_playing = self.audio.playback_snapshot().is_playing;
+
         // Direct pitched click-to-insert on rests or empty staff space over a rest slot
-        // (disabled in pure Jianpu view where rows have no five-line staff pitch Y axis).
-        if !shift_held
+        // (disabled while live playback is running so clicking a rest bar seeks cleanly instead
+        // of mutating the score, and disabled in pure Jianpu view where rows have no staff Y axis).
+        if !is_playing
+            && !shift_held
             && !alt_held
             && click_count == 1
             && self.notation_view != tacet_engraving::NotationViewMode::Jianpu
@@ -566,6 +570,11 @@ impl TacetStudio {
                     self.toggle_dot_on(part_idx, measure_idx, event_id, window, cx);
                     return;
                 }
+                if is_playing {
+                    self.hover_ghost = None;
+                    self.seek_live_playback(measure_idx, window, cx);
+                    return;
+                }
                 self.hover_ghost = None;
                 if let Some(pitch) = pitch {
                     self.preview_active_note(pitch.to_midi());
@@ -632,6 +641,11 @@ impl TacetStudio {
                         voice_idx: 0,
                         event_idx: Some(nearest_ev_idx),
                     };
+                }
+                if is_playing && click_count == 1 && !alt_held {
+                    self.hover_ghost = None;
+                    self.seek_live_playback(measure_idx, window, cx);
+                    return;
                 }
                 let in_staff_band = sys.measure_frame(part_idx, measure_idx).is_some_and(|f| {
                     pt_sp.y >= f.staff_top_y_sp - 2.5 && pt_sp.y <= f.staff_top_y_sp + 6.5

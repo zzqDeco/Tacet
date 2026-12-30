@@ -45,6 +45,8 @@ pub struct TimelineSegment {
     /// Duration of one metronome click beat in quarter-note units
     /// (e.g. `1.5` for compound `6/8` dotted-quarter, `1.0` for `4/4`, `2.0` for `2/2`, `0.5` for `3/8`).
     pub beat_unit_quarters: f64,
+    /// `true` for a leading 1-bar metronome count-in segment prior to musical entry.
+    pub is_count_in: bool,
 }
 
 impl TimelineSegment {
@@ -79,6 +81,17 @@ pub fn metronome_beat_unit_quarters(ts: TimeSignature) -> f64 {
     }
 }
 
+/// Options controlling range clamping and count-in bar generation when compiling a timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlaybackOptions {
+    /// Zero-based starting measure index.
+    pub start_measure_idx: usize,
+    /// Optional inclusive zero-based end measure index (for A–B range loop or excerpt playback).
+    pub end_measure_inclusive: Option<usize>,
+    /// When `true`, prepends one full bar of metronome count-in clicks before music starts.
+    pub count_in: bool,
+}
+
 /// Compiled timeline ready for sample-accurate scheduling in the audio thread.
 #[derive(Debug, Clone)]
 pub struct CompiledTimeline {
@@ -86,6 +99,9 @@ pub struct CompiledTimeline {
     pub control_events: Vec<ScheduledControlEvent>,
     pub segments: Vec<TimelineSegment>,
     pub start_beat: f64,
+    /// Timeline beat offset where musical playback begins (after any leading count-in bar)
+    /// so seamless loop wrap-around skips repeating the count-in.
+    pub loop_start_tl_beat: f64,
     pub total_beats: f64,
     pub bpm: f64,
     pub beats_per_bar: u8,
@@ -125,6 +141,9 @@ impl CompiledTimeline {
             if timeline_beat >= seg.timeline_start_beat
                 && timeline_beat < seg.timeline_start_beat + seg.duration_beats
             {
+                if seg.is_count_in {
+                    return seg.score_measure_start_beat;
+                }
                 return seg.score_measure_start_beat + (timeline_beat - seg.timeline_start_beat);
             }
         }
@@ -442,6 +461,21 @@ fn active_pedal_release_beat(
 
 /// Compiles all parts and voices of `ScoreDocument` from `start_measure_idx` onward into a sorted playback timeline.
 pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> CompiledTimeline {
+    compile_score_timeline_with_options(
+        doc,
+        PlaybackOptions {
+            start_measure_idx,
+            end_measure_inclusive: None,
+            count_in: false,
+        },
+    )
+}
+
+/// Compiles `ScoreDocument` with optional A–B measure range bounds and 1-bar count-in preparation.
+pub fn compile_score_timeline_with_options(
+    doc: &ScoreDocument,
+    opts: PlaybackOptions,
+) -> CompiledTimeline {
     let measure_count = doc.measure_count();
     let mut measure_starts = Vec::with_capacity(measure_count + 1);
     let mut measure_durations = Vec::with_capacity(measure_count);
@@ -455,15 +489,52 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
     }
     measure_starts.push(acc_beats);
 
-    let clamped_start = start_measure_idx.min(measure_count.saturating_sub(1));
+    let clamped_start = opts.start_measure_idx.min(measure_count.saturating_sub(1));
     let initial_bpm = doc.effective_tempo(0, clamped_start).max(30) as f64;
-    let initial_beats_per_bar = doc.effective_time(0, clamped_start).num.max(1);
-    let play_order = expand_playback_measure_order(doc, clamped_start);
+    let initial_ts = doc.effective_time(0, clamped_start);
+    let initial_beats_per_bar = initial_ts.num.max(1);
+    let initial_score_beat = measure_starts.get(clamped_start).copied().unwrap_or(0.0);
 
-    let mut segments = Vec::with_capacity(play_order.len());
+    let play_order: Vec<usize> = if measure_count == 0 {
+        Vec::new()
+    } else if let Some(end_m) = opts.end_measure_inclusive {
+        let clamped_end = end_m
+            .max(clamped_start)
+            .min(measure_count.saturating_sub(1));
+        (clamped_start..=clamped_end).collect()
+    } else {
+        expand_playback_measure_order(doc, clamped_start)
+    };
+
+    let mut segments = Vec::with_capacity(play_order.len() + usize::from(opts.count_in));
     let mut events = Vec::new();
     let mut control_events = Vec::new();
     let mut tl_cursor = 0.0f64;
+    let mut loop_start_tl_beat = 0.0f64;
+
+    if opts.count_in && !play_order.is_empty() {
+        let count_in_beats = measure_durations
+            .get(clamped_start)
+            .copied()
+            .unwrap_or(4.0)
+            .max(0.5);
+        segments.push(TimelineSegment {
+            timeline_start_beat: 0.0,
+            score_measure_start_beat: initial_score_beat,
+            duration_beats: count_in_beats,
+            beats_per_bar: initial_beats_per_bar,
+            bpm: initial_bpm,
+            end_bpm: initial_bpm,
+            ramp_start_offset: 0.0,
+            ramp_end_offset: 0.0,
+            time_sig: initial_ts,
+            beat_unit_quarters: metronome_beat_unit_quarters(initial_ts),
+            is_count_in: true,
+        });
+        tl_cursor = count_in_beats;
+        loop_start_tl_beat = count_in_beats;
+    }
+
     let mut active_velocities = vec![88u8; doc.parts.len()];
     let mut tied_midi_skips: Vec<Vec<HashSet<u8>>> = doc.parts.iter().map(|_| Vec::new()).collect();
     let mut in_slur: Vec<Vec<bool>> = doc.parts.iter().map(|_| Vec::new()).collect();
@@ -486,6 +557,7 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
             ramp_end_offset,
             time_sig: m_ts,
             beat_unit_quarters: metronome_beat_unit_quarters(m_ts),
+            is_count_in: false,
         });
 
         // Pre-scan explicit per-part dynamic markings inside this measure so Piano Grand Staff
@@ -840,13 +912,12 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
             && a.value == b.value
     });
 
-    let initial_score_beat = measure_starts.get(clamped_start).copied().unwrap_or(0.0);
-
     CompiledTimeline {
         events,
         control_events,
         segments,
         start_beat: initial_score_beat,
+        loop_start_tl_beat,
         total_beats: tl_cursor,
         bpm: initial_bpm,
         beats_per_bar: initial_beats_per_bar,

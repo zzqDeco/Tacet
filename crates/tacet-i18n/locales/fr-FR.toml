@@ -40,6 +40,9 @@ paste = "Coller"
 select_all = "Tout sélectionner"
 edit_metadata = "Modifier titre et tempo"
 append_measure = "Ajouter une mesure"
+insert_measure_before = "Insérer une mesure avant"
+insert_measure_after = "Insérer une mesure après"
+delete_selected_measures = "Supprimer la sélection de mesures"
 delete_last_measure = "Supprimer la dernière mesure"
 cycle_dialect = "Changer de mode de saisie"
 transpose_step_up = "Transposer d'un degré vers le haut"
@@ -87,6 +90,11 @@ zoom_out = "Zoom arrière"
 zoom_reset = "Taille réelle (100%)"
 play_stop = "Lecture / Arrêt"
 play_from_start = "Lire depuis le début"
+toggle_loop_playback = "Lecture en boucle (Sélection / Partition)"
+toggle_count_in = "Mesure de décompte (Count-in)"
+playback_speed_down = "Ralentir la lecture"
+playback_speed_up = "Accélérer la lecture"
+playback_speed_reset = "Réinitialiser la vitesse (100%)"
 toggle_metronome = "Métronome"
 load_soundfont = "Charger un SoundFont (.sf2)…"
 load_synth_file = "Charger un synthétiseur externe (.sf2 / .wasm)…"
@@ -305,6 +313,8 @@ disk_conflict_modified = "Le fichier a été modifié sur le disque"
 disk_conflict_deleted = "Le fichier a été supprimé ou déplacé sur le disque"
 disk_reload_btn = "Recharger du disque"
 disk_keep_btn = "Conserver mes modifications"
+badge_loop = "BOUCLE"
+badge_count_in = "DÉCOMPTE"
 
 [[manual]]
 number = "Chapitre 1"
@@ -526,7 +536,12 @@ heading = "Saisie, affichage, lecture et application"
 table = [
     ["⌘↵ / Espace / ⇧Espace", "Lire / Arrêter depuis la mesure courante (⇧Espace fonctionne aussi dans le ruban)"],
     ["⇧⌘↵", "Lire depuis la mesure 1"],
-    ["⌥⌘K", "Activer / désactiver le métronome"],
+    ["⌥⌘K / ⌃⌥K", "Activer / désactiver le métronome / 1 mesure de décompte"],
+    ["⌥⌘L", "Lecture en boucle (verrouille A–B si des mesures sont sélectionnées)"],
+    ["⌃⌥[ / ⌃⌥] / ⌃⌥0", "Régler la vitesse d'étude (50%–150%) sans modifier le BPM / 100%"],
+    ["Clic mesure en lecture", "Déplacer instantanément la tête de lecture"],
+    ["⌥⌘M / ⌥⇧⌘M / ⌥⌘⌫", "Insérer une mesure avant / après / supprimer la plage sélectionnée"],
+    ["⌥⌘G", "Exporter en PNG 300 DPI"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "Alterner ou choisir LilyPond / Jianpu / Vim"],
     ["⇧⌘G", "Activer / désactiver la garde d'octave aval"],
     ["⌘/", "Basculer Partition gravée / Vue source projetée"],

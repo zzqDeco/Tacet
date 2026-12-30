@@ -40,6 +40,9 @@ paste = "粘贴"
 select_all = "全选"
 edit_metadata = "编辑标题与速度"
 append_measure = "末尾新增小节"
+insert_measure_before = "在当前小节前插入小节"
+insert_measure_after = "在当前小节后插入小节"
+delete_selected_measures = "删除选中区间小节"
 delete_last_measure = "删除末尾小节"
 cycle_dialect = "循环切换输入模式"
 transpose_step_up = "升高自然音阶"
@@ -87,6 +90,11 @@ zoom_out = "缩小谱面"
 zoom_reset = "实际大小 (100%)"
 play_stop = "播放 / 停止"
 play_from_start = "从第 1 小节播放"
+toggle_loop_playback = "区间 / 全谱循环播放"
+toggle_count_in = "预备拍 (Count-in)"
+playback_speed_down = "放慢回放倍率"
+playback_speed_up = "加快回放倍率"
+playback_speed_reset = "重置回放倍率 (100%)"
 toggle_metronome = "节拍器提示音"
 toggle_midi_record = "录制硬件 MIDI"
 load_soundfont = "加载 SoundFont (.sf2)…"
@@ -305,6 +313,8 @@ disk_conflict_modified = "磁盘上的文件已被外部修改"
 disk_conflict_deleted = "磁盘上的文件已被删除或移动"
 disk_reload_btn = "从磁盘重新加载"
 disk_keep_btn = "保留当前修改"
+badge_loop = "循环"
+badge_count_in = "预备拍"
 
 [[manual]]
 number = "第一章"
@@ -526,7 +536,12 @@ heading = "输入模式、视图、播放与系统"
 table = [
     ["⌘↵ / Space / ⇧Space", "从当前小节开始播放 / 停止（输入条内按 ⇧Space 亦可即时试听）"],
     ["⇧⌘↵", "从第 1 小节从头播放"],
-    ["⌥⌘K", "开启 / 关闭木鱼节拍器"],
+    ["⌥⌘K / ⌃⌥K", "开启 / 关闭木鱼节拍器 / 1 小节预备拍 (Count-in)"],
+    ["⌥⌘L", "开启 / 关闭循环播放（框选小节范围时锁定 A–B 区间循环）"],
+    ["⌃⌥[ / ⌃⌥] / ⌃⌥0", "无损调整练习回放倍率 (50%–150%) / 重置 100%（不修改谱面 BPM）"],
+    ["播放中单击小节", "实时无缝 Seek 跳转到任意小节继续播放"],
+    ["⌥⌘M / ⌥⇧⌘M / ⌥⌘⌫", "在当前光标前 / 后插入小节 / 原子删除选中区间小节"],
+    ["⌥⌘G", "导出 300 DPI 高清 PNG 乐谱图片（同步简谱/双谱/实音视图）"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "循环或直达 LilyPond / 首调简谱 / Vim 步进"],
     ["⇧⌘G", "开启 / 关闭下游八度防崩保护"],
     ["⌘/", "切换实时五线谱与全谱投影源码视图"],

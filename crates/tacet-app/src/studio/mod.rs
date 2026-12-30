@@ -193,6 +193,9 @@ pub struct TacetStudio {
     pub(crate) theme: StudioTheme,
     pub(crate) notation_view: NotationViewMode,
     pub(crate) px_per_sp: f32,
+    pub(crate) count_in_enabled: bool,
+    pub(crate) playback_speed: f64,
+    pub(crate) loop_range: Option<(usize, usize)>,
     pub(crate) score_scroll_handle: ScrollHandle,
     pub(super) pending_scroll_to_selection: bool,
     pub(crate) playback_scroll: PlaybackAutoScrollState,
@@ -441,8 +444,19 @@ impl TacetStudio {
                 }
             }
         }
+        let mut restored_count_in = false;
+        let mut restored_playback_speed = 1.0f64;
         if let Some(ref sess) = saved_session {
             audio.set_metronome(sess.metronome_enabled);
+            audio.set_loop_enabled(sess.loop_enabled);
+            restored_count_in = sess.count_in_enabled;
+            let spd = if sess.playback_speed.is_finite() {
+                sess.playback_speed.clamp(0.50, 1.50)
+            } else {
+                1.0
+            };
+            restored_playback_speed = spd;
+            audio.set_playback_speed(spd);
         }
         let midi = if launch.headless_audio {
             MidiInputBridge::new_disconnected()
@@ -602,6 +616,9 @@ impl TacetStudio {
             persist_prefs: launch.persist_prefs,
             theme,
             px_per_sp: restored_px_per_sp,
+            count_in_enabled: restored_count_in,
+            playback_speed: restored_playback_speed,
+            loop_range: None,
             score_scroll_handle: ScrollHandle::new(),
             pending_scroll_to_selection: false,
             playback_scroll: PlaybackAutoScrollState::default(),
@@ -846,6 +863,9 @@ impl TacetStudio {
             lyrics_mode: self.lyrics_mode,
             active_lyric_verse: self.active_lyric_verse.max(1),
             metronome_enabled: self.audio.metronome_enabled(),
+            loop_enabled: self.audio.loop_enabled(),
+            count_in_enabled: self.count_in_enabled,
+            playback_speed: self.playback_speed,
             synth_label: self.active_synth_label.clone(),
             split_direction: self.split_direction.map(|d| d.pref_key().to_owned()),
             split_ratio: self.split_ratio.clamp(0.2, 0.8),
@@ -1983,12 +2003,59 @@ impl Render for TacetStudio {
                     .flex_row()
                     .items_center()
                     .gap_3()
+                    .when(self.audio.loop_enabled(), |el| {
+                        let lbl = match self.loop_range {
+                            Some((lo, hi)) => {
+                                format!("{} M{}–M{}", b.workbench.badge_loop, lo + 1, hi + 1)
+                            }
+                            None => b.workbench.badge_loop.clone(),
+                        };
+                        el.child(
+                            div()
+                                .id("status-loop")
+                                .px_1()
+                                .rounded_sm()
+                                .text_color(palette.accent)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(lbl),
+                        )
+                    })
+                    .when(self.count_in_enabled, |el| {
+                        el.child(
+                            div()
+                                .id("status-count-in")
+                                .px_1()
+                                .rounded_sm()
+                                .text_color(palette.accent)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(b.workbench.badge_count_in.clone()),
+                        )
+                    })
+                    .when((self.playback_speed - 1.0).abs() > 0.01, |el| {
+                        let pct = (self.playback_speed * 100.0).round() as i32;
+                        el.child(
+                            div()
+                                .id("status-speed")
+                                .px_1()
+                                .rounded_sm()
+                                .text_color(palette.accent)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(format!("{pct}%")),
+                        )
+                    })
                     .when(playback.is_playing, |el| {
+                        let speed_pct = (self.playback_speed * 100.0).round() as i32;
+                        let play_lbl = if speed_pct == 100 {
+                            format!("▶ {doc_bpm} BPM")
+                        } else {
+                            let eff_bpm = ((doc_bpm as f64) * self.playback_speed).round() as u16;
+                            format!("▶ {eff_bpm} BPM ({speed_pct}%)")
+                        };
                         el.child(
                             div()
                                 .text_color(palette.playback_cursor)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(format!("▶ {doc_bpm} BPM")),
+                                .child(play_lbl),
                         )
                     })
                     .when(self.recorder.is_recording(), |el| {
@@ -2640,6 +2707,21 @@ impl Render for TacetStudio {
                 this.append_measure(window, cx);
             }))
             .on_action(
+                cx.listener(|this, _: &InsertMeasureBeforeAction, window, cx| {
+                    this.insert_measure_before(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &InsertMeasureAfterAction, window, cx| {
+                    this.insert_measure_after(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &DeleteSelectedMeasuresAction, window, cx| {
+                    this.delete_selected_measures(window, cx);
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &DeleteLastMeasureAction, window, cx| {
                     this.delete_last_measure(window, cx);
                 }),
@@ -2755,6 +2837,23 @@ impl Render for TacetStudio {
             }))
             .on_action(cx.listener(|this, _: &PlayFromStartAction, window, cx| {
                 this.play_from_start(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleLoopPlaybackAction, window, cx| {
+                    this.toggle_loop_playback(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ToggleCountInAction, _, cx| {
+                this.toggle_count_in(cx);
+            }))
+            .on_action(cx.listener(|this, _: &PlaybackSpeedDownAction, _, cx| {
+                this.step_playback_speed(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PlaybackSpeedUpAction, _, cx| {
+                this.step_playback_speed(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PlaybackSpeedResetAction, _, cx| {
+                this.reset_playback_speed(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebarAction, _, cx| {
                 this.focus_mode = false;

@@ -23,15 +23,17 @@ use crate::session::{restore_workspace_tabs, WorkspaceSession};
 use crate::studio::{
     AddStaffPartAction, AppendMeasureAction, AuthoringMode, CloseSavedTabsAction,
     CloseSplitPaneAction, CloseTabAction, CycleClefAction, CycleMeterAction, CycleRepeatAction,
-    CycleSynthAction, CycleTheme, DeleteLastMeasureAction, DismissDiskConflictAction,
-    DismissModalOrRibbon, EditMetadataAction, FocusPrimaryPaneAction, HeaderEditField,
-    KeyFifthsUpAction, MruNextTabAction, NewTabAction, NextTabAction, OpenGoToMeasureAction,
-    OpenGoToSymbolAction, OpenQuickOpenAction, OpenTabMode, PaletteMode, PinActiveTabAction,
-    PlayFromStartAction, PrevTabAction, RedoAction, ReloadFromDiskAction, RemoveLastPartAction,
-    ReopenClosedTabAction, SamplePreset, SelectDialectAction, SelectLocaleAction,
-    SelectNextMeasureAction, SelectPrevMeasureAction, SelectTab1, SplitDirection,
-    SplitEditorRightAction, SwitchVoiceAction, TacetStudio, TempoUpAction, ToggleAboutManualAction,
-    ToggleConcertPitchAction, ToggleFindInScoreAction, ToggleFocusModeAction, ToggleLocaleAction,
+    CycleSynthAction, CycleTheme, DeleteLastMeasureAction, DeleteSelectedMeasuresAction,
+    DismissDiskConflictAction, DismissModalOrRibbon, EditMetadataAction, FocusPrimaryPaneAction,
+    HeaderEditField, InsertMeasureAfterAction, InsertMeasureBeforeAction, KeyFifthsUpAction,
+    MruNextTabAction, NewTabAction, NextTabAction, OpenGoToMeasureAction, OpenGoToSymbolAction,
+    OpenQuickOpenAction, OpenTabMode, OpenTemplateOdeAction, PaletteMode, PinActiveTabAction,
+    PlayFromStartAction, PlaybackSpeedDownAction, PlaybackSpeedResetAction, PrevTabAction,
+    RedoAction, ReloadFromDiskAction, RemoveLastPartAction, ReopenClosedTabAction, SamplePreset,
+    SelectDialectAction, SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction,
+    SelectTab1, SplitDirection, SplitEditorRightAction, SwitchVoiceAction, TacetStudio,
+    TempoUpAction, ToggleAboutManualAction, ToggleConcertPitchAction, ToggleCountInAction,
+    ToggleFindInScoreAction, ToggleFocusModeAction, ToggleLocaleAction, ToggleLoopPlaybackAction,
     ToggleLyricsRibbonAction, ToggleMetronomeAction, TogglePageViewAction, TogglePlayback,
     ToggleSidebarAction, ToggleSourceView, ToggleStaccatoAction, TransposeOctaveDown,
     TransposeOctaveUp, TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction,
@@ -3119,8 +3121,98 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 });
                 let _ = fs::remove_dir_all(&png_dir);
 
+                // Stage 26B: Mid-score measure insert/delete + atomic Undo, A–B loop, Count-in,
+                // practice playback speed, and live mid-playback seek.
+                dispatch_studio_action(&studio, &OpenTemplateOdeAction, window, cx);
+                let orig_bars = studio.read(cx).active_tab().document.measure_count();
+                studio.update(cx, |s, _| {
+                    s.active_tab_mut().selection.measure_idx = 2;
+                    s.active_tab_mut().range_anchor = None;
+                });
+                dispatch_studio_action(&studio, &InsertMeasureBeforeAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.measure_count() == orig_bars + 1
+                        && studio.read(cx).active_tab().selection.measure_idx == 2,
+                    "stage 26B InsertMeasureBeforeAction must insert at cursor and keep cursor at M3",
+                );
+                dispatch_studio_action(&studio, &InsertMeasureAfterAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.measure_count() == orig_bars + 2
+                        && studio.read(cx).active_tab().selection.measure_idx == 3,
+                    "stage 26B InsertMeasureAfterAction must insert after cursor and select M4",
+                );
+                // Select range M3..=M4 (2 bars) and delete in one atomic transaction.
+                studio.update(cx, |s, _| {
+                    let tab = s.active_tab_mut();
+                    tab.range_anchor = Some(2);
+                    tab.selection.measure_idx = 3;
+                });
+                dispatch_studio_action(&studio, &DeleteSelectedMeasuresAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.measure_count() == orig_bars
+                        && studio.read(cx).active_tab().range_anchor.is_none(),
+                    "stage 26B DeleteSelectedMeasuresAction must remove selected 2-bar range atomically",
+                );
+                // Single Undo must restore BOTH deleted bars in one step!
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.measure_count() == orig_bars + 2,
+                    "stage 26B single Undo must restore entire deleted measure range",
+                );
+
+                // Practice transport: A–B loop range (M2..=M4), Count-in, Speed (0.75x -> 1.0x), and live seek.
+                studio.update(cx, |s, _| {
+                    let tab = s.active_tab_mut();
+                    tab.range_anchor = Some(1);
+                    tab.selection.measure_idx = 3;
+                });
+                dispatch_studio_action(&studio, &ToggleLoopPlaybackAction, window, cx);
+                assert_cond(
+                    studio.read(cx).audio.loop_enabled()
+                        && studio.read(cx).loop_range == Some((1, 3)),
+                    "stage 26B ToggleLoopPlaybackAction must lock A–B loop range to M2..=M4",
+                );
+                dispatch_studio_action(&studio, &ToggleCountInAction, window, cx);
+                assert_cond(
+                    studio.read(cx).count_in_enabled,
+                    "stage 26B ToggleCountInAction must enable count-in bar",
+                );
+                dispatch_studio_action(&studio, &PlaybackSpeedDownAction, window, cx);
+                dispatch_studio_action(&studio, &PlaybackSpeedDownAction, window, cx);
+                assert_cond(
+                    (studio.read(cx).playback_speed - 0.75).abs() < 1e-6
+                        && (studio.read(cx).audio.playback_speed() - 0.75).abs() < 1e-6,
+                    "stage 26B two PlaybackSpeedDown steps from 1.0x must reach 0.75x live",
+                );
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                assert_cond(
+                    studio.read(cx).audio.playback_snapshot().is_playing,
+                    "stage 26B TogglePlayback must start playback in A–B loop + count-in mode",
+                );
+                // Live seek mid-playback to M6 (outside loop range clears A–B clamp and seeks to beat 20.0).
+                studio.update(cx, |s, cx| s.seek_live_playback(5, window, cx));
+                assert_cond(
+                    studio.read(cx).audio.playback_snapshot().is_playing
+                        && (studio.read(cx).audio.playback_snapshot().current_quarter_beat - 20.0)
+                            .abs()
+                            < 0.5
+                        && studio.read(cx).loop_range.is_none(),
+                    "stage 26B seek_live_playback must seamlessly seek playing stream to M6 (beat 20.0)",
+                );
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                dispatch_studio_action(&studio, &PlaybackSpeedResetAction, window, cx);
+                dispatch_studio_action(&studio, &ToggleCountInAction, window, cx);
+                dispatch_studio_action(&studio, &ToggleLoopPlaybackAction, window, cx);
+                assert_cond(
+                    !studio.read(cx).audio.playback_snapshot().is_playing
+                        && !studio.read(cx).audio.loop_enabled()
+                        && !studio.read(cx).count_in_enabled
+                        && (studio.read(cx).playback_speed - 1.0).abs() < 1e-6,
+                    "stage 26B transport reset checks must restore clean default state",
+                );
+
                 println!(
-                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher + Stage 25 Live Tab Drag-Reorder + Stage 26A 300-DPI PNG Export verified",
+                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher + Stage 25 Live Tab Drag-Reorder + Stage 26 300-DPI PNG, A-B Loop, Count-in, Speed, Live Seek & Mid-Score Measures verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();
