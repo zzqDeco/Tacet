@@ -1,16 +1,19 @@
 use std::ops::Range;
 
 use gpui::{
-    actions, div, fill, hsla, point, prelude::*, px, relative, rgba, size, App, Bounds,
-    ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    Render, ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
-    Window,
+    actions, div, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardItem, Context,
+    CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ShapedLine, SharedString,
+    Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme::StudioTheme;
+
+/// Horizontal breathing inset inside `InlineTextElement` so the 1.5px caret at index 0 never
+/// overlaps the first character or placeholder glyph.
+const TEXT_INSET_X: f32 = 2.5;
 
 actions!(
     inline_input,
@@ -93,6 +96,8 @@ pub struct InlineTextInput {
     pub theme: StudioTheme,
     pub pipe_advances_measure: bool,
     pub monospace: bool,
+    pub frameless: bool,
+    pub font_size_px: f32,
     scroll_offset_x: Pixels,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
@@ -113,6 +118,8 @@ impl InlineTextInput {
             theme,
             pipe_advances_measure: true,
             monospace: true,
+            frameless: false,
+            font_size_px: 14.0,
             scroll_offset_x: px(0.0),
             last_layout: None,
             last_bounds: None,
@@ -130,6 +137,7 @@ impl InlineTextInput {
         let mut inp = Self::new(cx, theme);
         inp.pipe_advances_measure = false;
         inp.monospace = false;
+        inp.font_size_px = 13.5;
         inp.placeholder = placeholder.into();
         inp
     }
@@ -180,7 +188,7 @@ impl InlineTextInput {
         let palette = self.theme.palette();
         let content_empty = self.content.is_empty();
         let (display_text, text_color) = if content_empty {
-            (self.placeholder.clone(), hsla(0.0, 0.0, 0.5, 0.55))
+            (self.placeholder.clone(), palette.text_muted.opacity(0.62))
         } else {
             (self.content.clone(), palette.text_primary)
         };
@@ -196,16 +204,19 @@ impl InlineTextInput {
             underline: None,
             strikethrough: None,
         };
-        let line = window
-            .text_system()
-            .shape_line(display_text.clone(), px(14.0), &[run], None);
+        let line = window.text_system().shape_line(
+            display_text.clone(),
+            px(self.font_size_px),
+            &[run],
+            None,
+        );
         let safe_cursor = if content_empty {
             0
         } else {
             clamp_char_boundary(&display_text, self.cursor_offset())
         };
         let cursor_pos = line.x_for_index(safe_cursor);
-        let avail_w = (width - px(4.0)).max(px(24.0));
+        let avail_w = (width - px(TEXT_INSET_X + 4.0)).max(px(24.0));
         let max_scroll = (line.width - avail_w + px(8.0)).max(px(0.0));
         let mut scroll_x = self.scroll_offset_x.clamp(px(0.0), max_scroll);
         let pad = px(6.0);
@@ -746,9 +757,10 @@ impl EntityInputHandler for InlineTextInput {
         };
         let range = self.safe_byte_range_from_utf16(&range_utf16);
         let sx = self.scroll_offset_x;
-        let x0 = (bounds.left() + last_layout.x_for_index(range.start) - sx)
+        let text_left = bounds.left() + px(TEXT_INSET_X);
+        let x0 = (text_left + last_layout.x_for_index(range.start) - sx)
             .clamp(bounds.left(), bounds.right());
-        let x1 = (bounds.left() + last_layout.x_for_index(range.end) - sx)
+        let x1 = (text_left + last_layout.x_for_index(range.end) - sx)
             .clamp(bounds.left(), bounds.right())
             .max(x0);
         Some(Bounds::from_corners(
@@ -787,7 +799,8 @@ impl EntityInputHandler for InlineTextInput {
         }
         let line_point = bounds.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
-        let utf8 = last_layout.closest_index_for_x(line_point.x + self.scroll_offset_x);
+        let rel_x = (line_point.x - px(TEXT_INSET_X)).max(px(0.0));
+        let utf8 = last_layout.closest_index_for_x(rel_x + self.scroll_offset_x);
         Some(self.offset_to_utf16(utf8))
     }
 }
@@ -799,6 +812,7 @@ struct InlineTextElement {
 struct InlinePrepaint {
     line: Option<ShapedLine>,
     scroll_x: Pixels,
+    text_x: Pixels,
     text_y: Pixels,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
@@ -849,7 +863,7 @@ impl Element for InlineTextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content_empty {
-            (input.placeholder.clone(), hsla(0.0, 0.0, 0.5, 0.55))
+            (input.placeholder.clone(), palette.text_muted.opacity(0.62))
         } else {
             (content, palette.text_primary)
         };
@@ -911,7 +925,7 @@ impl Element for InlineTextElement {
             clamp_char_boundary(&display_text, cursor_idx)
         };
         let cursor_pos = line.x_for_index(safe_cursor);
-        let avail_w = (bounds.size.width - px(4.0)).max(px(24.0));
+        let avail_w = (bounds.size.width - px(TEXT_INSET_X + 4.0)).max(px(24.0));
         let max_scroll = (line.width - avail_w + px(8.0)).max(px(0.0));
         let mut scroll_x = prev_scroll.clamp(px(0.0), max_scroll);
         let pad = px(6.0);
@@ -921,41 +935,48 @@ impl Element for InlineTextElement {
             scroll_x = (cursor_pos - pad).max(px(0.0));
         }
 
-        let text_h = (line.ascent + line.descent).max(px(12.0));
-        let text_y = bounds.top() + ((bounds.size.height - text_h) * 0.5).max(px(0.0));
+        // Let `ShapedLine::paint(..., bounds.size.height)` perform the single vertical half-leading
+        // centering so glyphs and caret share identical optical vertical alignment.
+        let text_x = bounds.left()
+            + px(if content_empty {
+                TEXT_INSET_X + 1.5
+            } else {
+                TEXT_INSET_X
+            });
+        let text_y = bounds.top();
+        let glyph_h = (line.ascent + line.descent).clamp(px(12.0), bounds.size.height);
+        let glyph_top = bounds.top() + (bounds.size.height - glyph_h) * 0.5;
 
         let (selection, cursor) = if content_empty || selected_range.is_empty() {
-            let cx_px = (bounds.left() + cursor_pos - scroll_x)
-                .clamp(bounds.left(), (bounds.right() - px(2.0)).max(bounds.left()));
+            let cx_px = if content_empty || safe_cursor == 0 {
+                bounds.left() + px(0.5)
+            } else {
+                (text_x + cursor_pos - scroll_x - px(0.75))
+                    .clamp(bounds.left(), (bounds.right() - px(1.5)).max(bounds.left()))
+            };
             (
                 None,
                 Some(fill(
-                    Bounds::new(
-                        point(cx_px, bounds.top() + px(2.0)),
-                        size(
-                            px(2.0),
-                            (bounds.bottom() - bounds.top() - px(4.0)).max(px(10.0)),
-                        ),
-                    ),
+                    Bounds::new(point(cx_px, glyph_top), size(px(1.5), glyph_h)),
                     palette.accent,
                 )),
             )
         } else {
             let s_start = clamp_char_boundary(&display_text, selected_range.start);
             let s_end = clamp_char_boundary(&display_text, selected_range.end).max(s_start);
-            let sx0 = (bounds.left() + line.x_for_index(s_start) - scroll_x)
+            let sx0 = (text_x + line.x_for_index(s_start) - scroll_x)
                 .clamp(bounds.left(), bounds.right());
-            let sx1 = (bounds.left() + line.x_for_index(s_end) - scroll_x)
+            let sx1 = (text_x + line.x_for_index(s_end) - scroll_x)
                 .clamp(bounds.left(), bounds.right())
                 .max(sx0);
             let sel_color = if input.focus_handle.is_focused(window) {
-                rgba(0x3B82F638)
+                palette.accent.opacity(0.24)
             } else {
-                rgba(0x3B82F624)
+                palette.accent.opacity(0.14)
             };
             (
                 Some(fill(
-                    Bounds::from_corners(point(sx0, bounds.top()), point(sx1, bounds.bottom())),
+                    Bounds::from_corners(point(sx0, glyph_top), point(sx1, glyph_top + glyph_h)),
                     sel_color,
                 )),
                 None,
@@ -965,6 +986,7 @@ impl Element for InlineTextElement {
         InlinePrepaint {
             line: Some(line),
             scroll_x,
+            text_x,
             text_y,
             cursor,
             selection,
@@ -988,17 +1010,17 @@ impl Element for InlineTextElement {
             cx,
         );
         let scroll_x = prepaint.scroll_x;
+        let text_x = prepaint.text_x;
         let text_y = prepaint.text_y;
         let Some(line) = prepaint.line.take() else {
             return;
         };
-        let line_h = (line.ascent + line.descent).max(window.line_height());
         if let Some(sel) = prepaint.selection.take() {
             window.paint_quad(sel);
         }
         let _ = line.paint(
-            point(bounds.left() - scroll_x, text_y),
-            line_h,
+            point(text_x - scroll_x, text_y),
+            bounds.size.height,
             TextAlign::Left,
             None,
             window,
@@ -1018,9 +1040,11 @@ impl Element for InlineTextElement {
 }
 
 impl Render for InlineTextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.theme.palette();
-        div()
+        let is_focused = self.focus_handle.is_focused(window);
+        let line_h = (self.font_size_px + 7.0).round();
+        let base = div()
             .flex_1()
             .min_w_0()
             .overflow_hidden()
@@ -1051,15 +1075,26 @@ impl Render for InlineTextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .px_2p5()
-            .py_1()
-            .rounded_md()
-            .bg(palette.ribbon_bg)
-            .border_1()
-            .border_color(palette.border)
-            .text_size(px(14.0))
-            .line_height(px(22.0))
-            .child(InlineTextElement { input: cx.entity() })
+            .text_size(px(self.font_size_px))
+            .line_height(px(line_h));
+
+        if self.frameless {
+            base.px_1()
+                .py_0p5()
+                .child(InlineTextElement { input: cx.entity() })
+        } else {
+            base.px_2p5()
+                .py_1()
+                .rounded_md()
+                .bg(palette.ribbon_bg)
+                .border_1()
+                .border_color(if is_focused {
+                    palette.accent
+                } else {
+                    palette.border
+                })
+                .child(InlineTextElement { input: cx.entity() })
+        }
     }
 }
 

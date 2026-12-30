@@ -45,6 +45,7 @@ use crate::session::{
 };
 use crate::tab::EditorTab;
 use crate::theme::StudioTheme;
+use crate::ui_icons::render_dirty_dot;
 use crate::workspace_fs::WorkspaceFolderState;
 
 /// State driving smooth music-stand-style playback auto-scroll and page turns while
@@ -250,12 +251,27 @@ impl TacetStudio {
         }
 
         // Zero tutorial placeholder strings: crisp empty input surfaces.
-        let inline_input = cx.new(|cx| InlineTextInput::new(cx, theme));
+        let inline_input = cx.new(|cx| {
+            let mut inp = InlineTextInput::new(cx, theme);
+            inp.frameless = true;
+            inp.font_size_px = 13.5;
+            inp
+        });
         let title_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
         let composer_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
         let tempo_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
-        let palette_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
-        let find_input = cx.new(|cx| InlineTextInput::new_plain(cx, theme, ""));
+        let palette_input = cx.new(|cx| {
+            let mut inp = InlineTextInput::new_plain(cx, theme, "");
+            inp.frameless = true;
+            inp.font_size_px = 14.0;
+            inp
+        });
+        let find_input = cx.new(|cx| {
+            let mut inp = InlineTextInput::new_plain(cx, theme, "");
+            inp.frameless = true;
+            inp.font_size_px = 13.0;
+            inp
+        });
 
         cx.subscribe_in(
             &find_input,
@@ -1736,6 +1752,8 @@ impl Render for TacetStudio {
             .clone()
             .unwrap_or_else(|| b.workbench.builtin_piano_short.clone());
 
+        let status_sep = || div().w(px(1.0)).h(px(11.0)).bg(palette.border);
+
         // Interactive quiet status footer (zero guide/tutorial copy; clickable workbench controls).
         let status_bar = div()
             .w_full()
@@ -1756,12 +1774,13 @@ impl Render for TacetStudio {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_2p5()
+                    .gap_2()
                     .child(
                         div()
                             .id("status-measure")
-                            .px_1()
-                            .rounded_sm()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.0))
                             .cursor_pointer()
                             .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
                             .on_mouse_down(
@@ -1773,11 +1792,13 @@ impl Render for TacetStudio {
                             )
                             .child(b.measure_indicator(selected_measure + 1, doc_measure_count)),
                     )
+                    .child(status_sep())
                     .child(
                         div()
                             .id("status-dialect")
-                            .px_1()
-                            .rounded_sm()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.0))
                             .cursor_pointer()
                             .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
                             .on_mouse_down(
@@ -1796,11 +1817,13 @@ impl Render for TacetStudio {
                             )
                             .child(mode_badge),
                     )
+                    .child(status_sep())
                     .child(
                         div()
                             .id("status-notation")
-                            .px_1()
-                            .rounded_sm()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.0))
                             .cursor_pointer()
                             .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
                             .on_mouse_down(
@@ -1918,11 +1941,13 @@ impl Render for TacetStudio {
                             )
                             .child(format!("{zoom_pct}%")),
                     )
+                    .child(status_sep())
                     .child(
                         div()
                             .id("status-active-synth")
-                            .px_1()
-                            .rounded_sm()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.0))
                             .cursor_pointer()
                             .text_color(if self.active_external_synth.is_some() {
                                 palette.accent
@@ -1982,20 +2007,19 @@ impl Render for TacetStudio {
                         let name = saved_file_name.unwrap_or_default();
                         el.child(
                             div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
                                 .text_color(if tab_dirty {
                                     palette.warn_fg
                                 } else {
                                     palette.text_muted
                                 })
-                                .child(if tab_dirty {
-                                    if name.is_empty() {
-                                        "●".to_owned()
-                                    } else {
-                                        format!("● {name}")
-                                    }
-                                } else {
-                                    name
-                                }),
+                                .when(tab_dirty, |el2| {
+                                    el2.child(render_dirty_dot(6.5, palette.warn_fg))
+                                })
+                                .when(!name.is_empty(), |el2| el2.child(name)),
                         )
                     }),
             );
@@ -2891,8 +2915,8 @@ impl Render for TacetStudio {
                 el.child(self.render_breadcrumb_popover(cx))
             })
             // `⌘F` Find in Score Floating Bar
-            .when(self.find_open && !self.focus_mode, |el| {
-                el.child(self.render_find_in_score_bar(cx))
+            .when(self.find_open, |el| {
+                el.child(self.render_find_in_score_bar(window, cx))
             })
     }
 }

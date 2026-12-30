@@ -227,6 +227,7 @@ impl TacetStudio {
                             .w(px(244.0))
                             .h_full()
                             .p_4()
+                            .rounded_l(px(11.0))
                             .bg(palette.sidebar_bg)
                             .border_r_1()
                             .border_color(palette.border)

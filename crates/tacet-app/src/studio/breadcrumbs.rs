@@ -7,6 +7,7 @@ use tacet_i18n::bundle;
 use crate::studio::palette::PaletteMode;
 use crate::studio::TacetStudio;
 use crate::tab::compute_disambiguated_tab_titles;
+use crate::ui_icons::{render_kbd_badge, ui_icon, UiIcon};
 use crate::workspace_fs::DiskConflictKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,15 +80,15 @@ impl TacetStudio {
 
         let sep = || {
             div()
-                .text_xs()
-                .text_color(palette.text_muted.opacity(0.6))
-                .child("▸")
+                .flex_none()
+                .text_color(palette.text_muted.opacity(0.55))
+                .child(ui_icon(UiIcon::ChevronRight, 11.0))
         };
 
         div()
             .id(("breadcrumb-bar", pane_idx))
             .w_full()
-            .h(px(23.0))
+            .h(px(26.0))
             .px_3()
             .bg(palette.chrome_bg)
             .border_b_1()
@@ -95,16 +96,22 @@ impl TacetStudio {
             .flex()
             .flex_row()
             .items_center()
-            .gap_1p5()
+            .gap_1()
             .text_xs()
+            .line_height(px(16.0))
             .text_color(palette.text_muted)
             .when_some(folder_label, |el, dir_name| {
                 el.child(
                     div()
                         .id(("bc-folder", pane_idx))
-                        .px_1()
-                        .rounded_sm()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(px(4.0))
                         .cursor_pointer()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
                         .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -114,6 +121,7 @@ impl TacetStudio {
                                 this.open_quick_open("", PaletteMode::Files, window, cx);
                             }),
                         )
+                        .child(ui_icon(UiIcon::Folder, 12.0))
                         .child(dir_name),
                 )
                 .child(sep())
@@ -123,8 +131,9 @@ impl TacetStudio {
                     .id(("bc-file", pane_idx))
                     .max_w(px(240.0))
                     .truncate()
-                    .px_1()
-                    .rounded_sm()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(px(4.0))
                     .cursor_pointer()
                     .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
                     .on_mouse_down(
@@ -142,8 +151,13 @@ impl TacetStudio {
                 div()
                     .id(("bc-part", pane_idx))
                     .px_1p5()
-                    .rounded_sm()
+                    .py_0p5()
+                    .rounded(px(4.0))
                     .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
                     .bg(if parts_active {
                         palette.accent_soft
                     } else {
@@ -171,15 +185,21 @@ impl TacetStudio {
                             cx.notify();
                         }),
                     )
-                    .child(part_label),
+                    .child(part_label)
+                    .child(ui_icon(UiIcon::ChevronDown, 10.5)),
             )
             .child(sep())
             .child(
                 div()
                     .id(("bc-section", pane_idx))
                     .px_1p5()
-                    .rounded_sm()
+                    .py_0p5()
+                    .rounded(px(4.0))
                     .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
                     .bg(if sections_active {
                         palette.accent_soft
                     } else {
@@ -207,7 +227,8 @@ impl TacetStudio {
                             cx.notify();
                         }),
                     )
-                    .child(section_label),
+                    .child(section_label)
+                    .child(ui_icon(UiIcon::ChevronDown, 10.5)),
             )
             .child(div().flex_1())
             .child(
@@ -446,13 +467,7 @@ impl TacetStudio {
                             }),
                         )
                         .child(b.workbench.go_to_measure_action.clone())
-                        .child(
-                            div()
-                                .font_family("Menlo")
-                                .text_xs()
-                                .text_color(palette.text_muted)
-                                .child("⌘G"),
-                        )
+                        .child(render_kbd_badge("⌘G", &palette))
                         .into_any_element(),
                 );
             }
@@ -473,13 +488,13 @@ impl TacetStudio {
                 div()
                     .id("breadcrumb-popover-card")
                     .absolute()
-                    .top(px(59.0))
+                    .top(px(64.0))
                     .left(px(left_px))
                     .w(px(250.0))
                     .max_h(px(320.0))
                     .p_1p5()
                     .rounded_lg()
-                    .bg(palette.chrome_bg)
+                    .bg(palette.popover_bg)
                     .border_1()
                     .border_color(palette.border)
                     .shadow_lg()

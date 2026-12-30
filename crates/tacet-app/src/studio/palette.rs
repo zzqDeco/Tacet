@@ -10,6 +10,7 @@ use tacet_ir::{
 
 use crate::studio::tabs_ui::OpenTabMode;
 use crate::tab::compute_disambiguated_tab_titles;
+use crate::ui_icons::{render_dirty_dot, render_kbd_badge, ui_icon, ui_icon_colored, UiIcon};
 
 use super::TacetStudio;
 
@@ -1732,10 +1733,39 @@ impl TacetStudio {
         let palette = self.theme.palette();
         let b = bundle(self.locale);
         let query = self.palette_input.read(cx).content.to_string();
+        let trimmed_q = query.trim_start();
         let matches = self.filtered_palette_entries(&query);
         let sel = self
             .palette_selected_idx
             .min(matches.len().saturating_sub(1));
+
+        let header_leading: gpui::AnyElement =
+            if trimmed_q.starts_with(':') || trimmed_q.starts_with('@') {
+                let prefix = if trimmed_q.starts_with(':') { ":" } else { "@" };
+                div()
+                    .flex_none()
+                    .h(px(20.0))
+                    .px_1p5()
+                    .rounded(px(4.0))
+                    .bg(palette.accent_soft)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .line_height(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(palette.accent)
+                    .child(prefix)
+                    .into_any_element()
+            } else if trimmed_q.starts_with('>') || self.palette_mode == PaletteMode::Commands {
+                ui_icon_colored(UiIcon::ChevronRight, 15.0, palette.accent).into_any_element()
+            } else {
+                div()
+                    .flex_none()
+                    .text_color(palette.text_muted)
+                    .child(ui_icon(UiIcon::Search, 15.0))
+                    .into_any_element()
+            };
 
         let rows: Vec<_> = matches
             .into_iter()
@@ -1743,29 +1773,39 @@ impl TacetStudio {
             .enumerate()
             .map(|(idx, entry)| {
                 let active = idx == sel;
-                let (label, subtitle, right_badge, is_accent): (String, String, String, bool) =
+                let (icon, label, subtitle, right_badge, is_shortcut, show_pin, show_dirty) =
                     match &entry {
                         PaletteEntry::Static(cmd) => (
+                            UiIcon::ChevronRight,
                             b.palette_label(cmd.id).unwrap_or(cmd.label).to_owned(),
                             String::new(),
                             cmd.shortcut.to_owned(),
+                            true,
+                            false,
                             false,
                         ),
                         PaletteEntry::WorkbenchCmd {
                             label, shortcut, ..
-                        } => (label.clone(), String::new(), (*shortcut).to_owned(), false),
+                        } => (
+                            UiIcon::ChevronRight,
+                            label.clone(),
+                            String::new(),
+                            (*shortcut).to_owned(),
+                            true,
+                            false,
+                            false,
+                        ),
                         PaletteEntry::DynamicSynth { spec, label } => {
                             let is_cur = self.active_external_synth.as_ref().is_some_and(|cur| {
                                 cur.adapter_id == spec.adapter_id && cur.target == spec.target
                             });
                             (
-                                format!("🎹 {label}"),
+                                UiIcon::MusicNote,
+                                label.clone(),
                                 String::new(),
-                                if is_cur {
-                                    "●".to_owned()
-                                } else {
-                                    "TSP".to_owned()
-                                },
+                                "TSP".to_owned(),
+                                false,
+                                false,
                                 is_cur,
                             )
                         }
@@ -1775,38 +1815,54 @@ impl TacetStudio {
                             is_dirty,
                             is_pinned,
                             ..
-                        } => {
-                            let mut badge = b.workbench.badge_open_tab.clone();
-                            if *is_pinned {
-                                badge.push_str(" ◈");
-                            }
-                            if *is_dirty {
-                                badge.push_str(" ●");
-                            }
-                            (title.clone(), subtitle.clone(), badge, *is_dirty)
-                        }
+                        } => (
+                            UiIcon::MusicNote,
+                            title.clone(),
+                            subtitle.clone(),
+                            b.workbench.badge_open_tab.clone(),
+                            false,
+                            *is_pinned,
+                            *is_dirty,
+                        ),
                         PaletteEntry::OpenFile {
                             title,
                             subtitle,
                             badge,
                             ..
-                        } => (title.clone(), subtitle.clone(), badge.clone(), false),
+                        } => (
+                            UiIcon::Folder,
+                            title.clone(),
+                            subtitle.clone(),
+                            badge.clone(),
+                            false,
+                            false,
+                            false,
+                        ),
                         PaletteEntry::GoToMeasure {
                             label, subtitle, ..
                         } => (
+                            UiIcon::Search,
                             label.clone(),
                             subtitle.clone(),
                             b.workbench.badge_measure.clone(),
-                            true,
+                            false,
+                            false,
+                            false,
                         ),
-                        PaletteEntry::GoToSymbol { label, badge, .. } => {
-                            (label.clone(), String::new(), badge.clone(), false)
-                        }
+                        PaletteEntry::GoToSymbol { label, badge, .. } => (
+                            UiIcon::MusicNote,
+                            label.clone(),
+                            String::new(),
+                            badge.clone(),
+                            false,
+                            false,
+                            false,
+                        ),
                     };
                 div()
                     .id(("pal-row", idx))
                     .w_full()
-                    .px_3()
+                    .px_2p5()
                     .py_1p5()
                     .rounded_md()
                     .cursor_pointer()
@@ -1814,13 +1870,13 @@ impl TacetStudio {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap_2p5()
                     .bg(if active {
-                        palette.accent.opacity(0.14)
+                        palette.accent_soft
                     } else {
                         gpui::transparent_black()
                     })
-                    .hover(|s| s.bg(palette.accent.opacity(0.10)))
+                    .hover(|s| s.bg(palette.hover_bg))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -1834,51 +1890,100 @@ impl TacetStudio {
                             .min_w_0()
                             .flex()
                             .flex_row()
-                            .items_baseline()
-                            .gap_2()
+                            .items_center()
+                            .gap_2p5()
                             .child(
                                 div()
-                                    .truncate()
-                                    .text_sm()
-                                    .text_color(if active || is_accent {
+                                    .flex_none()
+                                    .text_color(if active {
                                         palette.accent
                                     } else {
-                                        palette.text_primary
+                                        palette.text_muted.opacity(0.75)
                                     })
-                                    .child(label),
+                                    .child(ui_icon(icon, 14.0)),
                             )
-                            .when(!subtitle.is_empty(), |el| {
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_row()
+                                    .items_baseline()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(13.0))
+                                            .line_height(px(18.0))
+                                            .font_weight(if active {
+                                                gpui::FontWeight::MEDIUM
+                                            } else {
+                                                gpui::FontWeight::NORMAL
+                                            })
+                                            .text_color(palette.text_primary)
+                                            .child(label),
+                                    )
+                                    .when(!subtitle.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(12.0))
+                                                .line_height(px(18.0))
+                                                .text_color(palette.text_muted)
+                                                .child(subtitle),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .when(show_pin, |el| {
                                 el.child(
                                     div()
-                                        .truncate()
-                                        .text_xs()
                                         .text_color(palette.text_muted)
-                                        .child(subtitle),
+                                        .child(ui_icon(UiIcon::Pin, 11.5)),
                                 )
+                            })
+                            .when(show_dirty, |el| {
+                                el.child(render_dirty_dot(6.5, palette.accent))
+                            })
+                            .when(!right_badge.is_empty(), |el| {
+                                if is_shortcut {
+                                    el.child(render_kbd_badge(&right_badge, &palette))
+                                } else {
+                                    el.child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .line_height(px(16.0))
+                                            .text_color(if active {
+                                                palette.accent
+                                            } else {
+                                                palette.text_muted
+                                            })
+                                            .child(right_badge),
+                                    )
+                                }
                             }),
                     )
-                    .when(!right_badge.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .font_family("Menlo")
-                                .text_xs()
-                                .text_color(palette.text_muted)
-                                .child(right_badge),
-                        )
-                    })
             })
             .collect();
+
+        let is_empty = rows.is_empty();
 
         div()
             .id("command-palette-backdrop")
             .absolute()
             .inset_0()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.25))
+            .bg(palette.modal_backdrop)
             .flex()
             .flex_col()
             .items_center()
-            .pt(px(92.0))
+            .pt(px(84.0))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -1888,31 +1993,62 @@ impl TacetStudio {
             .child(
                 div()
                     .id("command-palette-card")
-                    .w(px(520.0))
+                    .w(px(560.0))
                     .max_w_full()
                     .rounded_xl()
-                    .bg(palette.chrome_bg)
+                    .bg(palette.popover_bg)
                     .border_1()
                     .border_color(palette.border)
-                    .shadow_lg()
-                    .p_3()
+                    .shadow_xl()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap_2()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|_, _, _, cx| {
                             cx.stop_propagation();
                         }),
                     )
-                    .child(self.palette_input.clone())
+                    // Full-width flush search header (inherits card's rounded `popover_bg` so zero corner bleed)
                     .child(
                         div()
                             .w_full()
-                            .max_h(px(340.0))
+                            .h(px(44.0))
+                            .px_3p5()
+                            .border_b_1()
+                            .border_color(palette.border.opacity(0.8))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2p5()
+                            .child(header_leading)
+                            .child(self.palette_input.clone())
+                            .child(render_kbd_badge("Esc", &palette)),
+                    )
+                    // Scrollable results list
+                    .child(
+                        div()
+                            .id("command-palette-list")
+                            .w_full()
+                            .max_h(px(360.0))
+                            .overflow_y_scroll()
+                            .p_1p5()
                             .flex()
                             .flex_col()
                             .gap_0p5()
+                            .when(is_empty, |el| {
+                                el.child(
+                                    div()
+                                        .w_full()
+                                        .py_4()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .text_color(palette.text_muted)
+                                        .child(b.workbench.find_no_results.clone()),
+                                )
+                            })
                             .children(rows),
                     ),
             )

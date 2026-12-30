@@ -9,6 +9,7 @@ use tacet_i18n::bundle;
 use tacet_ir::ScoreDocument;
 
 use crate::studio::TacetStudio;
+use crate::ui_icons::{ui_icon, UiIcon};
 
 /// A single matched location inside a `ScoreDocument`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,11 +232,17 @@ impl TacetStudio {
         cx.notify();
     }
 
-    /// Renders the compact top-right `⌘F` Find in Score floating search bar.
-    pub(super) fn render_find_in_score_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Renders the sleek unified top-right `⌘F` Find in Score floating search bar.
+    pub(super) fn render_find_in_score_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let palette = self.theme.palette();
         let b = bundle(self.locale);
-        let q = self.find_input.read(cx).content.to_string();
+        let input_state = self.find_input.read(cx);
+        let q = input_state.content.to_string();
+        let input_focused = input_state.focus_handle.is_focused(window);
         let counter_text = if q.trim().is_empty() {
             String::new()
         } else if self.find_matches.is_empty() {
@@ -244,110 +251,172 @@ impl TacetStudio {
             format!("{} / {}", self.find_active_idx + 1, self.find_matches.len())
         };
         let has_hits = !self.find_matches.is_empty();
+        let active_summary = self
+            .find_matches
+            .get(self.find_active_idx)
+            .map(|h| h.summary.clone());
 
         div()
             .id("find-in-score-bar")
             .absolute()
-            .top(px(64.0))
+            .top(if self.focus_mode { px(16.0) } else { px(68.0) })
             .right(px(20.0))
-            .w(px(360.0))
-            .px_2p5()
-            .py_1p5()
+            .w(px(388.0))
             .rounded_lg()
-            .bg(palette.chrome_bg)
+            .bg(palette.popover_bg)
             .border_1()
-            .border_color(palette.border)
+            .border_color(if input_focused {
+                palette.accent.opacity(0.6)
+            } else {
+                palette.border
+            })
             .shadow_lg()
+            .overflow_hidden()
             .flex()
-            .flex_row()
-            .items_center()
-            .gap_1p5()
+            .flex_col()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.stop_propagation()),
             )
-            .child(self.find_input.clone())
-            .when(!counter_text.is_empty(), |el| {
+            .child(
+                div()
+                    .w_full()
+                    .h(px(36.0))
+                    .px_2p5()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(if has_hits {
+                                palette.accent
+                            } else {
+                                palette.text_muted
+                            })
+                            .child(ui_icon(UiIcon::Search, 14.0)),
+                    )
+                    .child(self.find_input.clone())
+                    .when(!counter_text.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .h(px(20.0))
+                                .px_1p5()
+                                .rounded(px(4.0))
+                                .bg(if has_hits {
+                                    palette.pill_bg.opacity(0.75)
+                                } else {
+                                    palette.warn_fg.opacity(0.14)
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(11.5))
+                                .line_height(px(12.0))
+                                .whitespace_nowrap()
+                                .text_color(if has_hits {
+                                    palette.text_muted
+                                } else {
+                                    palette.warn_fg
+                                })
+                                .child(counter_text),
+                        )
+                    })
+                    .child(div().flex_none().w(px(1.0)).h(px(16.0)).bg(palette.border))
+                    .child(
+                        div()
+                            .id("find-prev-btn")
+                            .flex_none()
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(palette.text_muted)
+                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.find_prev_match(window, cx);
+                                }),
+                            )
+                            .child(ui_icon(UiIcon::ChevronUp, 13.0)),
+                    )
+                    .child(
+                        div()
+                            .id("find-next-btn")
+                            .flex_none()
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(palette.text_muted)
+                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.find_next_match(window, cx);
+                                }),
+                            )
+                            .child(ui_icon(UiIcon::ChevronDown, 13.0)),
+                    )
+                    .child(
+                        div()
+                            .id("find-close-btn")
+                            .flex_none()
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(palette.text_muted)
+                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_find_in_score(window, cx);
+                                }),
+                            )
+                            .child(ui_icon(UiIcon::Close, 12.0)),
+                    ),
+            )
+            .when_some(active_summary, |el, summary| {
                 el.child(
                     div()
-                        .px_1()
-                        .font_family("Menlo")
-                        .text_xs()
-                        .whitespace_nowrap()
-                        .text_color(if has_hits {
-                            palette.text_muted
-                        } else {
-                            palette.warn_fg
-                        })
-                        .child(counter_text),
+                        .w_full()
+                        .h(px(24.0))
+                        .px_2p5()
+                        .border_t_1()
+                        .border_color(palette.border.opacity(0.8))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .text_size(px(11.5))
+                        .line_height(px(14.0))
+                        .text_color(palette.text_muted)
+                        .child(div().flex_1().truncate().child(summary))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(palette.text_muted.opacity(0.75))
+                                .child("↵ · ⇧↵"),
+                        ),
                 )
             })
-            .child(
-                div()
-                    .id("find-prev-btn")
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.find_prev_match(window, cx);
-                        }),
-                    )
-                    .child("↑"),
-            )
-            .child(
-                div()
-                    .id("find-next-btn")
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.find_next_match(window, cx);
-                        }),
-                    )
-                    .child("↓"),
-            )
-            .child(
-                div()
-                    .id("find-close-btn")
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_find_in_score(window, cx);
-                        }),
-                    )
-                    .child("×"),
-            )
     }
 }
 

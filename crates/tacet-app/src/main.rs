@@ -17,6 +17,7 @@ mod session;
 mod studio;
 mod tab;
 mod theme;
+mod ui_icons;
 mod ui_test;
 mod workspace_fs;
 
@@ -187,7 +188,7 @@ fn main() -> anyhow::Result<()> {
                     title: Some("Tacet — WYSIWYM Score Studio".into()),
                     appears_transparent: cfg!(target_os = "macos"),
                     traffic_light_position: cfg!(target_os = "macos")
-                        .then(|| point(px(13.0), px(11.0))),
+                        .then(|| point(px(14.0), px(12.0))),
                 }),
                 app_owns_titlebar_drag: cfg!(target_os = "macos"),
                 focus: !ui_self_test,
