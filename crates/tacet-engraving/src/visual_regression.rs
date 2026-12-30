@@ -524,6 +524,157 @@ pub fn audit_typographic_aesthetics(
             )
         });
         if has_five_line_staves {
+            // Staff-mode quantitative typographic aesthetics invariants:
+            // 1. Staff line uniform 1.0 sp vertical spacing per 5-line staff band;
+            // 2. Intra-band lyric baseline zero-jitter (`<= 0.03 sp`);
+            // 3. Notehead-to-barline horizontal clearance (`>= 0.18 sp`).
+            let mut staff_ys: Vec<f32> = Vec::new();
+            let mut lyric_ys: Vec<f32> = Vec::new();
+            let mut barline_xs: Vec<(f32, f32, f32)> = Vec::new(); // (x_left, x_right, y_top..y_bot)
+            let mut notehead_bbs: Vec<RectSp> = Vec::new();
+
+            for prim in &sys.primitives {
+                match prim {
+                    DrawPrimitive::Rect {
+                        role: ColorRole::StaffLine,
+                        rect_sp,
+                        ..
+                    } if rect_sp.w > 4.0 => {
+                        staff_ys.push(rect_sp.y + rect_sp.h * 0.5);
+                    }
+                    DrawPrimitive::Rect {
+                        role: ColorRole::Ink,
+                        rect_sp,
+                        ..
+                    } if rect_sp.w < 0.35 && rect_sp.h >= 3.8 => {
+                        barline_xs.push((rect_sp.x, rect_sp.x + rect_sp.w, rect_sp.y));
+                    }
+                    DrawPrimitive::TextLabel {
+                        pos_sp,
+                        role: ColorRole::Lyric,
+                        ..
+                    } => {
+                        lyric_ys.push(pos_sp.y);
+                    }
+                    DrawPrimitive::SmuflGlyph {
+                        glyph,
+                        pos_sp,
+                        codepoint,
+                        scale,
+                        ..
+                    } if is_notehead_glyph(*glyph) => {
+                        if let Some(bb) =
+                            smufl_glyph_bbox(score.font_theme, *codepoint, *pos_sp, *scale)
+                        {
+                            notehead_bbs.push(bb);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // 1. Group horizontal staff lines into 5-line staves and verify 1.00 sp ± 0.03 sp spacing.
+            staff_ys.sort_by(|a, b| a.total_cmp(b));
+            let mut unique_staff_ys: Vec<f32> = Vec::new();
+            for y in staff_ys {
+                if unique_staff_ys
+                    .last()
+                    .is_none_or(|&prev| (y - prev).abs() > 0.05)
+                {
+                    unique_staff_ys.push(y);
+                }
+            }
+            let mut band: Vec<f32> = Vec::new();
+            let check_band = |b: &[f32], violations: &mut Vec<VisualViolation>| {
+                if b.len() == 5 {
+                    for w in b.windows(2) {
+                        let gap = w[1] - w[0];
+                        if (gap - 1.0).abs() > 0.03 {
+                            violations.push(VisualViolation {
+                                system_idx: sys.system_idx,
+                                kind: "staff_line_spacing_irregular",
+                                detail: format!(
+                                    "adjacent staff lines at y={:.3}..{:.3} have gap {gap:.3}sp (expected 1.00sp)",
+                                    w[0], w[1]
+                                ),
+                            });
+                        }
+                    }
+                }
+            };
+            for y in unique_staff_ys {
+                if band.last().is_some_and(|&prev| y - prev > 1.5) {
+                    check_band(&band, &mut violations);
+                    band.clear();
+                }
+                band.push(y);
+            }
+            check_band(&band, &mut violations);
+
+            // 2. Lyric baseline zero-jitter within each vertical verse band (`|dy| < 0.85 sp`).
+            lyric_ys.sort_by(|a, b| a.total_cmp(b));
+            let mut l_band_min = f32::MAX;
+            let mut l_band_max = f32::MIN;
+            let mut l_prev: Option<f32> = None;
+            for y in lyric_ys {
+                if l_prev.is_some_and(|p| y - p >= 0.85) {
+                    if l_band_max - l_band_min > 0.03 {
+                        violations.push(VisualViolation {
+                            system_idx: sys.system_idx,
+                            kind: "staff_lyric_baseline_jitter",
+                            detail: format!(
+                                "lyric verse band jitters by {:.3}sp ({l_band_min:.3}..{l_band_max:.3})",
+                                l_band_max - l_band_min
+                            ),
+                        });
+                    }
+                    l_band_min = y;
+                    l_band_max = y;
+                } else {
+                    l_band_min = l_band_min.min(y);
+                    l_band_max = l_band_max.max(y);
+                }
+                l_prev = Some(y);
+            }
+            if l_prev.is_some() && l_band_max - l_band_min > 0.03 {
+                violations.push(VisualViolation {
+                    system_idx: sys.system_idx,
+                    kind: "staff_lyric_baseline_jitter",
+                    detail: format!(
+                        "lyric verse band jitters by {:.3}sp ({l_band_min:.3}..{l_band_max:.3})",
+                        l_band_max - l_band_min
+                    ),
+                });
+            }
+
+            // 3. Notehead-to-barline horizontal clearance (`>= 0.18 sp`).
+            for nh in &notehead_bbs {
+                let nh_left = nh.x;
+                let nh_right = nh.x + nh.w;
+                let nh_mid_y = nh.y + nh.h * 0.5;
+                for frame in &sys.measure_frames {
+                    if nh_left >= frame.bounds_sp.x - 0.1
+                        && nh_right <= frame.bounds_sp.x + frame.bounds_sp.w + 0.1
+                        && (nh_mid_y - (frame.staff_top_y_sp + 2.0)).abs() <= 6.5
+                    {
+                        let bar_right = frame.bounds_sp.x + frame.bounds_sp.w;
+                        if bar_right - nh_right < 0.18 {
+                            violations.push(VisualViolation {
+                                system_idx: sys.system_idx,
+                                kind: "staff_barline_crowding",
+                                detail: format!(
+                                    "part {} M{} notehead right edge {nh_right:.2} crowds barline {bar_right:.2} (clearance {:.2}sp < 0.18sp)",
+                                    frame.part_idx,
+                                    frame.measure_idx + 1,
+                                    bar_right - nh_right
+                                ),
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+            let _ = barline_xs;
             continue;
         }
 

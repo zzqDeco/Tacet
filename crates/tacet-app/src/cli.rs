@@ -9,9 +9,9 @@ use tacet_authoring_api::{
 };
 use tacet_dialects::{JianpuDialect, LilyRelativeDialect, VimStepController, WasmDialectPlugin};
 use tacet_engraving::{
-    audit_engraved_score, audit_paginated_score, build_visual_torture_score, engrave_score,
-    engrave_score_with_view, paginate_score, render_to_pdf, render_to_pdf_with_view, render_to_svg,
-    MusicFontTheme, NotationViewMode, PageLayoutConfig, PointSp,
+    audit_engraved_score, build_visual_torture_score, engrave_score, engrave_score_with_view,
+    paginate_score, render_to_pdf, render_to_pdf_with_view, render_to_svg, MusicFontTheme,
+    NotationViewMode, PageLayoutConfig, PointSp,
 };
 use tacet_format::{
     export_abc, export_midi, export_musicxml, export_mxl, from_tacet_str, import_abc, import_midi,
@@ -486,8 +486,24 @@ fn dump_visual_regression_suite(out_dir: &Path) -> Result<()> {
         if !violations.is_empty() {
             bail!("visual regression violations in {name}: {violations:#?}");
         }
+        let ttf_violations = tacet_engraving::audit_engraved_score_with_measurer(
+            doc,
+            &engraved,
+            tacet_engraving::measure_embedded_text_bbox_sp,
+        );
+        if !ttf_violations.is_empty() {
+            bail!("embedded-TTF bbox violations in {name}: {ttf_violations:#?}");
+        }
+        let aesthetic_violations = tacet_engraving::audit_typographic_aesthetics(doc, &engraved);
+        if !aesthetic_violations.is_empty() {
+            bail!("typographic aesthetics violations in {name}: {aesthetic_violations:#?}");
+        }
         let pages = paginate_score(doc, MusicFontTheme::Bravura, PageLayoutConfig::default());
-        let page_violations = audit_paginated_score(doc, &pages);
+        let page_violations = tacet_engraving::audit_paginated_score_with_measurer(
+            doc,
+            &pages,
+            tacet_engraving::measure_embedded_text_bbox_sp,
+        );
         if !page_violations.is_empty() {
             bail!("paginated A4 visual regression violations in {name}: {page_violations:#?}");
         }

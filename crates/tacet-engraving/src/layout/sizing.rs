@@ -54,7 +54,9 @@ pub(crate) fn estimate_text_width_sp(text: &str, size_sp: f32) -> f32 {
             w += size_sp * 0.56;
         }
     }
-    w
+    w.max(crate::fonts::measure_embedded_text_advance_sp(
+        text, size_sp,
+    ))
 }
 
 /// Assigns non-overlapping accidental columns (right-to-left: col 0 closest to notehead)
