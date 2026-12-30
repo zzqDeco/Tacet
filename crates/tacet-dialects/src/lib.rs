@@ -741,4 +741,108 @@ mod tests {
         let midi_tx = midi_out.transaction.expect("midi step tx");
         hist.apply(&mut doc, midi_tx).expect("apply midi tx");
     }
+
+    #[test]
+    fn jianpu_dialect_tuplet_chords_partial_chord_ties_and_all_15_keys_roundtrip() {
+        let jianpu = JianpuDialect;
+        let ctx = c_major_ctx();
+
+        // 1. Tuplet chords with slurs must preserve ALL chord tones and slur roles across round-trip!
+        let src_tuplet = "3{<1 3 5>_( <2 4 6>_ <3 5 1'>_)} 5 - -";
+        let parsed = jianpu.parse_measure(&ctx, src_tuplet);
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "tuplet chord diagnostics: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(parsed.events.len(), 4);
+        assert_eq!(parsed.events[0].kind.pitches().len(), 3);
+        assert_eq!(parsed.events[1].kind.pitches().len(), 3);
+        assert_eq!(parsed.events[2].kind.pitches().len(), 3);
+        assert_eq!(parsed.events[0].slur, tacet_ir::SlurRole::Start);
+        assert_eq!(parsed.events[2].slur, tacet_ir::SlurRole::End);
+
+        let mut doc = ScoreDocument::sample_blank_lead_sheet();
+        let tx = tacet_authoring_api::build_measure_patch_transaction(
+            jianpu.capabilities(),
+            &doc.parts[0].measures[0],
+            0,
+            &parsed,
+        );
+        DocumentHistory::default().apply(&mut doc, tx).unwrap();
+        let proj = jianpu.project_measure(&ctx, &doc.parts[0].measures[0], &doc, 0);
+        assert!(
+            proj.text.contains("3{<1 3 5>_( <2 4 6>_ <3 5 1'>_)}"),
+            "expected tuplet chords + slurs preserved, got: {}",
+            proj.text
+        );
+
+        // 2. Partial chord ties (`<1~ 3 5> <1 4 6>` and sustained `<1~ 3 5> - <1 4 6>`) round-trip!
+        for src in ["<1~ 3 5> <1 4 6> 5 -", "<1~ 3 5> - <1 4 6> 5"] {
+            let p_tie = jianpu.parse_measure(&ctx, src);
+            assert!(
+                p_tie.diagnostics.is_empty(),
+                "partial tie diagnostics for '{src}': {:?}",
+                p_tie.diagnostics
+            );
+            let tacet_ir::EventKind::Chord(ref notes) = p_tie.events[0].kind else {
+                panic!("expected chord event for '{src}'");
+            };
+            assert!(notes[0].tie_to_next, "bottom chord tone must be tied");
+            assert!(!notes[1].tie_to_next, "middle chord tone must not be tied");
+            assert!(!notes[2].tie_to_next, "top chord tone must not be tied");
+            assert!(!p_tie.events[0].tie_to_next, "not all chord tones are tied");
+
+            let tx2 = tacet_authoring_api::build_measure_patch_transaction(
+                jianpu.capabilities(),
+                &doc.parts[0].measures[1],
+                0,
+                &p_tie,
+            );
+            DocumentHistory::default().apply(&mut doc, tx2).unwrap();
+            let proj2 = jianpu.project_measure(&ctx, &doc.parts[0].measures[1], &doc, 0);
+            assert!(
+                proj2.text.contains("<1~ 3 5>"),
+                "expected partial chord tie '<1~ 3 5>' in '{proj2:?}'"
+            );
+        }
+
+        // 3. All 15 key signatures (`-7..=+7`) round-trip multi-octave chromatic degrees cleanly.
+        for fifths in -7i8..=7i8 {
+            let kctx = DialectContext {
+                active_clef: Clef::Treble,
+                active_key: KeySignature::new(fifths),
+                active_time: TimeSignature::new(5, 4),
+                prev_ending_pitch: None,
+                downstream_compensation: false,
+                is_pickup: false,
+            };
+            let p = jianpu.parse_measure(&kctx, "bb3,, b7, 1 #4' ##5''");
+            assert!(
+                p.diagnostics.is_empty(),
+                "key fifths={fifths} diagnostics: {:?}",
+                p.diagnostics
+            );
+            let txk = tacet_authoring_api::build_measure_patch_transaction(
+                jianpu.capabilities(),
+                &doc.parts[0].measures[2],
+                0,
+                &p,
+            );
+            DocumentHistory::default().apply(&mut doc, txk).unwrap();
+            let projk = jianpu.project_measure(&kctx, &doc.parts[0].measures[2], &doc, 0);
+            let reparsed = jianpu.parse_measure(&kctx, &projk.text);
+            let orig_pitches: Vec<_> = p.events.iter().map(|e| e.kind.primary_pitch()).collect();
+            let round_pitches: Vec<_> = reparsed
+                .events
+                .iter()
+                .map(|e| e.kind.primary_pitch())
+                .collect();
+            assert_eq!(
+                round_pitches, orig_pitches,
+                "key fifths={fifths} pitch roundtrip mismatch via '{}'",
+                projk.text
+            );
+        }
+    }
 }

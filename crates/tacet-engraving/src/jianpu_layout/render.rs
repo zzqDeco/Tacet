@@ -214,6 +214,7 @@ struct SlotSpec {
     e_idx: usize,
     ev_id: EventId,
     offset: MusicalDuration,
+    dur: MusicalDuration,
     dur_q: f64,
     denom: u32,
     dots: u8,
@@ -229,6 +230,32 @@ struct SlotSpec {
     has_tie: bool,
     slur: SlurRole,
     desired_x: f32,
+}
+
+fn jianpu_beam_bucket(offset: MusicalDuration, time: tacet_ir::TimeSignature) -> i64 {
+    if time.den == 8 && time.num.is_multiple_of(3) {
+        (offset / Ratio::new(3, 8)).to_integer() as i64
+    } else if time.den == 8 && time.num == 5 {
+        let e = (offset * Ratio::new(8, 1)).to_integer();
+        if e < 3 {
+            0
+        } else {
+            1
+        }
+    } else if time.den == 8 && time.num == 7 {
+        let e = (offset * Ratio::new(8, 1)).to_integer();
+        if e < 3 {
+            0
+        } else if e < 5 {
+            1
+        } else {
+            2
+        }
+    } else if time.den <= 4 {
+        (offset / Ratio::new(1, 4)).to_integer() as i64
+    } else {
+        (offset / Ratio::new(1, time.den.max(1) as u32)).to_integer() as i64
+    }
 }
 
 struct MeasuredSlot {
@@ -429,11 +456,6 @@ pub(super) fn render_jianpu_voice_cell(
     let key = doc.effective_key(cfg.p_idx, cfg.m_idx);
     let clef = doc.effective_clef(cfg.p_idx, cfg.m_idx);
     let time = doc.effective_time(cfg.p_idx, cfg.m_idx);
-    let beat_unit = if time.den == 8 && time.num >= 6 && time.num.is_multiple_of(3) {
-        Ratio::new(3, 8)
-    } else {
-        Ratio::new(1, time.den.max(1) as u32)
-    };
 
     let mut specs = Vec::with_capacity(voice.events.len());
     let mut offset = Ratio::new(0, 1);
@@ -453,7 +475,7 @@ pub(super) fn render_jianpu_voice_cell(
             64 | 128 => 4,
             _ => 0,
         };
-        let beat_bucket = (offset / beat_unit).to_integer() as i64;
+        let beat_bucket = jianpu_beam_bucket(offset, time);
         let mut pitches = ev.kind.pitches();
         pitches.sort_by_key(|p| p.to_midi());
         let grace_pitches: Vec<Pitch> = ev.grace_notes.iter().map(|g| g.pitch).collect();
@@ -463,6 +485,7 @@ pub(super) fn render_jianpu_voice_cell(
             e_idx,
             ev_id,
             offset,
+            dur: ev.duration,
             dur_q,
             denom,
             dots,
@@ -645,8 +668,9 @@ pub(super) fn render_jianpu_voice_cell(
             0.25 * num_size
         };
 
+        let mut suppress_generic_aug_dot = false;
         if spec.pitches.is_empty() {
-            // Rest (`0`, or beat-expanded `0 0` / `0 0 0 0` for half/dotted-half/whole rests).
+            // Rest (`0`, compound `0. 0.` in 6/8..12/8, or beat-expanded `0 0` / `0 0 0 0`).
             let zero_w = estimate_text_width_sp("0", num_size).max(0.35);
             let zx0 = cx - zero_w * 0.5;
             label_left_x = zx0;
@@ -659,8 +683,44 @@ pub(super) fn render_jianpu_voice_cell(
                 italic: false,
                 role: ColorRole::Ink,
             });
-            if spec.dur_q >= 1.99 {
-                let n_zeros = (spec.dur_q.round() as usize).clamp(2, 6);
+            let is_compound_eight = time.den == 8 && time.num >= 6 && time.num.is_multiple_of(3);
+            let compound_beats = spec.dur / Ratio::new(3, 8);
+            if is_compound_eight && compound_beats.is_integer() && compound_beats.to_integer() >= 2
+            {
+                suppress_generic_aug_dot = true;
+                let dot_y = -0.30 * num_size;
+                let d0_x = label_right_x + 0.18;
+                let mut prev_right = label_right_x;
+                if d0_x + dot_r <= next_left_bound - 0.08 && d0_x + dot_r <= cfg.cell_right {
+                    primitives.push(build_filled_circle(d0_x, dot_y, dot_r, ColorRole::Ink));
+                    label_right_x = label_right_x.max(d0_x + dot_r);
+                    prev_right = d0_x + dot_r;
+                }
+                let n_groups = (compound_beats.to_integer() as usize).clamp(2, 6);
+                for b in 1..n_groups {
+                    let b_off = spec.offset + Ratio::new((3 * b) as u32, 8);
+                    let target_bx =
+                        resolve_measure_beat_x(tp_x, b_off, m_dur, cfg.cell_left, cfg.cell_right);
+                    let bx = (target_bx - zero_w * 0.5).max(prev_right + 0.22);
+                    let b_dot_x = bx + zero_w + 0.18;
+                    if b_dot_x + dot_r <= next_left_bound - 0.12
+                        && b_dot_x + dot_r <= cfg.cell_right
+                    {
+                        primitives.push(DrawPrimitive::TextLabel {
+                            pos_sp: PointSp::new(bx, 0.0),
+                            text: "0".to_owned(),
+                            size_sp: num_size,
+                            bold: false,
+                            italic: false,
+                            role: ColorRole::Ink,
+                        });
+                        primitives.push(build_filled_circle(b_dot_x, dot_y, dot_r, ColorRole::Ink));
+                        prev_right = b_dot_x + dot_r;
+                    }
+                }
+            } else if spec.dur_q >= 1.99 {
+                suppress_generic_aug_dot = true;
+                let n_zeros = ((spec.dur_q + 0.01).floor() as usize).clamp(2, 8);
                 let mut prev_right = label_right_x;
                 for b in 1..n_zeros {
                     let b_off = spec.offset + Ratio::new(b as u32, 4);
@@ -770,7 +830,7 @@ pub(super) fn render_jianpu_voice_cell(
         }
 
         // Augmentation dot(s) (`·`) for `denom >= 4` (`4.`, `8.`, `16.`, etc.).
-        if spec.dots > 0 && spec.denom >= 4 {
+        if !suppress_generic_aug_dot && spec.dots > 0 && spec.denom >= 4 {
             let dot_y = -0.30 * num_size;
             for d in 0..(spec.dots as usize).min(2) {
                 let dx = label_right_x + 0.20 + (d as f32) * 0.26 * scale;
@@ -781,9 +841,11 @@ pub(super) fn render_jianpu_voice_cell(
             }
         }
 
-        // Beat-aligned sustain dashes (`-`) for half / dotted-half / whole pitched notes.
+        // Beat-aligned sustain dashes (`-`) for half / dotted-half / whole / alla-breve pitched notes.
         if !spec.pitches.is_empty() && spec.dur_q >= 1.99 {
-            let n_dashes = (spec.dur_q.round() as usize).saturating_sub(1).min(5);
+            let n_dashes = ((spec.dur_q + 0.01).floor() as usize)
+                .saturating_sub(1)
+                .min(7);
             let dash_y = -0.34 * num_size;
             let dash_w = 0.56 * scale;
             let span_left = label_right_x + 0.26;

@@ -324,9 +324,12 @@ struct JianpuMeasureSizing {
 }
 
 fn jianpu_preamble_width(doc: &ScoreDocument, start_m: usize) -> f32 {
-    let key = doc.effective_key(0, start_m);
-    let key_lbl = format!("1 = {}", jianpu_key_display(key));
-    let key_w = estimate_text_width_sp(&key_lbl, 1.30) + 0.9;
+    let mut key_w = 0.0f32;
+    for p_idx in 0..doc.parts.len().max(1) {
+        let key = doc.effective_key(p_idx, start_m);
+        let key_lbl = format!("1 = {}", jianpu_key_display(key));
+        key_w = key_w.max(estimate_text_width_sp(&key_lbl, 1.30) + 0.9);
+    }
     let show_time = start_m == 0
         || doc
             .parts
@@ -345,15 +348,33 @@ fn jianpu_preamble_width(doc: &ScoreDocument, start_m: usize) -> f32 {
 fn size_jianpu_measure(doc: &ScoreDocument, m_idx: usize) -> JianpuMeasureSizing {
     let m_dur = doc.effective_measure_duration(m_idx);
     let m_quarters = duration_to_quarters(m_dur).max(0.25);
+    let time = doc.effective_time(0, m_idx);
     let mut tp_min_w: BTreeMap<MusicalDuration, f32> = BTreeMap::new();
     tp_min_w.insert(Ratio::new(0, 1), 1.45);
 
-    // Seed integer quarter beats so multi-beat dashes (`-`) & rests (`0 0 0 0`) stay beat-aligned.
-    let whole_beats = m_quarters.floor() as u32;
-    for b in 1..whole_beats {
-        let bt = Ratio::new(b, 4);
-        if bt < m_dur {
-            tp_min_w.entry(bt).or_insert(1.15);
+    // Seed metric beat grid so dashes (`-`) & rests (`0. 0.` in 6/8..12/8 or `0 0 0 0` in 4/4) stay beat-aligned.
+    if time.den == 8 && time.num >= 6 && time.num.is_multiple_of(3) {
+        let compound_groups = (time.num as u32) / 3;
+        for b in 1..compound_groups {
+            let bt = Ratio::new(3 * b, 8);
+            if bt < m_dur {
+                tp_min_w.entry(bt).or_insert(1.35);
+            }
+        }
+    } else if time.den == 8 {
+        for b in 1..(time.num as u32) {
+            let bt = Ratio::new(b, 8);
+            if bt < m_dur {
+                tp_min_w.entry(bt).or_insert(1.15);
+            }
+        }
+    } else {
+        let whole_beats = m_quarters.floor() as u32;
+        for b in 1..whole_beats {
+            let bt = Ratio::new(b, 4);
+            if bt < m_dur {
+                tp_min_w.entry(bt).or_insert(1.15);
+            }
         }
     }
 
@@ -1224,6 +1245,32 @@ fn build_jianpu_system(
                 measure_idx: measure_range.start,
             },
         ));
+    }
+
+    // For transposing ensembles in Written Pitch where a lower part uses a different key from Part 0,
+    // display its explicit `1 = Y` key preamble on that part's first row.
+    for p_idx in 1..part_count {
+        let p_key = doc.effective_key(p_idx, measure_range.start);
+        if p_key != key {
+            let p_y = row_baselines[part_first_row[p_idx]];
+            let p_lbl = format!("1 = {}", jianpu_key_display(p_key));
+            let p_kw = estimate_text_width_sp(&p_lbl, 1.30);
+            primitives.push(DrawPrimitive::TextLabel {
+                pos_sp: PointSp::new(left_indent + 0.25, p_y),
+                text: p_lbl,
+                size_sp: 1.30,
+                bold: true,
+                italic: false,
+                role: ColorRole::Ink,
+            });
+            hit_regions.push((
+                RectSp::new(left_indent + 0.1, p_y - 1.25, p_kw + 0.4, 1.75),
+                HitTarget::KeySignature {
+                    part_idx: p_idx,
+                    measure_idx: measure_range.start,
+                },
+            ));
+        }
     }
 
     // Multi-part grouping brace (`{`) / bracket (`[`) and left spine barline.

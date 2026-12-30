@@ -653,7 +653,7 @@ impl TacetStudio {
         }
     }
 
-    pub(super) fn handle_system_right_click(
+    pub(crate) fn handle_system_right_click(
         &mut self,
         system_idx: usize,
         local_pos: Point<Pixels>,
@@ -694,7 +694,7 @@ impl TacetStudio {
         }
     }
 
-    pub(super) fn handle_system_mouse_move(
+    pub(crate) fn handle_system_mouse_move(
         &mut self,
         local_pos: Point<Pixels>,
         chromatic: bool,

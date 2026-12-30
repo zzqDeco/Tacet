@@ -402,7 +402,13 @@ fn patch_measure_voice_at_indices(
                     ev.dots = spec.dots;
                     ev.kind = spec.kind;
                     if let Some(tie) = spec.tie_to_next {
-                        ev.set_all_ties(tie);
+                        let has_partial_chord_tie = !tie
+                            && matches!(&ev.kind, EventKind::Chord(notes) if notes.iter().any(|n| n.tie_to_next));
+                        if has_partial_chord_tie {
+                            ev.tie_to_next = false;
+                        } else {
+                            ev.set_all_ties(tie);
+                        }
                     }
                     if let Some(slur) = spec.slur {
                         ev.slur = slur;
@@ -437,7 +443,13 @@ fn patch_measure_voice_at_indices(
             slur: spec.slur.unwrap_or_default(),
         };
         if let Some(tie) = spec.tie_to_next {
-            created.set_all_ties(tie);
+            let has_partial_chord_tie = !tie
+                && matches!(&created.kind, EventKind::Chord(notes) if notes.iter().any(|n| n.tie_to_next));
+            if has_partial_chord_tie {
+                created.tie_to_next = false;
+            } else {
+                created.set_all_ties(tie);
+            }
         }
         let new_id = doc.events.insert(created);
         new_ids.push(new_id);

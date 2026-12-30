@@ -288,21 +288,23 @@ pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<V
         }
 
         // 4. FermataAbove must float strictly outside every 5-line staff band `[sy, sy + 4.0]`
-        //    and never collide with stems/noteheads.
+        //    (when five-line staves exist) and never collide with stems/noteheads.
         for fbb in &fermata_boxes {
-            for &sy in part_staff_tops.values() {
-                if fbb.y + fbb.h > sy + 0.05 && fbb.y < sy + 4.0 {
-                    violations.push(VisualViolation {
-                        system_idx: sys.system_idx,
-                        kind: "fermata_inside_staff",
-                        detail: format!(
-                            "Fermata ({:.2}..{:.2}) enters staff band ({:.2}..{:.2})",
-                            fbb.y,
-                            fbb.y + fbb.h,
-                            sy,
-                            sy + 4.0
-                        ),
-                    });
+            if !staff_line_ys.is_empty() {
+                for &sy in part_staff_tops.values() {
+                    if fbb.y + fbb.h > sy + 0.05 && fbb.y < sy + 4.0 {
+                        violations.push(VisualViolation {
+                            system_idx: sys.system_idx,
+                            kind: "fermata_inside_staff",
+                            detail: format!(
+                                "Fermata ({:.2}..{:.2}) enters staff band ({:.2}..{:.2})",
+                                fbb.y,
+                                fbb.y + fbb.h,
+                                sy,
+                                sy + 4.0
+                            ),
+                        });
+                    }
                 }
             }
             for (ikind, ibb) in &ink_boxes {

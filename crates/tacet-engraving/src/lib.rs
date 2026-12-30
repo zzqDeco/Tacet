@@ -1197,4 +1197,472 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn jianpu_semantic_oracle_all_keys_beaming_compound_meters_and_transposing_parts() {
+        use tacet_ir::{
+            Clef, DiatonicStep, EventKind, KeySignature, NoteData, Pitch, ScoreMetadata,
+            TimeSignature, TimedEvent,
+        };
+
+        let count_underlines = |eng: &EngravedScore| -> Vec<RectSp> {
+            eng.systems
+                .iter()
+                .flat_map(|s| &s.primitives)
+                .filter_map(|p| match p {
+                    DrawPrimitive::Rect {
+                        rect_sp,
+                        role: ColorRole::Ink,
+                        ..
+                    } if (rect_sp.h - 0.085).abs() < 0.002 && rect_sp.w > 0.1 => Some(*rect_sp),
+                    _ => None,
+                })
+                .collect()
+        };
+        let count_dashes = |eng: &EngravedScore| -> usize {
+            eng.systems
+                .iter()
+                .flat_map(|s| &s.primitives)
+                .filter(|p| {
+                    matches!(
+                        p,
+                        DrawPrimitive::Rect {
+                            rect_sp,
+                            role: ColorRole::Ink,
+                            ..
+                        } if (rect_sp.h - 0.10).abs() < 0.012 && (0.23..=0.65).contains(&rect_sp.w)
+                    )
+                })
+                .count()
+        };
+        let count_zeros = |eng: &EngravedScore| -> usize {
+            eng.systems
+                .iter()
+                .flat_map(|s| &s.primitives)
+                .filter(|p| matches!(p, DrawPrimitive::TextLabel { text, .. } if text == "0"))
+                .count()
+        };
+        let count_dots = |eng: &EngravedScore| -> usize {
+            eng.systems
+                .iter()
+                .flat_map(|s| &s.primitives)
+                .filter(|p| matches!(p, DrawPrimitive::FilledPath { commands, .. } if commands.len() == 6))
+                .count()
+        };
+
+        // 1. All 15 Key Signatures (-7..=+7): exact `1 = X` preamble, degree numerals, & octave dot counts.
+        let expected_keys = [
+            (-7, "1 = bC"),
+            (-6, "1 = bG"),
+            (-5, "1 = bD"),
+            (-4, "1 = bA"),
+            (-3, "1 = bE"),
+            (-2, "1 = bB"),
+            (-1, "1 = F"),
+            (0, "1 = C"),
+            (1, "1 = G"),
+            (2, "1 = D"),
+            (3, "1 = A"),
+            (4, "1 = E"),
+            (5, "1 = B"),
+            (6, "1 = #F"),
+            (7, "1 = #C"),
+        ];
+        for (fifths, expected_hdr) in expected_keys {
+            let key = KeySignature::new(fifths);
+            let mut doc = ScoreDocument::new(ScoreMetadata {
+                title: format!("Key {fifths}"),
+                composer: String::new(),
+                initial_key: key,
+                initial_time: TimeSignature::new(4, 4),
+                initial_tempo_bpm: 100,
+            });
+            doc.add_part("p1", "Lead", Clef::Treble);
+            doc.alloc_measure(0);
+            // Beat 1: degree 1 (+2 oct -> 2 upper dots), Beat 2: #4 (0 oct), Beat 3: b7 (-2 oct -> 2 lower dots), Beat 4: degree 5.
+            doc.push_event(
+                0,
+                0,
+                0,
+                TimedEvent::note(key.pitch_from_movable_do(1, 2, 0), 4, 0),
+            );
+            doc.push_event(
+                0,
+                0,
+                0,
+                TimedEvent::note(key.pitch_from_movable_do(4, 0, 1), 4, 0),
+            );
+            doc.push_event(
+                0,
+                0,
+                0,
+                TimedEvent::note(key.pitch_from_movable_do(7, -2, -1), 4, 0),
+            );
+            doc.push_event(
+                0,
+                0,
+                0,
+                TimedEvent::note(key.pitch_from_movable_do(5, 0, 0), 4, 0),
+            );
+            let eng = engrave_score_with_view(
+                &doc,
+                MusicFontTheme::Bravura,
+                84.0,
+                NotationViewMode::Jianpu,
+            );
+            assert!(
+                audit_engraved_score(&doc, &eng).is_empty(),
+                "collision in key {fifths}"
+            );
+            let labels: Vec<&str> = eng.systems[0]
+                .primitives
+                .iter()
+                .filter_map(|p| match p {
+                    DrawPrimitive::TextLabel { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                labels.contains(&expected_hdr),
+                "expected '{expected_hdr}' for fifths={fifths}, got {labels:?}"
+            );
+            for expected_tok in ["1", "#4", "b7", "5"] {
+                assert!(
+                    labels.contains(&expected_tok),
+                    "expected numeral '{expected_tok}' in key {fifths}, got {labels:?}"
+                );
+            }
+            // Exactly 4 octave dots total (2 above '1' + 2 below 'b7').
+            assert_eq!(
+                count_dots(&eng),
+                4,
+                "expected 4 circular octave dots in key {fifths}"
+            );
+        }
+
+        // 2. Beaming underline boundaries across 4/4, syncopation, dotted-8th+16th, 3/8, and 6/8.
+        let make_single = |num: u8, den: u8, events: Vec<TimedEvent>| -> ScoreDocument {
+            let mut d = ScoreDocument::new(ScoreMetadata {
+                title: format!("Meter {num}/{den}"),
+                composer: String::new(),
+                initial_key: KeySignature::new(0),
+                initial_time: TimeSignature::new(num, den),
+                initial_tempo_bpm: 100,
+            });
+            d.add_part("p1", "Lead", Clef::Treble);
+            d.alloc_measure(0);
+            for ev in events {
+                d.push_event(0, 0, 0, ev);
+            }
+            d
+        };
+
+        // 2a. 4/4 with 8 eighth notes -> 4 beat-grouped underlines (NOT 1 bar-wide line).
+        let d_44_8ths = make_single(
+            4,
+            4,
+            (0..8)
+                .map(|_| TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 4), 8, 0))
+                .collect(),
+        );
+        let e_44_8ths = engrave_score_with_view(
+            &d_44_8ths,
+            MusicFontTheme::Bravura,
+            88.0,
+            NotationViewMode::Jianpu,
+        );
+        assert_eq!(
+            count_underlines(&e_44_8ths).len(),
+            4,
+            "4/4 8 eighths must emit 4 beat-grouped underlines"
+        );
+        assert!(audit_engraved_score(&d_44_8ths, &e_44_8ths).is_empty());
+
+        // 2b. 4/4 syncopation (8 + 4 + 8 + 2) -> 2 separate single-note underlines.
+        let d_sync = make_single(
+            4,
+            4,
+            vec![
+                TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 4), 8, 0),
+                TimedEvent::note(Pitch::new(DiatonicStep::D, 0, 4), 4, 0),
+                TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 4), 8, 0),
+                TimedEvent::note(Pitch::new(DiatonicStep::G, 0, 4), 2, 0),
+            ],
+        );
+        let e_sync = engrave_score_with_view(
+            &d_sync,
+            MusicFontTheme::Bravura,
+            88.0,
+            NotationViewMode::Jianpu,
+        );
+        assert_eq!(
+            count_underlines(&e_sync).len(),
+            2,
+            "syncopation 8+4+8 must emit 2 separate underlines"
+        );
+
+        // 2c. 4/4 dotted-8th + 16th -> 2 underlines (level-1 wider than level-2).
+        let d_dot16 = make_single(
+            4,
+            4,
+            vec![
+                TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 4), 8, 1),
+                TimedEvent::note(Pitch::new(DiatonicStep::D, 0, 4), 16, 0),
+                TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 4), 2, 1),
+            ],
+        );
+        let e_dot16 = engrave_score_with_view(
+            &d_dot16,
+            MusicFontTheme::Bravura,
+            88.0,
+            NotationViewMode::Jianpu,
+        );
+        let ul_dot16 = count_underlines(&e_dot16);
+        assert_eq!(
+            ul_dot16.len(),
+            2,
+            "8.+16 must emit 1st-level + 2nd-level underlines"
+        );
+        assert!(
+            ul_dot16[0].w > ul_dot16[1].w * 1.4,
+            "1st-level beam ({:.2}) must span wider than 2nd-level stub ({:.2})",
+            ul_dot16[0].w,
+            ul_dot16[1].w
+        );
+
+        // 2d. 3/8 with 3 eighth notes -> 1 continuous underline; 6/8 with 6 eighth notes -> 2 groups of 3!
+        let d_38 = make_single(
+            3,
+            8,
+            (0..3)
+                .map(|_| TimedEvent::note(Pitch::new(DiatonicStep::G, 0, 4), 8, 0))
+                .collect(),
+        );
+        let e_38 = engrave_score_with_view(
+            &d_38,
+            MusicFontTheme::Bravura,
+            84.0,
+            NotationViewMode::Jianpu,
+        );
+        assert_eq!(
+            count_underlines(&e_38).len(),
+            1,
+            "3/8 3 eighths must beam into 1 continuous underline"
+        );
+        let d_68 = make_single(
+            6,
+            8,
+            (0..6)
+                .map(|_| TimedEvent::note(Pitch::new(DiatonicStep::G, 0, 4), 8, 0))
+                .collect(),
+        );
+        let e_68 = engrave_score_with_view(
+            &d_68,
+            MusicFontTheme::Bravura,
+            84.0,
+            NotationViewMode::Jianpu,
+        );
+        assert_eq!(
+            count_underlines(&e_68).len(),
+            2,
+            "6/8 6 eighths must beam into 2 compound 3-eighth underlines"
+        );
+
+        // 3. Compound & alla-breve sustain dashes and multi-beat rest expansion (3/2, 3/8, 6/8, 12/8).
+        let mut d_32_note = make_single(3, 2, vec![]);
+        d_32_note.push_event(
+            0,
+            0,
+            0,
+            TimedEvent {
+                duration: num_rational::Ratio::new(3, 2),
+                dots: 1,
+                kind: EventKind::Note(NoteData::new(Pitch::new(DiatonicStep::G, 0, 4))),
+                ..TimedEvent::rest(1, 0)
+            },
+        );
+        let e_32_note = engrave_score_with_view(
+            &d_32_note,
+            MusicFontTheme::Bravura,
+            88.0,
+            NotationViewMode::Jianpu,
+        );
+        assert_eq!(
+            count_dashes(&e_32_note),
+            5,
+            "3/2 full-bar note must emit 5 sustain dashes (6 quarter beats)"
+        );
+
+        let mut d_32_rest = make_single(3, 2, vec![]);
+        d_32_rest.push_event(
+            0,
+            0,
+            0,
+            TimedEvent {
+                duration: num_rational::Ratio::new(3, 2),
+                dots: 1,
+                kind: EventKind::Rest,
+                ..TimedEvent::rest(1, 0)
+            },
+        );
+        let e_32_rest = engrave_score_with_view(
+            &d_32_rest,
+            MusicFontTheme::Bravura,
+            88.0,
+            NotationViewMode::Jianpu,
+        );
+        assert_eq!(
+            count_zeros(&e_32_rest),
+            6,
+            "3/2 full-bar rest must expand to 6 quarter '0's"
+        );
+
+        // 3/8 full-bar rest (`0.`), 6/8 full-bar rest (`0. 0.`), 12/8 full-bar rest (`0. 0. 0. 0.`).
+        for (num, expected_groups) in [(3u8, 1usize), (6u8, 2usize), (12u8, 4usize)] {
+            let mut dr = make_single(num, 8, vec![]);
+            dr.push_event(
+                0,
+                0,
+                0,
+                TimedEvent {
+                    duration: num_rational::Ratio::new(num as u32, 8),
+                    dots: 1,
+                    kind: EventKind::Rest,
+                    ..TimedEvent::rest(4, 1)
+                },
+            );
+            let er = engrave_score_with_view(
+                &dr,
+                MusicFontTheme::Bravura,
+                92.0,
+                NotationViewMode::Jianpu,
+            );
+            assert!(
+                audit_engraved_score(&dr, &er).is_empty(),
+                "compound {num}/8 rest collision"
+            );
+            assert_eq!(
+                count_zeros(&er),
+                expected_groups,
+                "{num}/8 full-bar rest must render {expected_groups} dotted-quarter '0.' groups"
+            );
+            assert_eq!(
+                count_dots(&er),
+                expected_groups,
+                "{num}/8 full-bar rest must render {expected_groups} augmentation dots"
+            );
+        }
+
+        // 4. Partial chord tie in Jianpu & Dual emits tie FilledPath with 0 collisions.
+        let mut partial_tie_doc = make_single(4, 4, vec![]);
+        let mut c1 = TimedEvent::rest(2, 0);
+        c1.kind = EventKind::Chord(vec![
+            NoteData::with_tie(Pitch::new(DiatonicStep::C, 0, 4), true),
+            NoteData::new(Pitch::new(DiatonicStep::E, 0, 4)),
+            NoteData::new(Pitch::new(DiatonicStep::G, 0, 4)),
+        ]);
+        let mut c2 = TimedEvent::rest(2, 0);
+        c2.kind = EventKind::Chord(vec![
+            NoteData::new(Pitch::new(DiatonicStep::C, 0, 4)),
+            NoteData::new(Pitch::new(DiatonicStep::F, 0, 4)),
+            NoteData::new(Pitch::new(DiatonicStep::A, 0, 4)),
+        ]);
+        partial_tie_doc.push_event(0, 0, 0, c1);
+        partial_tie_doc.push_event(0, 0, 0, c2);
+        for mode in [NotationViewMode::Jianpu, NotationViewMode::Dual] {
+            let ep = engrave_score_with_view(&partial_tie_doc, MusicFontTheme::Bravura, 84.0, mode);
+            assert!(audit_engraved_score(&partial_tie_doc, &ep).is_empty());
+            let has_tie_arc = ep.systems[0].primitives.iter().any(|p| {
+                matches!(
+                    p,
+                    DrawPrimitive::FilledPath {
+                        event_id: Some(_),
+                        ..
+                    }
+                )
+            });
+            assert!(
+                has_tie_arc,
+                "expected partial chord tie FilledPath in {mode:?}"
+            );
+        }
+
+        // 5. Multi-part transposing ensemble (Piano C + Bb Clarinet written D) in Written vs Concert Pitch.
+        let mut ens = ScoreDocument::new(ScoreMetadata {
+            title: "Transposing Jianpu Test".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(0), // C major concert
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 100,
+        });
+        ens.add_part("piano", "Piano", Clef::Treble);
+        ens.add_part("cl", "Bb Clarinet", Clef::Treble);
+        ens.parts[1].transposition_semitones = -2;
+        ens.alloc_measure(0);
+        ens.alloc_measure(1);
+        ens.parts[1].measures[0].attributes_change = Some(tacet_ir::MeasureAttributes {
+            key: Some(KeySignature::new(2)), // Written D major for Bb Clarinet
+            ..Default::default()
+        });
+        for _ in 0..4 {
+            ens.push_event(
+                0,
+                0,
+                0,
+                TimedEvent::note(Pitch::new(DiatonicStep::C, 0, 4), 4, 0),
+            );
+            ens.push_event(
+                1,
+                0,
+                0,
+                TimedEvent::note(Pitch::new(DiatonicStep::D, 0, 4), 4, 0),
+            );
+        }
+        let j_written = engrave_score_with_view(
+            &ens,
+            MusicFontTheme::Bravura,
+            88.0,
+            NotationViewMode::Jianpu,
+        );
+        assert!(audit_engraved_score(&ens, &j_written).is_empty());
+        let written_labels: Vec<&str> = j_written.systems[0]
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                DrawPrimitive::TextLabel { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            written_labels.contains(&"1 = C") && written_labels.contains(&"1 = D"),
+            "Written Pitch Jianpu must show both '1 = C' (Piano) and '1 = D' (Bb Clarinet), got {written_labels:?}"
+        );
+
+        let concert = ens.to_concert_pitch_view();
+        for mode in [NotationViewMode::Jianpu, NotationViewMode::Dual] {
+            let e_concert = engrave_score_with_view(&concert, MusicFontTheme::Bravura, 88.0, mode);
+            assert!(
+                audit_engraved_score(&concert, &e_concert).is_empty(),
+                "Concert Pitch {mode:?} collision"
+            );
+        }
+        let j_concert = engrave_score_with_view(
+            &concert,
+            MusicFontTheme::Bravura,
+            88.0,
+            NotationViewMode::Jianpu,
+        );
+        let concert_labels: Vec<&str> = j_concert.systems[0]
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                DrawPrimitive::TextLabel { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            concert_labels.contains(&"1 = C") && !concert_labels.contains(&"1 = D"),
+            "Concert Pitch Jianpu must unify both parts under '1 = C', got {concert_labels:?}"
+        );
+    }
 }

@@ -13,8 +13,8 @@ use std::sync::Mutex;
 
 use tacet_engraving::{
     audit_engraved_score, audit_paginated_score, engrave_score, engrave_score_with_view,
-    paginate_score, render_to_pdf, render_to_svg, MusicFontTheme, NotationViewMode,
-    PageLayoutConfig,
+    paginate_score, paginate_score_with_view, render_to_pdf, render_to_svg, MusicFontTheme,
+    NotationViewMode, PageLayoutConfig,
 };
 use tacet_format::{import_abc, import_musicxml, import_mxl};
 use tacet_ir::{duration_to_quarters, ScoreDocument};
@@ -157,27 +157,48 @@ fn ground_truth_120_works_pass_zero_collision_engraving_and_pagination_audit() {
                         acc_q += duration_to_quarters(doc.effective_measure_duration(m_idx));
                     }
 
-                    // 4. Jianpu & synchronized Dual View audit on every single-staff work.
-                    if doc.parts.len() == 1 {
-                        for mode in [NotationViewMode::Jianpu, NotationViewMode::Dual] {
-                            let eng_v =
-                                engrave_score_with_view(&doc, MusicFontTheme::Bravura, 96.0, mode);
-                            let v_violations = audit_engraved_score(&doc, &eng_v);
-                            if !v_violations.is_empty() {
-                                local_errs.push(format!(
-                                    "{name} ({mode:?}): {} violation(s):\n{}",
-                                    v_violations.len(),
-                                    v_violations
-                                        .iter()
-                                        .take(4)
-                                        .map(|v| format!(
-                                            "  sys {} [{}]: {}",
-                                            v.system_idx, v.kind, v.detail
-                                        ))
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                ));
-                            }
+                    // 4. Jianpu & synchronized Dual View audit (including A4 pagination) on EVERY work
+                    //    (single-staff AND multi-part piano, chamber, choral, and orchestral scores!).
+                    for mode in [NotationViewMode::Jianpu, NotationViewMode::Dual] {
+                        let eng_v =
+                            engrave_score_with_view(&doc, MusicFontTheme::Bravura, 96.0, mode);
+                        let v_violations = audit_engraved_score(&doc, &eng_v);
+                        if !v_violations.is_empty() {
+                            local_errs.push(format!(
+                                "{name} ({mode:?}): {} violation(s):\n{}",
+                                v_violations.len(),
+                                v_violations
+                                    .iter()
+                                    .take(4)
+                                    .map(|v| format!(
+                                        "  sys {} [{}]: {}",
+                                        v.system_idx, v.kind, v.detail
+                                    ))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            ));
+                        }
+                        let v_pages = paginate_score_with_view(
+                            &doc,
+                            MusicFontTheme::Bravura,
+                            PageLayoutConfig::default(),
+                            mode,
+                        );
+                        let vp_violations = audit_paginated_score(&doc, &v_pages);
+                        if !vp_violations.is_empty() {
+                            local_errs.push(format!(
+                                "{name} ({mode:?} A4): {} violation(s):\n{}",
+                                vp_violations.len(),
+                                vp_violations
+                                    .iter()
+                                    .take(4)
+                                    .map(|v| format!(
+                                        "  sys {} [{}]: {}",
+                                        v.system_idx, v.kind, v.detail
+                                    ))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            ));
                         }
                     }
 
