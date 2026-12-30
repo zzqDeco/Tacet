@@ -68,6 +68,63 @@ fn assert_systems_fit_inside_paper(
         format!("[{label}] engraving 2D visual audit failed: {violations:#?}"),
     );
 
+    // Live OS TextSystem (CoreText / DirectWrite / FreeType) exact shaped-width collision audit!
+    let px_per_sp = st.px_per_sp;
+    let ui_font_family = window.text_style().font().family;
+    let live_font_violations = tacet_engraving::audit_engraved_score_with_measurer(
+        doc,
+        &engraved,
+        |text, pos_sp, size_sp, bold, italic| {
+            let run_label: gpui::SharedString = text.to_owned().into();
+            let font_size = px(size_sp * px_per_sp);
+            let family: gpui::SharedString = if crate::theme::prefers_serif_latin(text) {
+                "Georgia".into()
+            } else {
+                ui_font_family.clone()
+            };
+            let run = gpui::TextRun {
+                len: run_label.len(),
+                font: gpui::Font {
+                    family,
+                    weight: if bold {
+                        gpui::FontWeight::BOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    },
+                    style: if italic {
+                        gpui::FontStyle::Italic
+                    } else {
+                        gpui::FontStyle::Normal
+                    },
+                    ..Default::default()
+                },
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window
+                .text_system()
+                .shape_line(run_label, font_size, &[run], None);
+            let width_sp = (f32::from(shaped.width) / px_per_sp).max(0.35);
+            tacet_engraving::RectSp::new(
+                pos_sp.x,
+                pos_sp.y - size_sp * 0.84,
+                width_sp,
+                size_sp * 1.08,
+            )
+        },
+    );
+    assert_cond(
+        live_font_violations.is_empty(),
+        format!("[{label}] live OS TextSystem font-box audit failed: {live_font_violations:#?}"),
+    );
+    let aesthetic_violations = tacet_engraving::audit_typographic_aesthetics(doc, &engraved);
+    assert_cond(
+        aesthetic_violations.is_empty(),
+        format!("[{label}] Jianpu typographic aesthetics lint failed: {aesthetic_violations:#?}"),
+    );
+
     let sidebar_px = if st.sidebar_open && !st.focus_mode {
         224.0
     } else {
@@ -1396,7 +1453,7 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "Engraved system must expose KeySignature and TimeSignature HitTargets",
                 );
 
-                // Stage 14: Native Jianpu & Dual View cycling (#26)
+                // Stage 14: Native Jianpu & Dual View live layout, hover-guard, and mouse/drag UX (#26)
                 assert_cond(
                     studio.read(cx).notation_view == tacet_engraving::NotationViewMode::Staff,
                     "default notation view must be Staff",
@@ -1411,11 +1468,131 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     studio.read(cx).notation_view == tacet_engraving::NotationViewMode::Jianpu,
                     "first CycleNotationViewAction must switch to Jianpu",
                 );
-                let eng_jianpu = studio.update(cx, |s, _| s.ensure_engraved(1200.0));
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 14 enter jianpu error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            // 14a. Pure Jianpu view: live paper fit + 2D audit + click/drag/right-click/double-click/Option-click + rest hover guard
+            cx.update(|window, cx| {
+                assert_systems_fit_inside_paper(&studio, window, cx, "stage14-jianpu");
+                let vp_w: f32 = window.viewport_size().width.into();
+                let eng_jianpu = studio.update(cx, |s, _| s.ensure_engraved(vp_w));
                 assert_cond(
                     !eng_jianpu.systems.is_empty() && !eng_jianpu.systems[0].hit_regions.is_empty(),
                     "Jianpu view must produce systems and HitTargets",
                 );
+                let (px_per_sp, ev1_id, orig_pitch, orig_dur, orig_dots, orig_tie) = {
+                    let st = studio.read(cx);
+                    let ev1 = st.active_tab().document.parts[0].measures[0].voices[0].events[1];
+                    let ev = &st.active_tab().document.events[ev1];
+                    (
+                        st.px_per_sp,
+                        ev1,
+                        ev.kind
+                            .primary_pitch()
+                            .unwrap_or_else(|| fail("stage14-jianpu: expected pitched M1 event 1")),
+                        ev.duration,
+                        ev.dots,
+                        ev.tie_to_next,
+                    )
+                };
+                let ev1_rect = eng_jianpu.systems[0]
+                    .event_bounds(ev1_id)
+                    .unwrap_or_else(|| fail("stage14-jianpu: missing hit bounds for M1 event 1"));
+                let ev1_local = point(
+                    px((ev1_rect.x + ev1_rect.w * 0.5) * px_per_sp),
+                    px((ev1_rect.y + ev1_rect.h * 0.5) * px_per_sp),
+                );
+
+                // Left-click selects event 1, vertical drag transposes diatonically, single Undo restores exact pitch.
+                studio.update(cx, |s, cx| {
+                    s.handle_system_click(0, ev1_local, 1, false, false, window, cx);
+                });
+                assert_cond(
+                    studio.read(cx).active_tab().selection.event_idx == Some(1),
+                    "stage14-jianpu: left-clicking numeral must select event 1",
+                );
+                let drag_up_local = point(ev1_local.x, ev1_local.y - px(3.5 * px_per_sp));
+                studio.update(cx, |s, cx| {
+                    s.handle_system_mouse_move(drag_up_local, false, window, cx);
+                    s.active_drag = None;
+                });
+                let dragged_pitch = studio.read(cx).active_tab().document.events[ev1_id]
+                    .kind
+                    .primary_pitch()
+                    .unwrap_or_else(|| fail("stage14-jianpu: missing pitch after drag"));
+                assert_cond(
+                    dragged_pitch.diatonic_index() > orig_pitch.diatonic_index(),
+                    format!(
+                        "stage14-jianpu: upward drag must raise pitch above {orig_pitch}, got {dragged_pitch}"
+                    ),
+                );
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.events[ev1_id]
+                        .kind
+                        .primary_pitch()
+                        == Some(orig_pitch),
+                    "stage14-jianpu: single Undo must restore exact pre-drag pitch",
+                );
+
+                // Right-click cycles duration, double-click toggles dot, Option+Click toggles tie.
+                studio.update(cx, |s, cx| {
+                    s.handle_system_right_click(0, ev1_local, false, window, cx);
+                });
+                assert_cond(
+                    studio.read(cx).active_tab().document.events[ev1_id].duration != orig_dur,
+                    "stage14-jianpu: right-click on Jianpu numeral must cycle duration",
+                );
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+
+                studio.update(cx, |s, cx| {
+                    s.handle_system_click(0, ev1_local, 2, false, false, window, cx);
+                    s.active_drag = None;
+                });
+                assert_cond(
+                    studio.read(cx).active_tab().document.events[ev1_id].dots != orig_dots,
+                    "stage14-jianpu: double-click on Jianpu numeral must toggle augmentation dot",
+                );
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+
+                studio.update(cx, |s, cx| {
+                    s.handle_system_click(0, ev1_local, 1, true, false, window, cx);
+                    s.active_drag = None;
+                });
+                assert_cond(
+                    studio.read(cx).active_tab().document.events[ev1_id].tie_to_next != orig_tie,
+                    "stage14-jianpu: Option+Click on Jianpu numeral must toggle tie",
+                );
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+
+                // Hovering over a rest '0' in pure Jianpu must NEVER show a 5-line GhostNotePreview.
+                studio.update(cx, |s, cx| {
+                    s.handle_canvas_key_down(
+                        &KeyDownEvent {
+                            keystroke: Keystroke {
+                                modifiers: Modifiers::default(),
+                                key: "backspace".to_owned(),
+                                key_char: None,
+                            },
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    s.handle_system_hover(0, ev1_local, window, cx);
+                });
+                assert_cond(
+                    studio.read(cx).hover_ghost.is_none(),
+                    "stage14-jianpu: hovering over rest '0' in pure Jianpu must not show 5-line ghost notehead",
+                );
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+
+                // Cycle to Dual View and repaint.
                 dispatch_studio_action(
                     &studio,
                     &crate::studio::CycleNotationViewAction,
@@ -1426,11 +1603,60 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     studio.read(cx).notation_view == tacet_engraving::NotationViewMode::Dual,
                     "second CycleNotationViewAction must switch to Dual",
                 );
-                let eng_dual = studio.update(cx, |s, _| s.ensure_engraved(1200.0));
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 14 jianpu interaction error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+
+            // 14b. Dual View: live paper fit + 2D audit + clicking lower Jianpu strip selects matching event
+            cx.update(|window, cx| {
+                assert_systems_fit_inside_paper(&studio, window, cx, "stage14-dual");
+                let vp_w: f32 = window.viewport_size().width.into();
+                let eng_dual = studio.update(cx, |s, _| s.ensure_engraved(vp_w));
                 assert_cond(
                     !eng_dual.systems.is_empty() && !eng_dual.systems[0].beat_anchors.is_empty(),
                     "Dual view must produce systems and BeatAnchors",
                 );
+                let px_per_sp = studio.read(cx).px_per_sp;
+                let ev2_hits: Vec<tacet_engraving::RectSp> = eng_dual.systems[0]
+                    .hit_regions
+                    .iter()
+                    .filter_map(|(r, t)| match *t {
+                        tacet_engraving::HitTarget::Note {
+                            part_idx: 0,
+                            measure_idx: 0,
+                            event_idx: 2,
+                            ..
+                        } => Some(*r),
+                        _ => None,
+                    })
+                    .collect();
+                assert_cond(
+                    ev2_hits.len() >= 2,
+                    format!(
+                        "stage14-dual: expected both staff and lower Jianpu HitTargets for event 2, got {}",
+                        ev2_hits.len()
+                    ),
+                );
+                let lower_jianpu_rect = ev2_hits
+                    .into_iter()
+                    .max_by(|a, b| a.y.total_cmp(&b.y))
+                    .unwrap();
+                let lower_local = point(
+                    px((lower_jianpu_rect.x + lower_jianpu_rect.w * 0.5) * px_per_sp),
+                    px((lower_jianpu_rect.y + lower_jianpu_rect.h * 0.5) * px_per_sp),
+                );
+                studio.update(cx, |s, cx| {
+                    s.handle_system_click(0, lower_local, 1, false, false, window, cx);
+                    s.active_drag = None;
+                });
+                assert_cond(
+                    studio.read(cx).active_tab().selection.event_idx == Some(2),
+                    "stage14-dual: clicking lower Jianpu numeral strip must select event 2",
+                );
+
                 dispatch_studio_action(
                     &studio,
                     &crate::studio::CycleNotationViewAction,
@@ -1441,6 +1667,15 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     studio.read(cx).notation_view == tacet_engraving::NotationViewMode::Staff,
                     "third CycleNotationViewAction must wrap back to Staff",
                 );
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 14 dual interaction error: {e}")));
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+
+            cx.update(|window, cx| {
+                assert_systems_fit_inside_paper(&studio, window, cx, "stage14-back-to-staff");
 
                 // Stage 15: Per-part GM program assignment via Command Palette (#28)
                 studio.update(cx, |s, cx| {

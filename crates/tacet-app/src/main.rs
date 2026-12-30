@@ -164,6 +164,9 @@ fn main() -> anyhow::Result<()> {
     });
 
     app.run(move |cx: &mut App| {
+        let _ = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+            tacet_engraving::EMBEDDED_TEXT_TTF,
+        )]);
         bind_inline_input_keys(cx);
         bind_studio_keys(cx);
         cx.on_action(|_: &QuitApp, cx| cx.quit());

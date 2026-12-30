@@ -118,6 +118,7 @@ impl TextDialect for JianpuDialect {
                             text.push(' ');
                         }
                         let start = text.len();
+                        let mut emitted_partial_ties = false;
                         let head = match &tev.kind {
                             EventKind::Rest => "0".to_owned(),
                             EventKind::Note(note) => {
@@ -125,14 +126,15 @@ impl TextDialect for JianpuDialect {
                                     ctx.active_key.movable_do_from_pitch(note.pitch);
                                 format_jianpu_pitch(deg, oct_off, alter)
                             }
-                            EventKind::Chord(notes) => notes
-                                .first()
-                                .map(|n| {
-                                    let (deg, oct_off, alter) =
-                                        ctx.active_key.movable_do_from_pitch(n.pitch);
-                                    format_jianpu_pitch(deg, oct_off, alter)
-                                })
-                                .unwrap_or_else(|| "0".to_owned()),
+                            EventKind::Chord(notes) => {
+                                let (h, partial) = format_jianpu_chord_head(
+                                    notes,
+                                    ctx.active_key,
+                                    !tev.tie_to_next,
+                                );
+                                emitted_partial_ties = partial;
+                                h
+                            }
                         };
                         text.push_str(&head);
                         match t_denom {
@@ -141,8 +143,20 @@ impl TextDialect for JianpuDialect {
                             32 => text.push_str("=="),
                             _ => {}
                         }
-                        if tev.tie_to_next {
+                        let all_tied = tev.tie_to_next
+                            || matches!(
+                                &tev.kind,
+                                EventKind::Chord(ns)
+                                    if !ns.is_empty() && ns.iter().all(|n| n.tie_to_next)
+                            );
+                        if all_tied && !emitted_partial_ties {
                             text.push('~');
+                        }
+                        match tev.slur {
+                            SlurRole::None => {}
+                            SlurRole::Start => text.push('('),
+                            SlurRole::End => text.push(')'),
+                            SlurRole::StartAndEnd => text.push_str("()"),
                         }
                         let end_b = text.len();
                         token_anchors.push((start..end_b, tid));
@@ -159,6 +173,7 @@ impl TextDialect for JianpuDialect {
             }
             let start = text.len();
 
+            let mut emitted_partial_ties = false;
             let head = match &ev.kind {
                 EventKind::Rest => "0".to_owned(),
                 EventKind::Note(note) => {
@@ -166,16 +181,10 @@ impl TextDialect for JianpuDialect {
                     format_jianpu_pitch(deg, oct_off, alter)
                 }
                 EventKind::Chord(notes) => {
-                    let mut inner = String::from('<');
-                    for (idx, n) in notes.iter().enumerate() {
-                        if idx > 0 {
-                            inner.push(' ');
-                        }
-                        let (deg, oct_off, alter) = ctx.active_key.movable_do_from_pitch(n.pitch);
-                        inner.push_str(&format_jianpu_pitch(deg, oct_off, alter));
-                    }
-                    inner.push('>');
-                    inner
+                    let (h, partial) =
+                        format_jianpu_chord_head(notes, ctx.active_key, !ev.tie_to_next);
+                    emitted_partial_ties = partial;
+                    h
                 }
             };
 
@@ -228,7 +237,12 @@ impl TextDialect for JianpuDialect {
                 }
             }
 
-            if ev.tie_to_next {
+            let all_tied = ev.tie_to_next
+                || matches!(
+                    &ev.kind,
+                    EventKind::Chord(ns) if !ns.is_empty() && ns.iter().all(|n| n.tie_to_next)
+                );
+            if all_tied && !emitted_partial_ties {
                 text.push('~');
             }
             match ev.slur {
@@ -358,6 +372,15 @@ impl TextDialect for JianpuDialect {
                             .unwrap_or(0);
                         if after_dash.contains('~') {
                             last.tie_to_next = true;
+                            match &mut last.kind {
+                                EventKind::Rest => {}
+                                EventKind::Note(n) => n.tie_to_next = true,
+                                EventKind::Chord(notes) => {
+                                    for n in notes {
+                                        n.tie_to_next = true;
+                                    }
+                                }
+                            }
                         }
                         if after_dash.contains("()") {
                             last.slur = SlurRole::StartAndEnd;
@@ -426,6 +449,29 @@ impl TextDialect for JianpuDialect {
             diagnostics,
         }
     }
+}
+
+fn format_jianpu_chord_head(
+    notes: &[NoteData],
+    key: tacet_ir::KeySignature,
+    allow_partial_ties: bool,
+) -> (String, bool) {
+    let all_tied = !notes.is_empty() && notes.iter().all(|n| n.tie_to_next);
+    let any_tied = notes.iter().any(|n| n.tie_to_next);
+    let emit_partial = allow_partial_ties && any_tied && !all_tied;
+    let mut inner = String::from('<');
+    for (idx, n) in notes.iter().enumerate() {
+        if idx > 0 {
+            inner.push(' ');
+        }
+        let (deg, oct_off, alter) = key.movable_do_from_pitch(n.pitch);
+        inner.push_str(&format_jianpu_pitch(deg, oct_off, alter));
+        if emit_partial && n.tie_to_next {
+            inner.push('~');
+        }
+    }
+    inner.push('>');
+    (inner, emit_partial)
 }
 
 fn format_jianpu_pitch(degree: u8, oct_offset: i8, alter: i8) -> String {
@@ -532,6 +578,12 @@ fn parse_jianpu_event(
         let mut chord_notes = Vec::new();
         for part in inner.split_whitespace() {
             let mut ps = part;
+            let note_tied = if let Some(st) = ps.strip_suffix('~') {
+                ps = st;
+                true
+            } else {
+                false
+            };
             let mut chromatic_alter: i8 = 0;
             if let Some(r) = ps.strip_prefix("##") {
                 chromatic_alter = 2;
@@ -573,7 +625,7 @@ fn parse_jianpu_event(
             let pitch = ctx
                 .active_key
                 .pitch_from_movable_do(deg, oct_off, chromatic_alter);
-            chord_notes.push(NoteData::with_tie(pitch, tie_to_next));
+            chord_notes.push(NoteData::with_tie(pitch, tie_to_next || note_tied));
         }
         if chord_notes.is_empty() {
             return Err(DiagnosticKind::EmptyChord);
@@ -593,11 +645,12 @@ fn parse_jianpu_event(
                 }
             }
         }
+        let full_tie = tie_to_next || chord_notes.iter().all(|n| n.tie_to_next);
         return Ok(DraftEvent {
             duration: duration_from_denom_and_dots(denom, dots),
             dots,
             kind: EventKind::Chord(chord_notes),
-            tie_to_next,
+            tie_to_next: full_tie,
             slur,
             articulations: None,
             ornaments: None,

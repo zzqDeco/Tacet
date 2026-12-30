@@ -11,6 +11,182 @@ const PETALUMA_JSON: &str = include_str!("../../../assets/metadata/petaluma_meta
 const BRAVURA_OTF: &[u8] = include_bytes!("../../../assets/fonts/Bravura.otf");
 const PETALUMA_OTF: &[u8] = include_bytes!("../../../assets/fonts/Petaluma.otf");
 
+/// Public-Domain `Tuffy.ttf` bundled for exact OpenType `ttf-parser` text measurement,
+/// optical Jianpu numeral centering, GPUI fallback registration, and cross-platform Golden PNGs.
+pub const EMBEDDED_TEXT_TTF: &[u8] = include_bytes!("../../../assets/fonts/Tuffy.ttf");
+
+struct EmbeddedTextMetrics {
+    units_per_em: f32,
+    ascii_advance_em: [f32; 128],
+    /// Per-ASCII ink bounding box `(x_min, y_min, x_max, y_max)` in OpenType `+Y`-up em units.
+    ascii_bbox_em: [Option<(f32, f32, f32, f32)>; 128],
+}
+
+static EMBEDDED_TEXT_METRICS: OnceLock<EmbeddedTextMetrics> = OnceLock::new();
+
+fn embedded_text_metrics() -> &'static EmbeddedTextMetrics {
+    EMBEDDED_TEXT_METRICS.get_or_init(|| {
+        let mut advance_em = [0.55f32; 128];
+        let mut bbox_em = [None; 128];
+        let mut units_per_em = 2048.0f32;
+        if let Ok(face) = ttf_parser::Face::parse(EMBEDDED_TEXT_TTF, 0) {
+            units_per_em = f32::from(face.units_per_em()).max(1.0);
+            for code in 0u8..128u8 {
+                let ch = code as char;
+                if let Some(gid) = face.glyph_index(ch) {
+                    if let Some(adv) = face.glyph_hor_advance(gid) {
+                        advance_em[code as usize] = f32::from(adv) / units_per_em;
+                    }
+                    if let Some(bb) = face.glyph_bounding_box(gid) {
+                        bbox_em[code as usize] = Some((
+                            f32::from(bb.x_min) / units_per_em,
+                            f32::from(bb.y_min) / units_per_em,
+                            f32::from(bb.x_max) / units_per_em,
+                            f32::from(bb.y_max) / units_per_em,
+                        ));
+                    }
+                }
+            }
+        }
+        EmbeddedTextMetrics {
+            units_per_em,
+            ascii_advance_em: advance_em,
+            ascii_bbox_em: bbox_em,
+        }
+    })
+}
+
+fn is_cjk_wide_char(ch: char) -> bool {
+    let cp = ch as u32;
+    (0x2E80..=0x9FFF).contains(&cp)
+        || (0xAC00..=0xD7AF).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0xFF00..=0xFFEF).contains(&cp)
+}
+
+/// Computes horizontal advance width in `StaffSpaces` using exact OpenType `hmtx` metrics from
+/// `EMBEDDED_TEXT_TTF` (with CJK wide-character fallback).
+pub fn measure_embedded_text_advance_sp(text: &str, size_sp: f32) -> f32 {
+    let m = embedded_text_metrics();
+    let mut adv = 0.0f32;
+    for ch in text.chars() {
+        let code = ch as u32;
+        if code < 128 {
+            adv += m.ascii_advance_em[code as usize] * size_sp;
+        } else if is_cjk_wide_char(ch) {
+            adv += 1.0 * size_sp;
+        } else {
+            adv += 0.56 * size_sp;
+        }
+    }
+    adv.max(0.35)
+}
+
+/// Computes the exact OpenType ink bounding box in `StaffSpaces` for `text` at baseline `pos_sp`
+/// using `ttf-parser` glyph bounding boxes from `EMBEDDED_TEXT_TTF` (plus italic overhang & bold
+/// stroke expansion, and square ink fallback for CJK ideographs).
+pub fn measure_embedded_text_bbox_sp(
+    text: &str,
+    pos_sp: PointSp,
+    size_sp: f32,
+    bold: bool,
+    italic: bool,
+) -> RectSp {
+    let m = embedded_text_metrics();
+    let mut pen_x = pos_sp.x;
+    let mut min_x = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut min_y = f32::MAX;
+    let mut max_y = f32::MIN;
+
+    for ch in text.chars() {
+        let code = ch as u32;
+        if code < 128 {
+            let idx = code as usize;
+            let adv = m.ascii_advance_em[idx] * size_sp;
+            if let Some((x0, y0, x1, y1)) = m.ascii_bbox_em[idx] {
+                let gx0 = pen_x + x0 * size_sp;
+                let gx1 = pen_x + x1 * size_sp;
+                let gy0 = pos_sp.y - y1 * size_sp;
+                let gy1 = pos_sp.y - y0 * size_sp;
+                min_x = min_x.min(gx0);
+                max_x = max_x.max(gx1);
+                min_y = min_y.min(gy0);
+                max_y = max_y.max(gy1);
+            }
+            pen_x += adv;
+        } else if !ch.is_whitespace() {
+            let adv = if is_cjk_wide_char(ch) {
+                1.0 * size_sp
+            } else {
+                0.56 * size_sp
+            };
+            min_x = min_x.min(pen_x);
+            max_x = max_x.max(pen_x + adv);
+            min_y = min_y.min(pos_sp.y - 0.82 * size_sp);
+            max_y = max_y.max(pos_sp.y + 0.16 * size_sp);
+            pen_x += adv;
+        } else {
+            pen_x += 0.30 * size_sp;
+        }
+    }
+
+    if min_x > max_x || min_y > max_y {
+        return RectSp::new(pos_sp.x, pos_sp.y - size_sp * 0.75, 0.35, size_sp * 0.9);
+    }
+
+    let h = (max_y - min_y).max(0.15);
+    if italic {
+        max_x += 0.14 * h;
+    }
+    if bold {
+        min_x -= 0.015 * size_sp;
+        max_x += 0.015 * size_sp;
+    }
+    RectSp::new(min_x, min_y, (max_x - min_x).max(0.20), h)
+}
+
+/// Returns the optical ink center X ratio `(0.0..1.0)` relative to horizontal advance for an ASCII
+/// digit `'0'..='9'` in `EMBEDDED_TEXT_TTF`, so Jianpu octave dots center on true ink geometry.
+pub fn digit_optical_center_ratio(digit: char) -> f32 {
+    if !digit.is_ascii_digit() {
+        return 0.5;
+    }
+    let m = embedded_text_metrics();
+    let idx = digit as usize;
+    let adv = m.ascii_advance_em[idx];
+    if adv <= 1e-4 {
+        return 0.5;
+    }
+    match m.ascii_bbox_em[idx] {
+        Some((x0, _, x1, _)) => (((x0 + x1) * 0.5) / adv).clamp(0.38, 0.62),
+        None => 0.5,
+    }
+}
+
+/// Extracts exact cubic-elevated OpenType vector outlines in `StaffSpaces` from `EMBEDDED_TEXT_TTF`
+/// for pure-ASCII text (e.g., Jianpu numerals `"0".."7"`, `"#4"`, `"1 = C"`).
+pub fn outline_embedded_text_glyphs(
+    text: &str,
+    pos_sp: PointSp,
+    size_sp: f32,
+) -> Option<Vec<PathCmdSp>> {
+    let m = embedded_text_metrics();
+    let face = ttf_parser::Face::parse(EMBEDDED_TEXT_TTF, 0).ok()?;
+    let factor = size_sp / m.units_per_em;
+    let mut pen_x = pos_sp.x;
+    let mut out = Vec::new();
+    for ch in text.chars() {
+        let gid = face.glyph_index(ch)?;
+        let mut builder = SmuflOutlineBuilder::new(PointSp::new(pen_x, pos_sp.y), factor);
+        let _ = face.outline_glyph(gid, &mut builder);
+        out.extend(builder.commands);
+        let adv = f32::from(face.glyph_hor_advance(gid).unwrap_or(1000)) * factor;
+        pen_x += adv;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 static BRAVURA_META: OnceLock<Metadata> = OnceLock::new();
 static PETALUMA_META: OnceLock<Metadata> = OnceLock::new();
 

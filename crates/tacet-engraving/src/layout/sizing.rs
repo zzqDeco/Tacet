@@ -418,7 +418,7 @@ pub(super) fn staff_pos_to_y(staff_top_y: f32, staff_pos: i32) -> f32 {
     staff_top_y + (8 - staff_pos) as f32 * 0.5
 }
 
-pub(super) fn primitive_y_extents(theme: MusicFontTheme, prim: &DrawPrimitive) -> (f32, f32) {
+pub(crate) fn primitive_y_extents(theme: MusicFontTheme, prim: &DrawPrimitive) -> (f32, f32) {
     match prim {
         DrawPrimitive::Rect { rect_sp, .. } => (rect_sp.y, rect_sp.y + rect_sp.h),
         DrawPrimitive::FilledPath { commands, .. } => {
@@ -462,7 +462,7 @@ pub(super) fn primitive_y_extents(theme: MusicFontTheme, prim: &DrawPrimitive) -
     }
 }
 
-pub(super) fn shift_primitive_y(prim: &mut DrawPrimitive, dy: f32) {
+pub(crate) fn shift_primitive_y(prim: &mut DrawPrimitive, dy: f32) {
     match prim {
         DrawPrimitive::Rect { rect_sp, .. } => rect_sp.y += dy,
         DrawPrimitive::FilledPath { commands, .. } => {
@@ -483,19 +483,19 @@ pub(super) fn shift_primitive_y(prim: &mut DrawPrimitive, dy: f32) {
     }
 }
 
-pub(super) fn shift_rect_y(r: RectSp, dy: f32) -> RectSp {
+pub(crate) fn shift_rect_y(r: RectSp, dy: f32) -> RectSp {
     RectSp::new(r.x, r.y + dy, r.w, r.h)
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct MeasureXLayout {
-    pub(super) m_idx: usize,
-    pub(super) x_start: f32,
-    pub(super) x_end: f32,
-    pub(super) measure_w: f32,
-    pub(super) attr_w: f32,
-    pub(super) content_start_x: f32,
-    pub(super) rep_start: bool,
-    pub(super) rep_end: bool,
-    pub(super) rep_volta: Option<u8>,
+pub(crate) struct MeasureXLayout {
+    pub(crate) m_idx: usize,
+    pub(crate) x_start: f32,
+    pub(crate) x_end: f32,
+    pub(crate) measure_w: f32,
+    pub(crate) attr_w: f32,
+    pub(crate) content_start_x: f32,
+    pub(crate) rep_start: bool,
+    pub(crate) rep_end: bool,
+    pub(crate) rep_volta: Option<u8>,
 }

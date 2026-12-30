@@ -14,10 +14,14 @@ use tacet_ir::{
     Pitch, ScoreDocument, ScoreMetadata, SlurRole, TimeSignature, TimedEvent,
 };
 
-use crate::fonts::smufl_glyph_bbox;
+use crate::fonts::{
+    digit_optical_center_ratio, measure_embedded_text_advance_sp, smufl_glyph_bbox,
+};
 use crate::layout::estimate_text_width_sp;
 use crate::pagination::EngravedPage;
-use crate::types::{ColorRole, DrawPrimitive, EngravedScore, MusicFontTheme, PathCmdSp, RectSp};
+use crate::types::{
+    ColorRole, DrawPrimitive, EngravedScore, HitTarget, MusicFontTheme, PathCmdSp, PointSp, RectSp,
+};
 
 /// One visual or geometric engraving defect detected by `audit_engraved_score`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +72,25 @@ fn path_bbox(commands: &[PathCmdSp]) -> Option<RectSp> {
         .then(|| RectSp::new(min_x, min_y, max_x - min_x, max_y - min_y))
 }
 
-fn primitive_bbox(theme: MusicFontTheme, prim: &DrawPrimitive) -> Option<RectSp> {
+fn default_text_bbox_sp(
+    text: &str,
+    pos_sp: PointSp,
+    size_sp: f32,
+    _bold: bool,
+    _italic: bool,
+) -> RectSp {
+    let w = estimate_text_width_sp(text, size_sp).max(0.35);
+    RectSp::new(pos_sp.x, pos_sp.y - size_sp * 0.85, w, size_sp * 1.1)
+}
+
+fn primitive_bbox_with<F>(
+    theme: MusicFontTheme,
+    prim: &DrawPrimitive,
+    measure_text: &mut F,
+) -> Option<RectSp>
+where
+    F: FnMut(&str, PointSp, f32, bool, bool) -> RectSp,
+{
     match prim {
         DrawPrimitive::Rect { rect_sp, .. } => Some(*rect_sp),
         DrawPrimitive::FilledPath { commands, .. } => path_bbox(commands),
@@ -82,16 +104,10 @@ fn primitive_bbox(theme: MusicFontTheme, prim: &DrawPrimitive) -> Option<RectSp>
             pos_sp,
             text,
             size_sp,
+            bold,
+            italic,
             ..
-        } => {
-            let w = estimate_text_width_sp(text, *size_sp).max(0.35);
-            Some(RectSp::new(
-                pos_sp.x,
-                pos_sp.y - size_sp * 0.85,
-                w,
-                size_sp * 1.1,
-            ))
-        }
+        } => Some(measure_text(text, *pos_sp, *size_sp, *bold, *italic)),
     }
 }
 
@@ -134,6 +150,20 @@ fn is_clef_glyph(g: Glyph) -> bool {
 /// Audits every system of `score` against strict geometric containment, non-collision,
 /// chord/accidental legibility, and mid-system attribute completeness invariants.
 pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<VisualViolation> {
+    audit_engraved_score_with_measurer(doc, score, default_text_bbox_sp)
+}
+
+/// Same as `audit_engraved_score`, but measures every `TextLabel` through caller-supplied
+/// `measure_text(text, pos_sp, size_sp, bold, italic) -> RectSp` (e.g. `ttf-parser` OpenType
+/// glyph bounding boxes or live OS CoreText/DirectWrite `TextSystem::shape_line` metrics).
+pub fn audit_engraved_score_with_measurer<F>(
+    doc: &ScoreDocument,
+    score: &EngravedScore,
+    mut measure_text: F,
+) -> Vec<VisualViolation>
+where
+    F: FnMut(&str, PointSp, f32, bool, bool) -> RectSp,
+{
     let mut violations = Vec::new();
     let theme = score.font_theme;
 
@@ -156,7 +186,7 @@ pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<V
         }
 
         for prim in &sys.primitives {
-            let Some(bb) = primitive_bbox(theme, prim) else {
+            let Some(bb) = primitive_bbox_with(theme, prim, &mut measure_text) else {
                 continue;
             };
 
@@ -288,21 +318,23 @@ pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<V
         }
 
         // 4. FermataAbove must float strictly outside every 5-line staff band `[sy, sy + 4.0]`
-        //    and never collide with stems/noteheads.
+        //    (when five-line staves exist) and never collide with stems/noteheads.
         for fbb in &fermata_boxes {
-            for &sy in part_staff_tops.values() {
-                if fbb.y + fbb.h > sy + 0.05 && fbb.y < sy + 4.0 {
-                    violations.push(VisualViolation {
-                        system_idx: sys.system_idx,
-                        kind: "fermata_inside_staff",
-                        detail: format!(
-                            "Fermata ({:.2}..{:.2}) enters staff band ({:.2}..{:.2})",
-                            fbb.y,
-                            fbb.y + fbb.h,
-                            sy,
-                            sy + 4.0
-                        ),
-                    });
+            if !staff_line_ys.is_empty() {
+                for &sy in part_staff_tops.values() {
+                    if fbb.y + fbb.h > sy + 0.05 && fbb.y < sy + 4.0 {
+                        violations.push(VisualViolation {
+                            system_idx: sys.system_idx,
+                            kind: "fermata_inside_staff",
+                            detail: format!(
+                                "Fermata ({:.2}..{:.2}) enters staff band ({:.2}..{:.2})",
+                                fbb.y,
+                                fbb.y + fbb.h,
+                                sy,
+                                sy + 4.0
+                            ),
+                        });
+                    }
                 }
             }
             for (ikind, ibb) in &ink_boxes {
@@ -415,6 +447,18 @@ pub fn audit_engraved_score(doc: &ScoreDocument, score: &EngravedScore) -> Vec<V
 
 /// Audits every paginated A4 / US Letter sheet.
 pub fn audit_paginated_score(doc: &ScoreDocument, pages: &[EngravedPage]) -> Vec<VisualViolation> {
+    audit_paginated_score_with_measurer(doc, pages, default_text_bbox_sp)
+}
+
+/// Same as `audit_paginated_score`, measuring `TextLabel`s through caller-supplied `measure_text`.
+pub fn audit_paginated_score_with_measurer<F>(
+    doc: &ScoreDocument,
+    pages: &[EngravedPage],
+    mut measure_text: F,
+) -> Vec<VisualViolation>
+where
+    F: FnMut(&str, PointSp, f32, bool, bool) -> RectSp,
+{
     let mut all = Vec::new();
     for page in pages {
         let synthetic = EngravedScore {
@@ -425,9 +469,276 @@ pub fn audit_paginated_score(doc: &ScoreDocument, pages: &[EngravedPage]) -> Vec
             systems: page.systems.iter().map(|(_, s)| s.clone()).collect(),
             total_quarter_beats: 0.0,
         };
-        all.extend(audit_engraved_score(doc, &synthetic));
+        all.extend(audit_engraved_score_with_measurer(
+            doc,
+            &synthetic,
+            &mut measure_text,
+        ));
     }
     all
+}
+
+fn parse_jianpu_degree_text(text: &str) -> Option<(char, bool)> {
+    let s = text.trim();
+    if s.is_empty() || s.contains('=') || s.contains('.') || s.contains(' ') {
+        return None;
+    }
+    let rest = s
+        .strip_prefix("##")
+        .or_else(|| s.strip_prefix("bb"))
+        .or_else(|| s.strip_prefix('#'))
+        .or_else(|| s.strip_prefix('b'))
+        .unwrap_or(s);
+    let mut chars = rest.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    match ch {
+        '0' => Some(('0', true)),
+        '1'..='7' => Some((ch, false)),
+        _ => None,
+    }
+}
+
+/// Audits quantitative Jianpu typographic aesthetics invariants:
+/// 1. Optical octave-dot centering precision (`|dot_cx - digit_optical_cx| <= 0.045 sp`);
+/// 2. Intra-measure baseline zero-jitter (`max_y - min_y <= 0.001 sp`);
+/// 3. Rhythmic spacing monotonicity (long notes never squeezed tighter than adjacent short notes);
+/// 4. Right-barline breathing clearance inside every measure frame.
+pub fn audit_typographic_aesthetics(
+    doc: &ScoreDocument,
+    score: &EngravedScore,
+) -> Vec<VisualViolation> {
+    let mut violations = Vec::new();
+
+    for sys in &score.systems {
+        let has_five_line_staves = sys.primitives.iter().any(|p| {
+            matches!(
+                p,
+                DrawPrimitive::Rect {
+                    role: ColorRole::StaffLine,
+                    rect_sp,
+                    ..
+                } if rect_sp.w > 4.0
+            )
+        });
+        if has_five_line_staves {
+            continue;
+        }
+
+        // Collect pitched Jianpu numeral labels (`"1".."7"`, `"#4"`, `"b7"`, etc.) and circular dots.
+        struct DegreeLabel {
+            pos_sp: PointSp,
+            size_sp: f32,
+            deg_ch: char,
+            is_rest: bool,
+            opt_cx: f32,
+            top_y: f32,
+            bot_y: f32,
+        }
+        let mut degree_labels: Vec<DegreeLabel> = Vec::new();
+        let mut circle_dots: Vec<(f32, f32)> = Vec::new();
+
+        for prim in &sys.primitives {
+            match prim {
+                DrawPrimitive::TextLabel {
+                    pos_sp,
+                    text,
+                    size_sp,
+                    role: ColorRole::Ink,
+                    bold: false,
+                    italic: false,
+                } if *size_sp >= 0.95 => {
+                    if let Some((deg_ch, is_rest)) = parse_jianpu_degree_text(text) {
+                        let lw = estimate_text_width_sp(text, *size_sp)
+                            .max(measure_embedded_text_advance_sp(text, *size_sp))
+                            .max(0.35);
+                        let deg_buf = [deg_ch as u8];
+                        let deg_str = std::str::from_utf8(&deg_buf).unwrap_or("5");
+                        let dw = estimate_text_width_sp(deg_str, *size_sp)
+                            .max(measure_embedded_text_advance_sp(deg_str, *size_sp))
+                            .max(0.35);
+                        let acc_w = (lw - dw).max(0.0);
+                        let opt_r = if is_rest {
+                            0.5
+                        } else {
+                            digit_optical_center_ratio(deg_ch)
+                        };
+                        let opt_cx = pos_sp.x + acc_w + dw * opt_r;
+                        degree_labels.push(DegreeLabel {
+                            pos_sp: *pos_sp,
+                            size_sp: *size_sp,
+                            deg_ch,
+                            is_rest,
+                            opt_cx,
+                            top_y: pos_sp.y - 0.85 * size_sp,
+                            bot_y: pos_sp.y + 0.25 * size_sp,
+                        });
+                    }
+                }
+                DrawPrimitive::FilledPath {
+                    commands,
+                    role: ColorRole::Ink,
+                    ..
+                } if commands.len() == 6 => {
+                    if let Some(bb) = path_bbox(commands) {
+                        if (0.12..=0.25).contains(&bb.w) && (bb.w - bb.h).abs() < 0.03 {
+                            circle_dots.push((bb.x + bb.w * 0.5, bb.y + bb.h * 0.5));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 1. Optical octave-dot centering precision.
+        for &(dot_cx, dot_cy) in &circle_dots {
+            let mut best: Option<(f32, &DegreeLabel)> = None;
+            for lbl in &degree_labels {
+                if lbl.is_rest {
+                    continue;
+                }
+                let dx = (dot_cx - lbl.opt_cx).abs();
+                if dx > 0.30 {
+                    continue;
+                }
+                let vert_dist = if dot_cy < lbl.top_y {
+                    lbl.top_y - dot_cy
+                } else if dot_cy > lbl.bot_y {
+                    dot_cy - lbl.bot_y
+                } else {
+                    continue; // side augmentation dot, not an octave dot
+                };
+                if vert_dist <= 2.2 && best.map(|(d, _)| vert_dist < d).unwrap_or(true) {
+                    best = Some((vert_dist, lbl));
+                }
+            }
+            if let Some((_, lbl)) = best {
+                let err = (dot_cx - lbl.opt_cx).abs();
+                if err > 0.045 {
+                    violations.push(VisualViolation {
+                        system_idx: sys.system_idx,
+                        kind: "octave_dot_off_center",
+                        detail: format!(
+                            "octave dot at ({dot_cx:.3},{dot_cy:.3}) drifts {err:.3}sp from optical center {:.3} of '{}' (size {:.2})",
+                            lbl.opt_cx, lbl.deg_ch, lbl.size_sp
+                        ),
+                    });
+                }
+            }
+        }
+
+        // 2. Intra-measure baseline zero-jitter & 4. Right-barline breathing clearance.
+        for frame in &sys.measure_frames {
+            let Some(measure) = doc
+                .parts
+                .get(frame.part_idx)
+                .and_then(|p| p.measures.get(frame.measure_idx))
+            else {
+                continue;
+            };
+            let single_voice = measure.voices.len() <= 1;
+            let expected_baseline = frame.staff_top_y_sp + 1.2;
+            if single_voice {
+                let mut min_y = f32::MAX;
+                let mut max_y = f32::MIN;
+                for lbl in &degree_labels {
+                    if lbl.pos_sp.x >= frame.bounds_sp.x
+                        && lbl.pos_sp.x <= frame.bounds_sp.x + frame.bounds_sp.w
+                        && (lbl.pos_sp.y - expected_baseline).abs() <= 0.35
+                    {
+                        min_y = min_y.min(lbl.pos_sp.y);
+                        max_y = max_y.max(lbl.pos_sp.y);
+                    }
+                }
+                if min_y <= max_y && (max_y - min_y) > 1e-3 {
+                    violations.push(VisualViolation {
+                        system_idx: sys.system_idx,
+                        kind: "baseline_jitter",
+                        detail: format!(
+                            "part {} M{} baseline jitter {:.4}sp ({min_y:.3}..{max_y:.3})",
+                            frame.part_idx,
+                            frame.measure_idx + 1,
+                            max_y - min_y
+                        ),
+                    });
+                }
+            }
+
+            // 4. Right-barline breathing clearance for every note/rest hitbox in the measure.
+            let frame_right = frame.bounds_sp.x + frame.bounds_sp.w;
+            let mut note_centers: Vec<(usize, f32, EventId)> = Vec::new();
+            for (rect, target) in &sys.hit_regions {
+                if let HitTarget::Note {
+                    part_idx,
+                    measure_idx,
+                    voice_idx: 0,
+                    event_idx,
+                    event_id,
+                    ..
+                } = *target
+                {
+                    if part_idx == frame.part_idx && measure_idx == frame.measure_idx {
+                        let glyph_right = rect.x + rect.w - 0.15;
+                        if glyph_right > frame_right + 0.08 {
+                            violations.push(VisualViolation {
+                                system_idx: sys.system_idx,
+                                kind: "barline_crowding",
+                                detail: format!(
+                                    "part {part_idx} M{} ev {event_idx} right edge {glyph_right:.2} crowds barline {frame_right:.2}",
+                                    measure_idx + 1
+                                ),
+                            });
+                        }
+                        note_centers.push((event_idx, rect.x + rect.w * 0.5, event_id));
+                    }
+                }
+            }
+
+            // 3. Rhythmic spacing monotonicity on clean single-part, single-voice, lyric/grace-free bars.
+            if doc.parts.len() == 1
+                && single_voice
+                && measure.lyrics.is_empty()
+                && note_centers.len() >= 3
+            {
+                let has_grace = note_centers.iter().any(|(_, _, eid)| {
+                    doc.events
+                        .get(*eid)
+                        .is_some_and(|e| !e.grace_notes.is_empty())
+                });
+                if !has_grace {
+                    note_centers.sort_by_key(|(ei, _, _)| *ei);
+                    for w in note_centers.windows(3) {
+                        let (Some(e0), Some(e1)) = (doc.events.get(w[0].2), doc.events.get(w[1].2))
+                        else {
+                            continue;
+                        };
+                        if e0.duration >= e1.duration * Ratio::new(2, 1) {
+                            let dx0 = w[1].1 - w[0].1;
+                            let dx1 = w[2].1 - w[1].1;
+                            if dx0 + 0.20 < dx1 * 0.78 {
+                                violations.push(VisualViolation {
+                                    system_idx: sys.system_idx,
+                                    kind: "rhythmic_spacing_inversion",
+                                    detail: format!(
+                                        "M{} ev {} ({:?}, dx={dx0:.2}) squeezed tighter than shorter ev {} ({:?}, dx={dx1:.2})",
+                                        frame.measure_idx + 1,
+                                        w[0].0,
+                                        e0.duration,
+                                        w[1].0,
+                                        e1.duration
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    violations
 }
 
 /// Builds a comprehensive multi-part notation torture score combining every layout stress case:
