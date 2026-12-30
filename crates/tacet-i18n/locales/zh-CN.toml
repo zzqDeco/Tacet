@@ -61,7 +61,7 @@ cycle_repeat = "循环切换反复记号 (|: / :|)"
 toggle_volta_1 = "切换一房子 [1.]"
 toggle_volta_2 = "切换二房子 [2.]"
 toggle_lyrics = "内联歌词录入"
-cycle_clef = "切换谱号（高/低/中音）"
+cycle_clef = "切换谱号（高/低/中音/打击乐/六线谱）"
 add_staff_part = "新增声部 / 钢琴大谱表"
 remove_last_part = "移除最后一个声部"
 switch_voice = "切换同谱表声部 (V1 / V2)"
@@ -81,6 +81,7 @@ export_parts_pdf = "导出全部单声部分谱 (PDF)…"
 notation_view_staff = "谱面视图：五线谱"
 notation_view_jianpu = "谱面视图：简谱"
 notation_view_dual = "谱面视图：五线谱 + 简谱双谱"
+notation_view_staff_tab = "谱面视图：五线谱 + 吉他六线谱"
 part_view_full = "分谱视图：完整总谱"
 part_view_prefix = "分谱视图"
 toggle_concert_pitch = "实音总谱视图（移调乐器实音）"
@@ -118,6 +119,8 @@ templates = "示例模板"
 template_autumn = "秋叶练习曲 (Autumn Leaves)"
 template_ode = "欢乐颂 (Ode to Joy)"
 template_minuet = "G大调小步舞曲（双声部）"
+template_guitar_tab = "爱的罗曼史（吉他六线谱 TAB）"
+template_drum_groove = "摇滚与放克爵士鼓律动（打击乐谱）"
 untitled_composer = "作曲者"
 
 parts = "声部"
@@ -163,6 +166,8 @@ transpose_to_g = "整谱移调至G大调（1个升号）"
 mid_clef_treble = "设置中途谱号切换：高音谱号（当前小节）"
 mid_clef_bass = "设置中途谱号切换：低音谱号（当前小节）"
 mid_clef_alto = "设置中途谱号切换：中音谱号（当前小节）"
+mid_clef_percussion = "设置中途谱号切换：打击乐 / 爵士鼓谱号（当前小节）"
+mid_clef_tab = "设置中途谱号切换：吉他六线谱 TAB（当前小节）"
 mid_time_3_4 = "设置中途拍号切换：3/4 拍（当前小节）"
 mid_time_6_8 = "设置中途拍号切换：6/8 拍（当前小节）"
 mid_time_4_4 = "设置中途拍号切换：4/4 拍（当前小节）"
@@ -175,6 +180,7 @@ lyric_v4 = "编辑歌词：第 4 段"
 view_staff = "记谱视图：五线谱"
 view_jianpu = "记谱视图：简谱"
 view_dual = "记谱视图：五线谱 + 简谱同步双谱"
+view_staff_tab = "记谱视图：五线谱 + 吉他六线谱双谱"
 toggle_page_view = "切换 A4 打印分页预览"
 toggle_source_view = "切换全文映射文本视图"
 toggle_metronome = "切换节拍器滴答声"
@@ -209,6 +215,8 @@ dyn_fp = "表情力度：强后即弱 (fp)"
 lily = "LilyPond 相对"
 jianpu = "简谱 首调"
 fixed_do_wasm = "固定调简谱 (WASM)"
+guitar_tab_wasm = "吉他六线谱 TAB (WASM)"
+drum_grid_wasm = "爵士鼓网格 (WASM)"
 vim = "Vim 步进"
 theme_classic = "古典雕版 (Bravura)"
 theme_realbook = "爵士手写 (Petaluma)"
@@ -421,6 +429,8 @@ table = [
     ["[Cmaj7] / [Dm7]", "附着于该拍位置上方的爵士/流行和弦标记。"],
     ["3{1_ 2_ 3_} 与 |: :|", "连音符组、反复小节线与 [1. / [2. 房子标记。"],
     ["固定调 WASM 插件 (fixed-do-wasm)", "内置沙盒 WebAssembly 固定调数字谱插件（无论调号如何均 1=C..7=B）；自定义 .wasm/.wat 插件可放入 ~/Library/Application Support/Tacet/dialects/ 并在菜单栏「输入 -> 重新加载 WASM 插件」热加载。"],
+    ["吉他六线谱 TAB (guitar-tab-wasm)", "原生 6 弦吉他指板方言：使用 弦:品 记法（1:0..6:24）、+ 连接多弦和弦（6:0+5:2+4:2+3:1+2:0+1:0/2）与时值后缀（/1、/2、_、=、.、~），支持独立六线谱与五线谱 + 六线谱同步双谱。"],
+    ["爵士鼓网格 (drum-grid-wasm)", "打击乐声部（MIDI 通道 10 / ch 9）专用方言：支持 + 叠加多肢体击打（bd+cr_、sn+hh_、oh_、rd_、ht=、mt=、lt=），并由内置零分配实时架子鼓合成器直接发声（含踩镲开合消音）。"],
 ]
 code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
 
@@ -513,7 +523,7 @@ table = [
     ["⌘I", "原地编辑乐谱标题、作曲者与速度"],
     ["⇧⌘M / ⇧⌘⌫", "末尾新增小节 / 删除最后一个小节"],
     ["⌥⇧⌘P / ⌥⇧⌘⌫", "添加大谱表声部 / 移除末个谱表声部"],
-    ["⌃⌥C / ⌥V", "循环谱号（高/低/中音谱号，或直接点击谱号） / 切换第 1/2 声部"],
+    ["⌃⌥C / ⌥V", "循环谱号（高/低/中音/打击乐/六线谱，或直接点击谱号） / 切换第 1/2 声部"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "全选小节区间 / 复制 / 剪切 / 粘贴乐句（支持 Shift+点击与 Shift+←/→）"],
     ["⌘L", "在当前系统下方打开 / 关闭内联歌词输入条（中文自动逐字对齐）"],
     ["⌃⌥R / ⌃⌥1 / ⌃⌥2", "循环反复记号 / 切换 1 房子 / 切换 2 房子"],
@@ -557,5 +567,5 @@ table = [
 heading = "命令面板、双谱视图、分谱与 MIDI 出入 (v0.5–v0.6)"
 paragraphs = [
     "按 ⌘K（或在谱面画布按 /）打开可搜索命令面板，即可快速插入渐强渐弱记号、延音踏板、八度线 (8va/8vb)、倚音与装饰音（颤音、波音、回音、琶音、震音、滑音）、排练记号 ([A]/[B])、弱起小节、D.C./D.S./Fine/Coda、多段歌词、GM 音色与智能移调。",
-    "按 ⌥⌘J 在五线谱、原生简谱与双谱同步视图之间切换（画布、A4 打印预览、SVG 与 PDF 同步生效）；按 ⌥⌘E 在完整总谱与单声部分谱（自动合并多小节休止符）之间切换；在播放菜单中选择硬件 MIDI 输入、虚拟/硬件 MIDI 输出（对接 DAW）与实时 MIDI 录制 (⌥⌘R)。",
+    "按 ⌥⌘J 在五线谱、原生简谱、五线谱+简谱双谱与五线谱+吉他六线谱双谱之间切换（画布、A4 打印预览、SVG、PNG 与 PDF 同步生效）；按 ⌥⌘E 在完整总谱与单声部分谱（自动合并多小节休止符）之间切换；在播放菜单中选择硬件 MIDI 输入、虚拟/硬件 MIDI 输出（对接 DAW）与实时 MIDI 录制 (⌥⌘R)。",
 ]

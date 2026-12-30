@@ -14,6 +14,25 @@ use crate::inline_input::InlineInputEvent;
 use super::actions::*;
 use super::TacetStudio;
 
+fn step_drum_kit_pitch(pitch: tacet_ir::Pitch, delta: i32) -> tacet_ir::Pitch {
+    const DRUM_RING: &[u8] = &[44, 36, 41, 38, 45, 48, 51, 42, 49];
+    let midi = pitch.to_midi();
+    let cur_idx = DRUM_RING
+        .iter()
+        .position(|&m| m == midi)
+        .unwrap_or_else(|| {
+            DRUM_RING
+                .iter()
+                .enumerate()
+                .min_by_key(|&(_, &m)| (m as i32 - midi as i32).abs())
+                .map(|(i, _)| i)
+                .unwrap_or(1)
+        });
+    let next_idx =
+        (cur_idx as isize + delta as isize).clamp(0, (DRUM_RING.len() - 1) as isize) as usize;
+    tacet_ir::Pitch::from_midi_with_key(DRUM_RING[next_idx], KeySignature::new(0))
+}
+
 impl TacetStudio {
     // -------------------------------------------------------------------------
     // Direct Score Header Editing (Title, Composer, Tempo, Key, Meter)
@@ -1815,13 +1834,18 @@ impl TacetStudio {
                 };
                 let measure_id = measure.id;
                 let key = tab.document.effective_key(part_idx, m_idx);
+                let clef = tab.document.effective_clef(part_idx, m_idx);
                 for &ev_id in &voice.events {
                     let Some(ev) = tab.document.events.get(ev_id) else {
                         continue;
                     };
                     match &ev.kind {
                         EventKind::Note(note) => {
-                            let new_pitch = note.pitch.transpose_chromatic(semitones, key);
+                            let new_pitch = if clef == Clef::Percussion {
+                                step_drum_kit_pitch(note.pitch, semitones)
+                            } else {
+                                note.pitch.transpose_chromatic(semitones, key)
+                            };
                             if preview_pitch.is_none() {
                                 preview_pitch = Some(new_pitch);
                             }
@@ -1834,7 +1858,11 @@ impl TacetStudio {
                         }
                         EventKind::Chord(notes) => {
                             for (note_idx, note) in notes.iter().enumerate() {
-                                let new_pitch = note.pitch.transpose_chromatic(semitones, key);
+                                let new_pitch = if clef == Clef::Percussion {
+                                    step_drum_kit_pitch(note.pitch, semitones)
+                                } else {
+                                    note.pitch.transpose_chromatic(semitones, key)
+                                };
                                 if preview_pitch.is_none() {
                                     preview_pitch = Some(new_pitch);
                                 }
@@ -1881,6 +1909,9 @@ impl TacetStudio {
             let key = tab
                 .document
                 .effective_key(tab.selection.part_idx, tab.selection.measure_idx);
+            let clef = tab
+                .document
+                .effective_clef(tab.selection.part_idx, tab.selection.measure_idx);
             let Some(ev) = tab.document.events.get(ev_id) else {
                 return;
             };
@@ -1888,7 +1919,11 @@ impl TacetStudio {
             let mut preview_pitch = None;
             match &ev.kind {
                 EventKind::Note(note) => {
-                    let new_pitch = note.pitch.transpose_chromatic(semitones, key);
+                    let new_pitch = if clef == Clef::Percussion {
+                        step_drum_kit_pitch(note.pitch, semitones)
+                    } else {
+                        note.pitch.transpose_chromatic(semitones, key)
+                    };
                     preview_pitch = Some(new_pitch);
                     ops.push(ScoreOp::MutatePitch {
                         measure: measure_id,
@@ -1899,7 +1934,11 @@ impl TacetStudio {
                 }
                 EventKind::Chord(notes) => {
                     for (note_idx, note) in notes.iter().enumerate() {
-                        let new_pitch = note.pitch.transpose_chromatic(semitones, key);
+                        let new_pitch = if clef == Clef::Percussion {
+                            step_drum_kit_pitch(note.pitch, semitones)
+                        } else {
+                            note.pitch.transpose_chromatic(semitones, key)
+                        };
                         if preview_pitch.is_none() {
                             preview_pitch = Some(new_pitch);
                         }
@@ -2080,14 +2119,24 @@ impl TacetStudio {
                 };
                 let measure_id = measure.id;
                 let key = tab.document.effective_key(part_idx, m_idx);
+                let clef = tab.document.effective_clef(part_idx, m_idx);
                 for &ev_id in &voice.events {
                     let Some(ev) = tab.document.events.get(ev_id) else {
                         continue;
                     };
                     match &ev.kind {
                         tacet_ir::EventKind::Note(note) => {
-                            let new_pitch = if octaves != 0 {
+                            let new_pitch = if clef == Clef::Percussion {
+                                let delta = if octaves != 0 {
+                                    octaves as i32 * 2
+                                } else {
+                                    steps
+                                };
+                                step_drum_kit_pitch(note.pitch, delta)
+                            } else if octaves != 0 {
                                 note.pitch.transpose_octaves(octaves)
+                            } else if clef == Clef::Tab {
+                                note.pitch.transpose_chromatic(steps, key)
                             } else {
                                 note.pitch.transpose_diatonic(steps, key)
                             };
@@ -2103,8 +2152,17 @@ impl TacetStudio {
                         }
                         tacet_ir::EventKind::Chord(notes) => {
                             for (note_idx, note) in notes.iter().enumerate() {
-                                let new_pitch = if octaves != 0 {
+                                let new_pitch = if clef == Clef::Percussion {
+                                    let delta = if octaves != 0 {
+                                        octaves as i32 * 2
+                                    } else {
+                                        steps
+                                    };
+                                    step_drum_kit_pitch(note.pitch, delta)
+                                } else if octaves != 0 {
                                     note.pitch.transpose_octaves(octaves)
+                                } else if clef == Clef::Tab {
+                                    note.pitch.transpose_chromatic(steps, key)
                                 } else {
                                     note.pitch.transpose_diatonic(steps, key)
                                 };
@@ -2151,6 +2209,9 @@ impl TacetStudio {
             let key = tab
                 .document
                 .effective_key(tab.selection.part_idx, tab.selection.measure_idx);
+            let clef = tab
+                .document
+                .effective_clef(tab.selection.part_idx, tab.selection.measure_idx);
             let Some(ev) = tab.document.events.get(ev_id) else {
                 return;
             };
@@ -2158,8 +2219,17 @@ impl TacetStudio {
             let mut preview_pitch = None;
             match &ev.kind {
                 tacet_ir::EventKind::Note(note) => {
-                    let new_pitch = if octaves != 0 {
+                    let new_pitch = if clef == Clef::Percussion {
+                        let delta = if octaves != 0 {
+                            octaves as i32 * 2
+                        } else {
+                            steps
+                        };
+                        step_drum_kit_pitch(note.pitch, delta)
+                    } else if octaves != 0 {
                         note.pitch.transpose_octaves(octaves)
+                    } else if clef == Clef::Tab {
+                        note.pitch.transpose_chromatic(steps, key)
                     } else {
                         note.pitch.transpose_diatonic(steps, key)
                     };
@@ -2173,8 +2243,17 @@ impl TacetStudio {
                 }
                 tacet_ir::EventKind::Chord(notes) => {
                     for (note_idx, note) in notes.iter().enumerate() {
-                        let new_pitch = if octaves != 0 {
+                        let new_pitch = if clef == Clef::Percussion {
+                            let delta = if octaves != 0 {
+                                octaves as i32 * 2
+                            } else {
+                                steps
+                            };
+                            step_drum_kit_pitch(note.pitch, delta)
+                        } else if octaves != 0 {
                             note.pitch.transpose_octaves(octaves)
+                        } else if clef == Clef::Tab {
+                            note.pitch.transpose_chromatic(steps, key)
                         } else {
                             note.pitch.transpose_diatonic(steps, key)
                         };

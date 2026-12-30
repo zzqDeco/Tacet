@@ -61,7 +61,7 @@ cycle_repeat = "反復記号を切り替え (|: / :|)"
 toggle_volta_1 = "1 番括弧 [1.] の切り替え"
 toggle_volta_2 = "2 番括弧 [2.] の切り替え"
 toggle_lyrics = "インライン歌詞入力"
-cycle_clef = "音部記号を切り替え（ト/ヘ/ハ）"
+cycle_clef = "音部記号を切り替え（ト/ヘ/ハ/打楽器/TAB）"
 add_staff_part = "パート / 大譜表を追加"
 remove_last_part = "末尾のパートを削除"
 switch_voice = "声部を切り替え (V1 / V2)"
@@ -81,6 +81,7 @@ export_parts_pdf = "全パート譜を書き出し (PDF)…"
 notation_view_staff = "楽譜表示：五線譜"
 notation_view_jianpu = "楽譜表示：数字譜 (簡譜)"
 notation_view_dual = "楽譜表示：五線譜 + 数字譜"
+notation_view_staff_tab = "楽譜表示：五線譜 + ギター TAB"
 part_view_full = "パート表示：総譜"
 part_view_prefix = "パート表示"
 toggle_concert_pitch = "実音表記（コンサートピッチ）"
@@ -118,6 +119,8 @@ templates = "テンプレート"
 template_autumn = "枯葉エチュード (Autumn Leaves)"
 template_ode = "歓喜の歌 (Ode to Joy)"
 template_minuet = "ト長調メヌエット（2声部）"
+template_guitar_tab = "愛のロマンス（ギター TAB 譜）"
+template_drum_groove = "ロック＆ファンク・ドラムグルーヴ（打楽器）"
 untitled_composer = "作曲者"
 
 parts = "パート"
@@ -163,6 +166,8 @@ transpose_to_g = "スコアをト長調（♯1つ）へ移調"
 mid_clef_treble = "途中音部記号を変更：ト音記号（現在の小節）"
 mid_clef_bass = "途中音部記号を変更：ヘ音記号（現在の小節）"
 mid_clef_alto = "途中音部記号を変更：ハ音記号（現在の小節）"
+mid_clef_percussion = "途中音部記号を変更：打楽器・ドラム記号（現在の小節）"
+mid_clef_tab = "途中音部記号を変更：6弦ギター TAB 記号（現在の小節）"
 mid_time_3_4 = "途中拍子を変更：3/4 拍子（現在の小節）"
 mid_time_6_8 = "途中拍子を変更：6/8 拍子（現在の小節）"
 mid_time_4_4 = "途中拍子を変更：4/4 拍子（現在の小節）"
@@ -175,6 +180,7 @@ lyric_v4 = "歌詞を編集：4番"
 view_staff = "記譜表示：五線譜"
 view_jianpu = "記譜表示：数字譜（簡譜）"
 view_dual = "記譜表示：五線譜＋簡譜デュアル同期"
+view_staff_tab = "記譜表示：五線譜＋ギター TAB デュアル同期"
 toggle_page_view = "A4 印刷ページ表示を切替"
 toggle_source_view = "投影テキストソース表示を切替"
 toggle_metronome = "メトロノームクリックを切替"
@@ -209,6 +215,8 @@ dyn_fp = "強弱記号：フォルテピアノ (fp)"
 lily = "LilyPond 相対音高"
 jianpu = "移動ド数字譜"
 fixed_do_wasm = "固定ド数字譜 (WASM)"
+guitar_tab_wasm = "ギター TAB 譜 (WASM)"
+drum_grid_wasm = "ドラムグリッド (WASM)"
 vim = "Vim ステップ"
 theme_classic = "クラシック浄書 (Bravura)"
 theme_realbook = "ジャズ手書き (Petaluma)"
@@ -421,6 +429,8 @@ table = [
     ["[Cmaj7] / [Dm7]", "拍頭に配置するコードネーム。"],
     ["3{1_ 2_ 3_} と |: :|", "連符、反復記号、[1. / [2. 括弧。"],
     ["固定ド WASM (fixed-do-wasm)", "同梱サンドボックス WebAssembly 固定ドプラグイン（調号に関わらず 1=C..7=B）。独自の .wasm/.wat は ~/Library/Application Support/Tacet/dialects/ に配置してメニューから再読み込み可能。"],
+    ["ギター TAB (guitar-tab-wasm)", "6弦タブ譜用方言。弦:フレット記法（1:0..6:24）、+ 連結コード（6:0+5:2+4:2+3:1+2:0+1:0/2）、音価接尾辞（/1, /2, _, =, ., ~）に対応し、単独 TAB 譜と五線譜＋TAB 同期表示の両方で機能します。"],
+    ["ドラムグリッド (drum-grid-wasm)", "チャンネル 9 打楽器パート用方言。+ 連結の同時打撃（bd+cr_, sn+hh_, oh_, rd_, ht=, mt=, lt=）に対応し、ハイハットチョーク付きの内蔵リアルタイムドラム音源でそのまま再生できます。"],
 ]
 code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
 
@@ -513,7 +523,7 @@ table = [
     ["⌘I", "タイトル・作曲者・テンポをその場で編集"],
     ["⇧⌘M / ⇧⌘⌫", "末尾に小節を追加 / 末尾の小節を削除"],
     ["⌥⇧⌘P / ⌥⇧⌘⌫", "大譜表パート追加 / 末尾パート削除"],
-    ["⌃⌥C / ⌥V", "音部記号切替（ト音/ヘ音/ハ音、クリックでも可） / 声部 1–2 切替"],
+    ["⌃⌥C / ⌥V", "音部記号切替（ト音/ヘ音/ハ音/打楽器/TAB、クリックでも可） / 声部 1–2 切替"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "全小節選択 / コピー / 切り取り / 貼り付け（Shift+クリック / Shift+←→）"],
     ["⌘L", "インライン歌詞入力バー開閉（CJK は 1 文字ずつ自動配置）"],
     ["⌃⌥R / ⌃⌥1 / ⌃⌥2", "反復記号切替 / 1 番括弧 / 2 番括弧"],
@@ -557,5 +567,5 @@ table = [
 heading = "コマンドパレット・双譜表示・パート譜・MIDI 入出力 (v0.5–v0.6)"
 paragraphs = [
     "⌘K（またはキャンバス上で /）でコマンドパレットを開き、松葉記号、ペダル、オクターブ線、装飾音（トレモロ・グリッサンド含む）、リハーサルマーク、弱起、D.C./D.S./Coda、複数歌詞、GM 音色、スマート移調を素早く操作できます。",
-    "⌥⌘J で五線譜・数字譜（簡譜）・五線譜+数字譜の同期表示を切り替え、⌥⌘E で総譜と個別パート譜（連続休符の自動結合対応）を切り替えます。再生メニューから MIDI 入力・仮想/ハードウェア MIDI 出力・リアルタイム録音 (⌥⌘R) を利用できます。",
+    "⌥⌘J で五線譜・数字譜（簡譜）・五線譜＋簡譜・五線譜＋ギター TAB の同期表示を切り替え、⌥⌘E で総譜と個別パート譜（連続休符の自動結合対応）を切り替えます。再生メニューから MIDI 入力・仮想/ハードウェア MIDI 出力・リアルタイム録音 (⌥⌘R) を利用できます。",
 ]

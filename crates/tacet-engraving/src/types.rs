@@ -10,6 +10,7 @@ pub enum NotationViewMode {
     Staff,
     Jianpu,
     Dual,
+    StaffTab,
 }
 
 impl NotationViewMode {
@@ -17,7 +18,8 @@ impl NotationViewMode {
         match self {
             Self::Staff => Self::Jianpu,
             Self::Jianpu => Self::Dual,
-            Self::Dual => Self::Staff,
+            Self::Dual => Self::StaffTab,
+            Self::StaffTab => Self::Staff,
         }
     }
 
@@ -26,6 +28,7 @@ impl NotationViewMode {
             Self::Staff => "staff",
             Self::Jianpu => "jianpu",
             Self::Dual => "dual",
+            Self::StaffTab => "staff-tab",
         }
     }
 
@@ -33,6 +36,7 @@ impl NotationViewMode {
         match s {
             "jianpu" => Self::Jianpu,
             "dual" => Self::Dual,
+            "staff-tab" | "tab-dual" => Self::StaffTab,
             _ => Self::Staff,
         }
     }

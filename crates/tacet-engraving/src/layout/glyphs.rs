@@ -1,10 +1,10 @@
 use smufl::Glyph;
-use tacet_ir::{ArticulationSet, Clef, EventId, KeySignature, TimeSignature};
+use tacet_ir::{ArticulationSet, Clef, DrumHeadStyle, EventId, KeySignature, TimeSignature};
 
-use crate::fonts::{time_sig_digit_glyph, EngravingMetrics};
-use crate::types::{ColorRole, DrawPrimitive, PathCmdSp, PointSp, RectSp};
+use crate::fonts::{smufl_metadata, time_sig_digit_glyph, EngravingMetrics};
+use crate::types::{ColorRole, DrawPrimitive, MusicFontTheme, PathCmdSp, PointSp, RectSp};
 
-use super::sizing::{staff_pos_to_y, STAFF_HEIGHT_SP};
+use super::sizing::{staff_pos_to_y, STAFF_HEIGHT_SP, TAB_STAFF_HEIGHT_SP};
 
 /// Builds a tapered cubic-Bézier ribbon for musical ties and slurs (thick at midpoint, pointed at tips).
 pub(crate) fn build_tapered_arc(
@@ -112,16 +112,26 @@ pub(super) fn draw_clef(
     staff_top_y: f32,
     scale: f32,
 ) {
-    let (glyph, line_pos) = match clef {
-        Clef::Treble => (Glyph::GClef, 2),
-        Clef::Bass => (Glyph::FClef, 6),
-        Clef::Alto => (Glyph::CClef, 4),
+    let (glyph, y, eff_scale) = match clef {
+        Clef::Treble => (Glyph::GClef, staff_pos_to_y(staff_top_y, 2), scale),
+        Clef::Bass => (Glyph::FClef, staff_pos_to_y(staff_top_y, 6), scale),
+        Clef::Alto => (Glyph::CClef, staff_pos_to_y(staff_top_y, 4), scale),
+        Clef::Percussion => (
+            Glyph::UnpitchedPercussionClef1,
+            staff_pos_to_y(staff_top_y, 4),
+            scale,
+        ),
+        Clef::Tab => (
+            Glyph::_6StringTabClef,
+            staff_top_y + TAB_STAFF_HEIGHT_SP * 0.5,
+            scale * 1.04,
+        ),
     };
     primitives.push(DrawPrimitive::SmuflGlyph {
-        pos_sp: PointSp::new(x, staff_pos_to_y(staff_top_y, line_pos)),
+        pos_sp: PointSp::new(x, y),
         glyph,
         codepoint: glyph.codepoint(),
-        scale,
+        scale: eff_scale,
         role: ColorRole::Ink,
         event_id: None,
     });
@@ -134,7 +144,7 @@ pub(super) fn draw_key_signature(
     start_x: f32,
     staff_top_y: f32,
 ) -> f32 {
-    if key.fifths == 0 {
+    if key.fifths == 0 || clef.suppresses_key_and_accidentals() {
         return start_x;
     }
     let (glyph, positions): (Glyph, [i32; 7]) = if key.fifths > 0 {
@@ -142,12 +152,14 @@ pub(super) fn draw_key_signature(
             Clef::Treble => (Glyph::AccidentalSharp, [8, 5, 9, 6, 3, 7, 4]),
             Clef::Bass => (Glyph::AccidentalSharp, [6, 3, 7, 4, 1, 5, 2]),
             Clef::Alto => (Glyph::AccidentalSharp, [7, 4, 8, 5, 2, 6, 3]),
+            Clef::Percussion | Clef::Tab => return start_x,
         }
     } else {
         match clef {
             Clef::Treble => (Glyph::AccidentalFlat, [4, 7, 3, 6, 2, 5, 1]),
             Clef::Bass => (Glyph::AccidentalFlat, [2, 5, 1, 4, 0, 3, -1]),
             Clef::Alto => (Glyph::AccidentalFlat, [3, 6, 2, 5, 1, 4, 0]),
+            Clef::Percussion | Clef::Tab => return start_x,
         }
     };
     let count = key.fifths.unsigned_abs() as usize;
@@ -166,9 +178,10 @@ pub(super) fn draw_key_signature(
     x + 0.5
 }
 
-pub(super) fn draw_time_signature(
+pub(super) fn draw_time_signature_for_clef(
     primitives: &mut Vec<DrawPrimitive>,
     ts: TimeSignature,
+    clef: Clef,
     x: f32,
     staff_top_y: f32,
 ) {
@@ -187,8 +200,66 @@ pub(super) fn draw_time_signature(
             });
         }
     };
-    draw_number(primitives, ts.num, staff_top_y + 1.0);
-    draw_number(primitives, ts.den, staff_top_y + 3.0);
+    let (y_num, y_den) = if clef.is_tab() {
+        (staff_top_y + 2.15, staff_top_y + 4.60)
+    } else {
+        (staff_top_y + 1.0, staff_top_y + 3.0)
+    };
+    draw_number(primitives, ts.num, y_num);
+    draw_number(primitives, ts.den, y_den);
+}
+
+pub(super) fn drum_notehead_glyph(style: DrumHeadStyle, base_denom: u32) -> Glyph {
+    match (style, base_denom) {
+        (DrumHeadStyle::Normal, 1) => Glyph::NoteheadWhole,
+        (DrumHeadStyle::Normal, 2) => Glyph::NoteheadHalf,
+        (DrumHeadStyle::Normal, _) => Glyph::NoteheadBlack,
+        (DrumHeadStyle::Cross, 1) => Glyph::NoteheadXWhole,
+        (DrumHeadStyle::Cross, 2) => Glyph::NoteheadXHalf,
+        (DrumHeadStyle::Cross, _) => Glyph::NoteheadXBlack,
+        (DrumHeadStyle::CircleCross, 1) => Glyph::NoteheadCircleXWhole,
+        (DrumHeadStyle::CircleCross, 2) => Glyph::NoteheadCircleXHalf,
+        (DrumHeadStyle::CircleCross, _) => Glyph::NoteheadCircleX,
+        (DrumHeadStyle::Diamond, 1) => Glyph::NoteheadDiamondWhole,
+        (DrumHeadStyle::Diamond, 2) => Glyph::NoteheadDiamondHalf,
+        (DrumHeadStyle::Diamond, _) => Glyph::NoteheadDiamondBlack,
+    }
+}
+
+pub(super) fn drum_notehead_width(
+    metrics: &EngravingMetrics,
+    theme: MusicFontTheme,
+    glyph: Glyph,
+    base_denom: u32,
+) -> f32 {
+    let meta = smufl_metadata(theme);
+    meta.advance_widths
+        .get(glyph)
+        .map(|w| w.0 as f32)
+        .or_else(|| {
+            meta.bounding_boxes
+                .get(glyph)
+                .map(|bb| (bb.ne.x().0 - bb.sw.x().0) as f32)
+        })
+        .unwrap_or(match base_denom {
+            1 => metrics.notehead_whole_width,
+            2 => metrics.notehead_half_width,
+            _ => metrics.notehead_black_width,
+        })
+}
+
+pub(super) fn drum_stem_anchor_y(
+    style: DrumHeadStyle,
+    metrics: &EngravingMetrics,
+    stem_up: bool,
+) -> f32 {
+    match (style, stem_up) {
+        (DrumHeadStyle::Normal, true) => metrics.stem_up_se.1,
+        (DrumHeadStyle::Normal, false) => metrics.stem_down_nw.1,
+        (DrumHeadStyle::Cross, true) => 0.42,
+        (DrumHeadStyle::Cross, false) => -0.42,
+        (DrumHeadStyle::CircleCross | DrumHeadStyle::Diamond, _) => 0.0,
+    }
 }
 
 pub(super) fn draw_ledger_lines(

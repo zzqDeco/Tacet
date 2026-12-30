@@ -3,7 +3,7 @@ use tacet_ir::{EventId, ScoreDocument};
 use crate::types::{ColorRole, DrawPrimitive, EngravedSystem, PointSp, RectSp};
 
 use super::is_collapsible_rest_measure;
-use super::sizing::estimate_text_width_sp;
+use super::sizing::{estimate_text_width_sp, staff_height_for_clef};
 
 /// Replaces consecutive pure-rest measure runs inside a system with H-bar multi-measure rests
 /// across single-part and multi-part scores, removing intermediate internal barlines cleanly.
@@ -89,7 +89,7 @@ pub(super) fn collapse_mm_rests_in_system(doc: &ScoreDocument, sys: &mut Engrave
                 continue;
             };
             let staff_top = f_start.staff_top_y_sp;
-            let mid_y = staff_top + 2.0;
+            let mid_y = staff_top + staff_height_for_clef(f_start.clef) * 0.5;
             sys.primitives.push(DrawPrimitive::Rect {
                 rect_sp: RectSp::new(bar_x0, mid_y - 0.35, bar_x1 - bar_x0, 0.7),
                 role: ColorRole::Ink,

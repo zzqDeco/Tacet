@@ -7,7 +7,7 @@ use slotmap::{new_key_type, SlotMap};
 
 use crate::duration::{duration_from_denom_and_dots, MusicalDuration};
 use crate::pitch::Pitch;
-use crate::theory::{Clef, KeySignature, TimeSignature};
+use crate::theory::{Clef, FretPosition, KeySignature, TimeSignature, STANDARD_GUITAR_TUNING_MIDI};
 
 new_key_type! {
     /// Stable cross-edit identity for a single timed event (note, chord, or rest).
@@ -289,6 +289,9 @@ pub struct NoteData {
     /// Per-note tie flag allowing partial chord ties (e.g., sustaining an inner voice).
     #[serde(default)]
     pub tie_to_next: bool,
+    /// Optional explicit guitar / fretted-instrument `(string 1..=6, fret 0..=29)` placement.
+    #[serde(default)]
+    pub fretted: Option<FretPosition>,
 }
 
 impl NoteData {
@@ -297,6 +300,7 @@ impl NoteData {
             pitch,
             accidental_override: None,
             tie_to_next: false,
+            fretted: None,
         }
     }
 
@@ -305,6 +309,30 @@ impl NoteData {
             pitch,
             accidental_override: None,
             tie_to_next,
+            fretted: None,
+        }
+    }
+
+    pub const fn with_fret(pitch: Pitch, string: u8, fret: u8, tie_to_next: bool) -> Self {
+        Self {
+            pitch,
+            accidental_override: None,
+            tie_to_next,
+            fretted: Some(FretPosition::new(string, fret)),
+        }
+    }
+
+    /// Reconciles any explicit `fretted` placement after `self.pitch` is transposed or mutated:
+    /// shifts fret on the same string when playable (`0..=24`), otherwise clears to auto-solve.
+    pub fn sync_fret_after_pitch_change(&mut self) {
+        if let Some(fp) = self.fretted {
+            let open = STANDARD_GUITAR_TUNING_MIDI[(fp.string.clamp(1, 6) - 1) as usize];
+            let midi = self.pitch.to_midi();
+            if midi >= open && midi - open <= 24 {
+                self.fretted = Some(FretPosition::new(fp.string, midi - open));
+            } else {
+                self.fretted = None;
+            }
         }
     }
 }
@@ -529,16 +557,27 @@ impl Part {
         }
     }
 
-    /// Returns the effective 0-indexed MIDI channel (`0..=15`).
+    /// Returns the effective 0-indexed MIDI channel (`0..=15`), routing `Clef::Percussion` parts
+    /// automatically to General MIDI Percussion channel `9` (10th channel) unless explicitly overridden.
     pub fn effective_midi_channel(&self, part_idx: usize) -> u8 {
-        self.midi_channel
-            .map(|c| c.min(15))
-            .unwrap_or_else(|| Self::default_midi_channel(part_idx))
+        self.midi_channel.map(|c| c.min(15)).unwrap_or_else(|| {
+            if self.initial_clef == Clef::Percussion {
+                9
+            } else {
+                Self::default_midi_channel(part_idx)
+            }
+        })
     }
 
-    /// Returns the effective General MIDI program (`0..=127`).
+    /// Returns the effective General MIDI program (`0..=127`), defaulting `Clef::Tab` to Nylon Guitar (`24`).
     pub fn effective_gm_program(&self) -> u8 {
-        self.gm_program.map(|p| p.min(127)).unwrap_or(0)
+        self.gm_program.map(|p| p.min(127)).unwrap_or_else(|| {
+            if self.initial_clef == Clef::Tab {
+                24
+            } else {
+                0
+            }
+        })
     }
 }
 
@@ -774,7 +813,10 @@ impl ScoreDocument {
         let mut out = self.clone();
         for p_idx in 0..out.parts.len() {
             let semi = out.parts[p_idx].transposition_semitones;
-            if semi == 0 {
+            if semi == 0
+                || out.parts[p_idx].initial_clef == Clef::Percussion
+                || out.parts[p_idx].effective_midi_channel(p_idx) == 9
+            {
                 continue;
             }
             let m_count = out.parts[p_idx].measures.len();
@@ -806,11 +848,13 @@ impl ScoreDocument {
                             EventKind::Note(n) => {
                                 n.pitch = concert_key.spell_transposed_pitch(n.pitch, semi);
                                 n.accidental_override = None;
+                                n.sync_fret_after_pitch_change();
                             }
                             EventKind::Chord(notes) => {
                                 for n in notes {
                                     n.pitch = concert_key.spell_transposed_pitch(n.pitch, semi);
                                     n.accidental_override = None;
+                                    n.sync_fret_after_pitch_change();
                                 }
                             }
                         }

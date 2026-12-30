@@ -53,6 +53,8 @@ actions!(
         OpenTemplateAutumnAction,
         OpenTemplateOdeAction,
         OpenTemplateMinuetAction,
+        OpenTemplateGuitarTabAction,
+        OpenTemplateDrumGrooveAction,
         DismissModalOrRibbon,
         NewTabAction,
         OpenFileAction,
@@ -371,6 +373,8 @@ impl AuthoringMode {
             "lily-relative" => m.lily.clone(),
             "jianpu-movable-do" => m.jianpu.clone(),
             "fixed-do-wasm" => m.fixed_do_wasm.clone(),
+            "guitar-tab-wasm" => m.guitar_tab_wasm.clone(),
+            "drum-grid-wasm" => m.drum_grid_wasm.clone(),
             other => registry
                 .get_text_dialect(other)
                 .map(|d| d.capabilities().display_name.into_owned())
@@ -412,6 +416,8 @@ pub enum SamplePreset {
     AutumnLeaves,
     OdeToJoy,
     MinuetTwoPart,
+    GuitarTab,
+    DrumGroove,
 }
 
 impl SamplePreset {
@@ -421,6 +427,8 @@ impl SamplePreset {
             Self::AutumnLeaves => "autumn_leaves",
             Self::OdeToJoy => "ode_to_joy",
             Self::MinuetTwoPart => "minuet_two_part",
+            Self::GuitarTab => "guitar_tab",
+            Self::DrumGroove => "drum_groove",
         }
     }
 
@@ -430,6 +438,8 @@ impl SamplePreset {
             "autumn_leaves" => Some(Self::AutumnLeaves),
             "ode_to_joy" => Some(Self::OdeToJoy),
             "minuet_two_part" => Some(Self::MinuetTwoPart),
+            "guitar_tab" => Some(Self::GuitarTab),
+            "drum_groove" => Some(Self::DrumGroove),
             _ => None,
         }
     }

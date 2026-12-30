@@ -2,15 +2,31 @@ use std::collections::{BTreeMap, HashMap};
 
 use num_rational::Ratio;
 use tacet_ir::{
-    split_duration_into_standard_atoms, DiatonicStep, EventKind, MusicalDuration, NoteData,
-    OrnamentSet, ScoreDocument,
+    resolve_guitar_tab_frets, split_duration_into_standard_atoms, Clef, DiatonicStep, EventKind,
+    MusicalDuration, NoteData, OrnamentSet, ScoreDocument,
 };
 
 use crate::fonts::{smufl_glyph_bbox, EngravingMetrics};
 use crate::types::{DrawPrimitive, MusicFontTheme, PathCmdSp, RectSp};
 
 pub(super) const STAFF_HEIGHT_SP: f32 = 4.0;
+pub(crate) const TAB_STRING_COUNT: usize = 6;
+pub(crate) const TAB_LINE_STEP_SP: f32 = 1.35;
+pub(crate) const TAB_STAFF_HEIGHT_SP: f32 = (TAB_STRING_COUNT - 1) as f32 * TAB_LINE_STEP_SP;
+pub(crate) const TAB_FRET_FONT_SIZE_SP: f32 = 1.14;
 pub(super) const RIGHT_MARGIN_SP: f32 = 1.4;
+
+pub(crate) const fn staff_height_for_clef(clef: Clef) -> f32 {
+    if clef.is_tab() {
+        TAB_STAFF_HEIGHT_SP
+    } else {
+        STAFF_HEIGHT_SP
+    }
+}
+
+pub(crate) fn tab_string_y(staff_top_y: f32, string_1_to_6: u8) -> f32 {
+    staff_top_y + (string_1_to_6.clamp(1, 6) - 1) as f32 * TAB_LINE_STEP_SP
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct MeasureSizing {
@@ -103,7 +119,7 @@ pub(super) fn size_measure(
 
         // Chronological staff-wide accidental reservation matching `layout/mod.rs`.
         let mut shown_acc: HashMap<(usize, usize, usize), ()> = HashMap::new();
-        {
+        if !clef.suppresses_key_and_accidentals() {
             let mut bar_notes: Vec<(MusicalDuration, usize, usize, usize, NoteData)> = Vec::new();
             for (v_idx, voice) in measure.voices.iter().enumerate() {
                 let mut off = Ratio::new(0, 1);
@@ -173,45 +189,57 @@ pub(super) fn size_measure(
                     EventKind::Chord(notes) => notes.iter().copied().enumerate().collect(),
                 };
                 if !sorted_notes.is_empty() {
-                    sorted_notes.sort_by_key(|(_, n)| n.pitch.staff_position(clef));
-                    let (Some((_, first_n)), Some((_, last_n))) =
-                        (sorted_notes.first(), sorted_notes.last())
-                    else {
-                        continue;
-                    };
-                    let min_pos = first_n.pitch.staff_position(clef);
-                    let max_pos = last_n.pitch.staff_position(clef);
-                    let avg_pos = (min_pos + max_pos) as f32 * 0.5;
-                    let stem_up = if voice_count > 1 {
-                        v_idx == 0
+                    if clef.is_tab() {
+                        let raw_notes: Vec<NoteData> =
+                            sorted_notes.iter().map(|(_, n)| *n).collect();
+                        let frets = resolve_guitar_tab_frets(&raw_notes);
+                        if frets.iter().any(|fp| fp.fret >= 10) {
+                            w = w.max(2.25);
+                        }
                     } else {
-                        avg_pos < 4.0
-                    };
-                    let has_second = sorted_notes.windows(2).any(|win| {
-                        (win[1].1.pitch.staff_position(clef) - win[0].1.pitch.staff_position(clef))
-                            == 1
-                    });
-                    if has_second {
-                        if stem_up {
-                            w += 1.05;
+                        sorted_notes.sort_by_key(|(_, n)| n.pitch.staff_position(clef));
+                        let (Some((_, first_n)), Some((_, last_n))) =
+                            (sorted_notes.first(), sorted_notes.last())
+                        else {
+                            continue;
+                        };
+                        let min_pos = first_n.pitch.staff_position(clef);
+                        let max_pos = last_n.pitch.staff_position(clef);
+                        let avg_pos = (min_pos + max_pos) as f32 * 0.5;
+                        let stem_up = if voice_count > 1 {
+                            v_idx == 0
+                        } else if clef.is_percussion() {
+                            true
                         } else {
-                            left_pad += 1.05;
+                            avg_pos < 4.0
+                        };
+                        let has_second = sorted_notes.windows(2).any(|win| {
+                            (win[1].1.pitch.staff_position(clef)
+                                - win[0].1.pitch.staff_position(clef))
+                                == 1
+                        });
+                        if has_second {
+                            if stem_up {
+                                w += 1.05;
+                            } else {
+                                left_pad += 1.05;
+                            }
                         }
-                    }
 
-                    let mut acc_positions = Vec::new();
-                    for &(orig_idx, note_data) in &sorted_notes {
-                        if shown_acc.contains_key(&(v_idx, e_idx, orig_idx)) {
-                            acc_positions.push(note_data.pitch.staff_position(clef));
+                        let mut acc_positions = Vec::new();
+                        for &(orig_idx, note_data) in &sorted_notes {
+                            if shown_acc.contains_key(&(v_idx, e_idx, orig_idx)) {
+                                acc_positions.push(note_data.pitch.staff_position(clef));
+                            }
                         }
-                    }
-                    if !acc_positions.is_empty() {
-                        let cols = assign_accidental_columns(
-                            &acc_positions,
-                            metrics.accidental_min_step_gap,
-                        );
-                        let num_cols = cols.into_iter().max().unwrap_or(0) + 1;
-                        left_pad += (num_cols as f32) * metrics.accidental_col_width + 0.12;
+                        if !acc_positions.is_empty() {
+                            let cols = assign_accidental_columns(
+                                &acc_positions,
+                                metrics.accidental_min_step_gap,
+                            );
+                            let num_cols = cols.into_iter().max().unwrap_or(0) + 1;
+                            left_pad += (num_cols as f32) * metrics.accidental_col_width + 0.12;
+                        }
                     }
                 }
 
@@ -327,18 +355,21 @@ pub(super) fn size_measure(
 
     let inline_attr_width_sp = if m_idx > 0 {
         let mut max_extra = 0.0f32;
-        for part in &doc.parts {
+        for (p_idx, part) in doc.parts.iter().enumerate() {
             let attrs = part
                 .measures
                 .get(m_idx)
                 .and_then(|m| m.attributes_change)
                 .unwrap_or_default();
+            let eff_clef = doc.effective_clef(p_idx, m_idx);
             let mut extra = 0.0f32;
             if attrs.clef.is_some() {
                 extra += 2.7;
             }
             if let Some(k) = attrs.key {
-                extra += (k.fifths.unsigned_abs() as f32) * 0.95 + 0.9;
+                if !eff_clef.suppresses_key_and_accidentals() {
+                    extra += (k.fifths.unsigned_abs() as f32) * 0.95 + 0.9;
+                }
             }
             if attrs.time.is_some() {
                 extra += 2.7;
@@ -367,6 +398,10 @@ pub(super) fn size_measure(
 pub(super) fn system_preamble_width_sp(doc: &ScoreDocument, first_m_idx: usize) -> f32 {
     let clef_w = 3.2;
     let max_fifths = (0..doc.parts.len())
+        .filter(|&p| {
+            !doc.effective_clef(p, first_m_idx)
+                .suppresses_key_and_accidentals()
+        })
         .map(|p| doc.effective_key(p, first_m_idx).fifths.unsigned_abs())
         .max()
         .unwrap_or(0);

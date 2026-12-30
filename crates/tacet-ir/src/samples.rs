@@ -1,11 +1,12 @@
 use num_rational::Ratio;
 
+use crate::duration::duration_from_denom_and_dots;
 use crate::model::{
-    AnchoredChordSymbol, ArticulationSet, DynamicMark, LyricToken, ScoreDocument, ScoreMetadata,
-    SlurRole, TimedEvent,
+    AnchoredChordSymbol, ArticulationSet, DynamicMark, EventKind, LyricToken, NoteData,
+    OrnamentSet, ScoreDocument, ScoreMetadata, SlurRole, SpannerKind, TimedEvent,
 };
 use crate::pitch::{DiatonicStep, Pitch};
-use crate::theory::{Clef, KeySignature, TimeSignature};
+use crate::theory::{Clef, FretPosition, KeySignature, TimeSignature};
 
 fn p(step: DiatonicStep, alter: i8, oct: i8) -> Pitch {
     Pitch::new(step, alter, oct)
@@ -315,6 +316,355 @@ impl ScoreDocument {
                 doc.push_event(lh, m_idx, 0, TimedEvent::note(pitch, denom, dots));
             }
         }
+        doc
+    }
+
+    /// Sample 4: 8-measure 6-String Acoustic Guitar Tablature ("Spanish Romance Study (TAB)")
+    /// in E minor / G major (`3/4`, `Clef::Tab`, Nylon Guitar GM 24) showcasing explicit string/fret
+    /// fingerings across all 6 strings, beamed eighth-note arpeggios, multi-string chords, and ties.
+    pub fn sample_acoustic_guitar_tab() -> Self {
+        let key = KeySignature::new(1); // G major / E minor
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Spanish Romance Study (TAB)".to_owned(),
+            composer: "Tacet Guitar Workshop".to_owned(),
+            initial_key: key,
+            initial_time: TimeSignature::new(3, 4),
+            initial_tempo_bpm: 104,
+        });
+        let part = doc.add_part("guitar", "Acoustic Guitar", Clef::Tab);
+        doc.parts[part].gm_program = Some(24); // Acoustic Guitar (nylon)
+
+        let fret_note = |s: u8, f: u8, tie: bool| -> NoteData {
+            let fp = FretPosition::new(s, f);
+            NoteData::with_fret(fp.pitch_in_key(key), s, f, tie)
+        };
+        let make_ev = |notes: Vec<NoteData>, denom: u32, dots: u8, tie: bool| -> TimedEvent {
+            let kind = if notes.len() == 1 {
+                EventKind::Note(notes[0])
+            } else {
+                EventKind::Chord(notes)
+            };
+            let mut ev = TimedEvent {
+                duration: duration_from_denom_and_dots(denom, dots),
+                dots,
+                kind,
+                articulations: ArticulationSet::empty(),
+                ornaments: OrnamentSet::empty(),
+                grace_notes: Vec::new(),
+                dynamic: None,
+                tie_to_next: false,
+                slur: SlurRole::None,
+            };
+            if tie {
+                ev.set_all_ties(true);
+            }
+            ev
+        };
+
+        // 8 bars of 3/4 (6 eighth notes per bar or chordal cadence).
+        type BarSpec = (&'static str, Vec<(Vec<(u8, u8)>, u32, u8, bool)>);
+        let bars: Vec<BarSpec> = vec![
+            // M1: Em — bass E2 (6:0) + high B4 (1:7), arpeggiating strings 2 & 3
+            (
+                "Em",
+                vec![
+                    (vec![(6, 0), (1, 7)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
+                    (vec![(1, 7)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
+                ],
+            ),
+            // M2: Em — descending melody 1:7 -> 1:5 -> 1:3
+            (
+                "Em",
+                vec![
+                    (vec![(6, 0), (1, 7)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                    (vec![(1, 5)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
+                    (vec![(1, 3)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                ],
+            ),
+            // M3: Em -> B7 lead-in (1:3 -> 1:2 -> 1:0)
+            (
+                "Em",
+                vec![
+                    (vec![(6, 0), (1, 3)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                    (vec![(1, 2)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
+                    (vec![(1, 0)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                ],
+            ),
+            // M4: Em climbing up to 12th fret harmonic/high E5 (double-digit fret test!)
+            (
+                "Em",
+                vec![
+                    (vec![(6, 0), (1, 0)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                    (vec![(1, 7)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
+                    (vec![(1, 12)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                ],
+            ),
+            // M5: Am — bass A2 (5:0) + high C5 (1:8) -> B4 (1:7) -> A4 (1:5)
+            (
+                "Am",
+                vec![
+                    (vec![(5, 0), (1, 8)], 8, 0, false),
+                    (vec![(2, 5)], 8, 0, false),
+                    (vec![(1, 7)], 8, 0, false),
+                    (vec![(3, 5)], 8, 0, false),
+                    (vec![(1, 5)], 8, 0, false),
+                    (vec![(2, 5)], 8, 0, false),
+                ],
+            ),
+            // M6: B7 — bass B2 (5:2) + D#3 (4:1) + F#4 (1:2) -> A4 (1:5) -> G4 (1:3)
+            (
+                "B7",
+                vec![
+                    (vec![(5, 2), (4, 1), (1, 2)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                    (vec![(1, 5)], 8, 0, false),
+                    (vec![(3, 2)], 8, 0, false),
+                    (vec![(1, 3)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                ],
+            ),
+            // M7: G -> C -> Em pickup chord tied cleanly into M8 Em resolution!
+            (
+                "G",
+                vec![
+                    (vec![(6, 3), (3, 0), (2, 0), (1, 3)], 4, 0, false),
+                    (vec![(5, 3), (4, 2), (2, 1), (1, 0)], 4, 0, false),
+                    (
+                        vec![(6, 0), (5, 2), (4, 2), (3, 0), (2, 0), (1, 0)],
+                        4,
+                        0,
+                        true,
+                    ),
+                ],
+            ),
+            // M8: Em final full 6-string guitar voicing (dotted half)
+            (
+                "Em",
+                vec![(
+                    vec![(6, 0), (5, 2), (4, 2), (3, 0), (2, 0), (1, 0)],
+                    2,
+                    1,
+                    false,
+                )],
+            ),
+        ];
+
+        for (m_idx, (chord_lbl, evs)) in bars.into_iter().enumerate() {
+            doc.alloc_measure(part);
+            doc.parts[part].measures[m_idx].chords = vec![AnchoredChordSymbol {
+                beat_offset: Ratio::new(0, 1),
+                text: chord_lbl.to_owned(),
+            }];
+            for (e_idx, (pairs, denom, dots, tie)) in evs.into_iter().enumerate() {
+                let notes: Vec<NoteData> = pairs
+                    .into_iter()
+                    .map(|(s, f)| fret_note(s, f, tie))
+                    .collect();
+                let mut ev = make_ev(notes, denom, dots, tie);
+                if m_idx == 0 && e_idx == 0 {
+                    ev.dynamic = Some(DynamicMark::MP);
+                } else if m_idx == 4 && e_idx == 0 {
+                    ev.dynamic = Some(DynamicMark::MF);
+                } else if m_idx == 7 && e_idx == 0 {
+                    ev.dynamic = Some(DynamicMark::F);
+                }
+                doc.push_event(part, m_idx, 0, ev);
+            }
+        }
+        doc
+    }
+
+    /// Sample 5: 8-measure Drum Kit Groove ("Studio Rock & Funk Groove") using `Clef::Percussion`
+    /// on MIDI Channel 9 with SMuFL drumheads (`×` closed hi-hat/crash/ride, `⊗` open hi-hat,
+    /// standard oval kick/snare/toms), beamed 8th/16th patterns, and a crescendo tom fill.
+    pub fn sample_drum_kit_groove() -> Self {
+        use DiatonicStep::*;
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Studio Rock & Funk Groove".to_owned(),
+            composer: "Tacet Rhythm Lab".to_owned(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 108,
+        });
+        let part = doc.add_part("drums", "Drum Kit", Clef::Percussion);
+        doc.parts[part].midi_channel = Some(9);
+
+        let bd = p(C, 0, 2); // 36 Kick
+        let sn = p(D, 0, 2); // 38 Snare
+        let lt = p(F, 0, 2); // 41 Low Floor Tom
+        let hh = p(F, 1, 2); // 42 Closed Hi-Hat
+        let mt = p(A, 0, 2); // 45 Mid Tom
+        let oh = p(B, -1, 2); // 46 Open Hi-Hat
+        let ht = p(C, 0, 3); // 48 High Tom
+        let cr = p(C, 1, 3); // 49 Crash Cymbal
+        let rd = p(D, 1, 3); // 51 Ride Cymbal
+
+        let hit = |pitches: &[Pitch], denom: u32, accent: bool| -> TimedEvent {
+            let kind = if pitches.len() == 1 {
+                EventKind::Note(NoteData::new(pitches[0]))
+            } else {
+                EventKind::Chord(pitches.iter().copied().map(NoteData::new).collect())
+            };
+            let mut ev = TimedEvent {
+                duration: duration_from_denom_and_dots(denom, 0),
+                dots: 0,
+                kind,
+                articulations: if accent {
+                    ArticulationSet::ACCENT
+                } else {
+                    ArticulationSet::empty()
+                },
+                ornaments: OrnamentSet::empty(),
+                grace_notes: Vec::new(),
+                dynamic: None,
+                tie_to_next: false,
+                slur: SlurRole::None,
+            };
+            let _ = &mut ev;
+            ev
+        };
+
+        // Allocate 8 measures
+        for _ in 0..8 {
+            doc.alloc_measure(part);
+        }
+
+        // M1: Crash + Kick entry -> straight 8th hi-hat rock groove
+        let m1 = [
+            hit(&[bd, cr], 8, true),
+            hit(&[hh], 8, false),
+            hit(&[sn, hh], 8, true),
+            hit(&[hh], 8, false),
+            hit(&[bd, hh], 8, false),
+            hit(&[bd, hh], 8, false),
+            hit(&[sn, hh], 8, true),
+            hit(&[hh], 8, false),
+        ];
+        for (i, mut ev) in m1.into_iter().enumerate() {
+            if i == 0 {
+                ev.dynamic = Some(DynamicMark::MF);
+            }
+            doc.push_event(part, 0, 0, ev);
+        }
+
+        // M2: Open hi-hat bark (`oh`) on the & of 4
+        let m2 = [
+            hit(&[bd, hh], 8, false),
+            hit(&[hh], 8, false),
+            hit(&[sn, hh], 8, true),
+            hit(&[hh], 8, false),
+            hit(&[bd, hh], 8, false),
+            hit(&[hh], 8, false),
+            hit(&[sn, hh], 8, true),
+            hit(&[oh], 8, false),
+        ];
+        for ev in m2 {
+            doc.push_event(part, 1, 0, ev);
+        }
+
+        // M3: Syncopated funk groove with 16th-note ghost snare
+        let m3 = [
+            hit(&[bd, hh], 8, false),
+            hit(&[hh], 8, false),
+            hit(&[sn, hh], 8, true),
+            hit(&[hh], 16, false),
+            hit(&[sn], 16, false),
+            hit(&[bd, hh], 8, false),
+            hit(&[bd, hh], 8, false),
+            hit(&[sn, hh], 8, true),
+            hit(&[hh], 8, false),
+        ];
+        for ev in m3 {
+            doc.push_event(part, 2, 0, ev);
+        }
+
+        // M4: Descending 16th-note High -> Mid -> Low Tom fill into Ride bridge!
+        let m4 = [
+            hit(&[bd, hh], 8, false),
+            hit(&[hh], 8, false),
+            hit(&[sn, hh], 8, true),
+            hit(&[hh], 8, false),
+            hit(&[ht], 16, false),
+            hit(&[ht], 16, false),
+            hit(&[mt], 16, false),
+            hit(&[mt], 16, false),
+            hit(&[lt], 16, false),
+            hit(&[lt], 16, false),
+            hit(&[sn], 16, true),
+            hit(&[sn], 16, true),
+        ];
+        for ev in m4 {
+            doc.push_event(part, 3, 0, ev);
+        }
+
+        // M5 & M6: Ride cymbal (`rd`) chorus pattern
+        for m_idx in [4usize, 5usize] {
+            let lead_cym = if m_idx == 4 { cr } else { rd };
+            let bar = [
+                hit(&[bd, lead_cym], 8, m_idx == 4),
+                hit(&[rd], 8, false),
+                hit(&[sn, rd], 8, true),
+                hit(&[rd], 8, false),
+                hit(&[bd, rd], 8, false),
+                hit(&[bd, rd], 8, false),
+                hit(&[sn, rd], 8, true),
+                hit(&[rd], 8, false),
+            ];
+            for (i, mut ev) in bar.into_iter().enumerate() {
+                if m_idx == 4 && i == 0 {
+                    ev.dynamic = Some(DynamicMark::F);
+                }
+                doc.push_event(part, m_idx, 0, ev);
+            }
+        }
+
+        // M7: Driving build with snare + floor tom unison hits
+        let m7 = [
+            hit(&[bd, rd], 8, false),
+            hit(&[rd], 8, false),
+            hit(&[sn, rd], 8, true),
+            hit(&[rd], 8, false),
+            hit(&[sn, lt], 8, true),
+            hit(&[sn, lt], 8, true),
+            hit(&[sn, lt], 8, true),
+            hit(&[sn, lt], 8, true),
+        ];
+        for ev in m7 {
+            doc.push_event(part, 6, 0, ev);
+        }
+
+        // M8: Big crash + kick cadence + rest
+        let mut m8_0 = hit(&[bd, cr], 4, true);
+        m8_0.dynamic = Some(DynamicMark::FF);
+        doc.push_event(part, 7, 0, m8_0);
+        doc.push_event(part, 7, 0, TimedEvent::rest(4, 0));
+        doc.push_event(part, 7, 0, hit(&[bd, cr], 2, true));
+
+        // Crescendo hairpin across the M4 tom fill!
+        let m4_id = doc.parts[part].measures[3].id;
+        doc.add_spanner(
+            SpannerKind::HairpinCrescendo,
+            part,
+            m4_id,
+            Ratio::new(1, 2),
+            m4_id,
+            Ratio::new(1, 1),
+            false,
+        );
+
         doc
     }
 }

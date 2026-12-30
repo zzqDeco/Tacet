@@ -261,6 +261,18 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         shortcut: "",
     },
     PaletteCommand {
+        id: "mid_clef_percussion",
+        label: "Set Clef Change: Percussion / Drum Kit (Current Measure)",
+        keywords: "clef percussion drum kit rhythm unpitched 打击乐 爵士鼓 架子鼓",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "mid_clef_tab",
+        label: "Set Clef Change: 6-String Guitar TAB (Current Measure)",
+        keywords: "clef tab tablature guitar 6-string fret 六线谱 吉他",
+        shortcut: "",
+    },
+    PaletteCommand {
         id: "mid_time_3_4",
         label: "Set Meter Change: 3/4 (Current Measure)",
         keywords: "time meter 3/4 waltz mid score",
@@ -330,6 +342,12 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         id: "view_dual",
         label: "Notation View: Synchronized Staff + Jianpu Dual",
         keywords: "view dual staff jianpu split synchronized 双谱",
+        shortcut: "⌥⌘J",
+    },
+    PaletteCommand {
+        id: "view_staff_tab",
+        label: "Notation View: Synchronized Staff + Guitar TAB Dual",
+        keywords: "view dual staff tab guitar tablature synchronized 六线谱 吉他",
         shortcut: "⌥⌘J",
     },
     PaletteCommand {
@@ -907,10 +925,16 @@ impl TacetStudio {
                     }],
                 ));
             }
-            "mid_clef_treble" | "mid_clef_bass" | "mid_clef_alto" => {
+            "mid_clef_treble"
+            | "mid_clef_bass"
+            | "mid_clef_alto"
+            | "mid_clef_percussion"
+            | "mid_clef_tab" => {
                 let clef = match cmd_id {
                     "mid_clef_treble" => Clef::Treble,
                     "mid_clef_bass" => Clef::Bass,
+                    "mid_clef_percussion" => Clef::Percussion,
+                    "mid_clef_tab" => Clef::Tab,
                     _ => Clef::Alto,
                 };
                 let tab = self.active_tab_mut();
@@ -1032,10 +1056,11 @@ impl TacetStudio {
                 cx.notify();
                 return;
             }
-            "view_staff" | "view_jianpu" | "view_dual" => {
+            "view_staff" | "view_jianpu" | "view_dual" | "view_staff_tab" => {
                 self.notation_view = match cmd_id {
                     "view_jianpu" => tacet_engraving::NotationViewMode::Jianpu,
                     "view_dual" => tacet_engraving::NotationViewMode::Dual,
+                    "view_staff_tab" => tacet_engraving::NotationViewMode::StaffTab,
                     _ => tacet_engraving::NotationViewMode::Staff,
                 };
                 self.prefs.notation_view = self.notation_view.pref_key().to_owned();

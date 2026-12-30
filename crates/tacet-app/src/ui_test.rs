@@ -27,9 +27,10 @@ use crate::studio::{
     DismissDiskConflictAction, DismissModalOrRibbon, EditMetadataAction, FocusPrimaryPaneAction,
     HeaderEditField, InsertMeasureAfterAction, InsertMeasureBeforeAction, KeyFifthsUpAction,
     MruNextTabAction, NewTabAction, NextTabAction, OpenGoToMeasureAction, OpenGoToSymbolAction,
-    OpenQuickOpenAction, OpenTabMode, OpenTemplateOdeAction, PaletteMode, PinActiveTabAction,
-    PlayFromStartAction, PlaybackSpeedDownAction, PlaybackSpeedResetAction, PrevTabAction,
-    RedoAction, ReloadFromDiskAction, RemoveLastPartAction, ReopenClosedTabAction, SamplePreset,
+    OpenQuickOpenAction, OpenTabMode, OpenTemplateDrumGrooveAction, OpenTemplateGuitarTabAction,
+    OpenTemplateOdeAction, PaletteMode, PinActiveTabAction, PlayFromStartAction,
+    PlaybackSpeedDownAction, PlaybackSpeedResetAction, PrevTabAction, RedoAction,
+    ReloadFromDiskAction, RemoveLastPartAction, ReopenClosedTabAction, SamplePreset,
     SelectDialectAction, SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction,
     SelectTab1, SplitDirection, SplitEditorRightAction, SwitchVoiceAction, TacetStudio,
     TempoUpAction, ToggleAboutManualAction, ToggleConcertPitchAction, ToggleCountInAction,
@@ -1018,7 +1019,7 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     s.load_preset(SamplePreset::BlankScore, window, cx);
                     s.set_authoring_mode(AuthoringMode::LilyRelative, window, cx);
                 });
-                // Direction A: Clef cycling (Treble -> Bass -> Alto)
+                // Direction A: Clef cycling (Treble -> Bass -> Alto -> Percussion -> Tab -> Treble)
                 let c0 = studio.read(cx).active_tab().document.parts[0].initial_clef;
                 dispatch_studio_action(&studio, &CycleClefAction, window, cx);
                 dispatch_studio_action(&studio, &CycleClefAction, window, cx);
@@ -1027,6 +1028,22 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "CycleClefAction twice should advance Treble -> Bass -> Alto",
                 );
                 dispatch_studio_action(&studio, &CycleClefAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.parts[0].initial_clef
+                        == tacet_ir::Clef::Percussion,
+                    "third CycleClefAction should advance Alto -> Percussion",
+                );
+                dispatch_studio_action(&studio, &CycleClefAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.parts[0].initial_clef
+                        == tacet_ir::Clef::Tab,
+                    "fourth CycleClefAction should advance Percussion -> Tab",
+                );
+                dispatch_studio_action(&studio, &CycleClefAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.parts[0].initial_clef == c0,
+                    "fifth CycleClefAction should wrap Tab -> Treble",
+                );
                 // Add Grand Staff part & remove it
                 dispatch_studio_action(&studio, &AddStaffPartAction, window, cx);
                 assert_cond(
@@ -1666,8 +1683,20 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     cx,
                 );
                 assert_cond(
+                    studio.read(cx).notation_view == tacet_engraving::NotationViewMode::StaffTab,
+                    "third CycleNotationViewAction must enter StaffTab dual view",
+                );
+                assert_systems_fit_inside_paper(&studio, window, cx, "stage14-staff-tab");
+
+                dispatch_studio_action(
+                    &studio,
+                    &crate::studio::CycleNotationViewAction,
+                    window,
+                    cx,
+                );
+                assert_cond(
                     studio.read(cx).notation_view == tacet_engraving::NotationViewMode::Staff,
-                    "third CycleNotationViewAction must wrap back to Staff",
+                    "fourth CycleNotationViewAction must wrap back to Staff",
                 );
                 window.refresh();
             })
@@ -3211,13 +3240,179 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "stage 26B transport reset checks must restore clean default state",
                 );
 
+                // Stage 27: Native 6-String Guitar TAB, Synchronized Staff + TAB Dual View,
+                // Percussion Clef / SMuFL Drum Kit Engraving, WASM Dialects & Ch-9 Playback.
+                // 27A: Guitar TAB template + live CoreText audit + guitar-tab-wasm edit
+                dispatch_studio_action(&studio, &OpenTemplateGuitarTabAction, window, cx);
+                assert_cond(
+                    studio.read(cx).active_tab().document.parts[0].initial_clef
+                        == tacet_ir::Clef::Tab
+                        && studio.read(cx).authoring_mode
+                            == AuthoringMode::ExternalWasm("guitar-tab-wasm".to_owned()),
+                    "stage 27A OpenTemplateGuitarTabAction must open Clef::Tab with guitar-tab-wasm dialect",
+                );
+                assert_systems_fit_inside_paper(&studio, window, cx, "stage27a-guitar-tab");
+                let tab_inline = studio.read(cx).inline_input.clone();
+                tab_inline.update(cx, |inp, cx| {
+                    let u16_len = inp.utf16_len();
+                    inp.replace_text_in_range(
+                        Some(0..u16_len),
+                        "2:5_ 1:0_ 6:0+5:2+4:2+3:1+2:0+1:0/2",
+                        window,
+                        cx,
+                    );
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 25/26/27A setup error: {e}")));
+            wait_ui_test_frames(cx, 1).await;
+
+            // Stage 27A verify + Stage 27B (Staff+TAB Dual) + Stage 27C setup (Drum Kit)
+            cx.update(|window, cx| {
+                {
+                    let doc = &studio.read(cx).active_tab().document;
+                    let m0_evs = &doc.parts[0].measures[0].voices[0].events;
+                    assert_cond(
+                        m0_evs.len() == 3,
+                        format!("stage 27A expected 3 edited TAB events, got {}", m0_evs.len()),
+                    );
+                    let ev0 = doc.events.get(m0_evs[0]).expect("tab ev0");
+                    let ev2 = doc.events.get(m0_evs[2]).expect("tab ev2");
+                    let fret_ok = matches!(
+                        &ev0.kind,
+                        tacet_ir::EventKind::Note(n)
+                            if n.fretted == Some(tacet_ir::FretPosition { string: 2, fret: 5 })
+                    );
+                    let chord_ok = matches!(
+                        &ev2.kind,
+                        tacet_ir::EventKind::Chord(ns) if ns.len() == 6
+                    );
+                    assert_cond(
+                        fret_ok && chord_ok,
+                        "stage 27A guitar-tab-wasm must preserve explicit FretPosition(2, 5) and 6-string chord",
+                    );
+                }
+                assert_systems_fit_inside_paper(&studio, window, cx, "stage27a-guitar-tab-edited");
+
+                // 27B: Synchronized Staff + Guitar TAB Dual View + lower TAB HitTarget click
+                studio.update(cx, |s, cx| {
+                    s.load_preset(SamplePreset::AutumnLeaves, window, cx);
+                    s.execute_palette_command("view_staff_tab", window, cx);
+                });
+                assert_cond(
+                    studio.read(cx).notation_view == tacet_engraving::NotationViewMode::StaffTab,
+                    "stage 27B palette 'view_staff_tab' must activate StaffTab dual view",
+                );
+                assert_systems_fit_inside_paper(&studio, window, cx, "stage27b-staff-tab");
+                let (tab_dual_hits, tab_px_per_sp) = {
+                    let vp_w: f32 = window.viewport_size().width.into();
+                    let eng = studio.update(cx, |s, _| s.ensure_engraved(vp_w));
+                    let hits: Vec<_> = eng.systems[0]
+                        .hit_regions
+                        .iter()
+                        .filter_map(|(rect, target)| match *target {
+                            tacet_engraving::HitTarget::Note {
+                                part_idx: 0,
+                                measure_idx: 0,
+                                event_idx: 1,
+                                ..
+                            } => Some(*rect),
+                            _ => None,
+                        })
+                        .collect();
+                    (hits, studio.read(cx).px_per_sp)
+                };
+                assert_cond(
+                    tab_dual_hits.len() >= 2,
+                    format!(
+                        "stage 27B Staff+TAB dual must emit upper staff and lower TAB HitTargets for M1 event 1, got {}",
+                        tab_dual_hits.len()
+                    ),
+                );
+                let lower_tab_rect = tab_dual_hits
+                    .into_iter()
+                    .max_by(|a, b| a.y.total_cmp(&b.y))
+                    .unwrap();
+                let lower_tab_pt = point(
+                    px((lower_tab_rect.x + lower_tab_rect.w * 0.5) * tab_px_per_sp),
+                    px((lower_tab_rect.y + lower_tab_rect.h * 0.5) * tab_px_per_sp),
+                );
+                studio.update(cx, |s, cx| {
+                    s.active_tab_mut().selection.event_idx = Some(0);
+                    s.handle_system_click(0, lower_tab_pt, 1, false, false, window, cx);
+                    s.active_drag = None;
+                });
+                assert_cond(
+                    studio.read(cx).active_tab().selection.event_idx == Some(1),
+                    "stage 27B clicking lower TAB fret HitTarget must select event 1",
+                );
+                studio.update(cx, |s, cx| {
+                    s.execute_palette_command("view_staff", window, cx);
+                });
+
+                // 27C: Percussion Clef / SMuFL Drum Kit + drum-grid-wasm + Ch-9 Playback
+                dispatch_studio_action(&studio, &OpenTemplateDrumGrooveAction, window, cx);
+                {
+                    let s = studio.read(cx);
+                    let part0 = &s.active_tab().document.parts[0];
+                    assert_cond(
+                        part0.initial_clef == tacet_ir::Clef::Percussion
+                            && part0.effective_midi_channel(0) == 9
+                            && s.authoring_mode
+                                == AuthoringMode::ExternalWasm("drum-grid-wasm".to_owned()),
+                        "stage 27C OpenTemplateDrumGrooveAction must open Clef::Percussion on ch 9 with drum-grid-wasm",
+                    );
+                }
+                assert_systems_fit_inside_paper(&studio, window, cx, "stage27c-drum-groove");
+                let drum_inline = studio.read(cx).inline_input.clone();
+                drum_inline.update(cx, |inp, cx| {
+                    let u16_len = inp.utf16_len();
+                    inp.replace_text_in_range(
+                        Some(0..u16_len),
+                        "bd+cr_ hh_ sn+hh_ oh_ ht= mt= lt= sn=",
+                        window,
+                        cx,
+                    );
+                });
+                window.refresh();
+            })
+            .unwrap_or_else(|e| fail(format!("stage 27B/27C setup error: {e}")));
+            wait_ui_test_frames(cx, 1).await;
+
+            // Stage 27C verify + finish
+            cx.update(|window, cx| {
+                {
+                    let doc = &studio.read(cx).active_tab().document;
+                    let m0_evs = &doc.parts[0].measures[0].voices[0].events;
+                    assert_cond(
+                        m0_evs.len() == 8,
+                        format!("stage 27C expected 8 drum-grid events, got {}", m0_evs.len()),
+                    );
+                    let ev0 = doc.events.get(m0_evs[0]).expect("drum ev0");
+                    assert_cond(
+                        matches!(&ev0.kind, tacet_ir::EventKind::Chord(ns) if ns.len() == 2),
+                        "stage 27C bd+cr_ must produce simultaneous 2-limb drum chord",
+                    );
+                }
+                assert_systems_fit_inside_paper(&studio, window, cx, "stage27c-drum-groove-edited");
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                assert_cond(
+                    studio.read(cx).audio.playback_snapshot().is_playing,
+                    "stage 27C Drum Kit playback must start cleanly on channel 9",
+                );
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                assert_cond(
+                    !studio.read(cx).audio.playback_snapshot().is_playing,
+                    "stage 27C Drum Kit playback must stop cleanly",
+                );
+
                 println!(
-                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher + Stage 25 Live Tab Drag-Reorder + Stage 26 300-DPI PNG, A-B Loop, Count-in, Speed, Live Seek & Mid-Score Measures verified",
+                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher + Stage 25 Live Tab Drag-Reorder + Stage 26 300-DPI PNG, A-B Loop, Count-in, Speed, Live Seek & Mid-Score Measures + Stage 27 Guitar TAB, Staff+TAB Dual & Percussion Drum Kit verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();
             })
-            .unwrap_or_else(|e| fail(format!("stage 25 live tab drag error: {e}")));
+            .unwrap_or_else(|e| fail(format!("stage 27C verify error: {e}")));
         })
         .detach();
 }

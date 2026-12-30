@@ -9,12 +9,13 @@ use std::sync::Arc;
 use num_rational::Ratio;
 use smufl::Glyph;
 use tacet_ir::{
-    decompose_duration, decompose_tuplet, duration_to_quarters, ArticulationSet, DiatonicStep,
-    DynamicMark, EventId, EventKind, MusicalDuration, NavigationMark, NoteData, OrnamentSet, Pitch,
+    decompose_duration, decompose_tuplet, drum_notation_spec, duration_to_quarters,
+    resolve_guitar_tab_frets, ArticulationSet, Clef, DiatonicStep, DrumHeadStyle, DynamicMark,
+    EventId, EventKind, MusicalDuration, NavigationMark, NoteData, OrnamentSet, Pitch,
     ScoreDocument, SlurRole, SpannerKind,
 };
 
-use crate::fonts::EngravingMetrics;
+use crate::fonts::{measure_embedded_text_bbox_sp, smufl_glyph_bbox, EngravingMetrics};
 use crate::types::{
     BeatAnchorSp, ColorRole, DrawPrimitive, EngravedScore, EngravedSystem, HitTarget,
     MeasureFrameSp, MusicFontTheme, PathCmdSp, PointSp, RectSp,
@@ -23,17 +24,286 @@ use crate::types::{
 use self::beaming::{draw_stems_and_beams, draw_tuplet_markings, PlacedNoteInfo};
 use self::glyphs::{
     accidental_glyph, draw_articulations, draw_clef, draw_key_signature, draw_ledger_lines,
-    draw_time_signature, rest_glyph_and_y,
+    draw_time_signature_for_clef, drum_notehead_glyph, drum_notehead_width, drum_stem_anchor_y,
+    rest_glyph_and_y,
 };
 pub(crate) use self::glyphs::{build_ensemble_bracket, build_grand_staff_brace, build_tapered_arc};
 use self::multirest::collapse_mm_rests_in_system;
 use self::sizing::{
     assign_accidental_columns, break_into_systems, left_indent_for_parts, size_measure,
-    staff_pos_to_y, system_preamble_width_sp, MeasureSizing, RIGHT_MARGIN_SP, STAFF_HEIGHT_SP,
+    staff_height_for_clef, staff_pos_to_y, system_preamble_width_sp, tab_string_y, MeasureSizing,
+    RIGHT_MARGIN_SP, STAFF_HEIGHT_SP, TAB_FRET_FONT_SIZE_SP, TAB_LINE_STEP_SP, TAB_STAFF_HEIGHT_SP,
+    TAB_STRING_COUNT,
 };
 pub(crate) use self::sizing::{
     estimate_text_width_sp, primitive_y_extents, shift_primitive_y, shift_rect_y, MeasureXLayout,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DualStripMode {
+    None,
+    Jianpu,
+    Tab,
+}
+
+/// Emits 6 horizontal guitar TAB string lines interrupted cleanly around fret numerals,
+/// TAB clef emblems, and rest symbols so string ink never strikes through digits.
+fn emit_interrupted_tab_string_lines(
+    primitives: &mut Vec<DrawPrimitive>,
+    left_x: f32,
+    right_x: f32,
+    staff_top_y: f32,
+    line_thickness: f32,
+    cutouts: &[Vec<(f32, f32)>; TAB_STRING_COUNT],
+) {
+    for (s_idx, raw_cuts) in cutouts.iter().enumerate() {
+        let y = staff_top_y + (s_idx as f32) * TAB_LINE_STEP_SP - line_thickness * 0.5;
+        let mut intervals: Vec<(f32, f32)> = raw_cuts
+            .iter()
+            .filter_map(|&(a, b)| {
+                let lo = a.max(left_x);
+                let hi = b.min(right_x);
+                (hi > lo + 1e-3).then_some((lo, hi))
+            })
+            .collect();
+        intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut merged: Vec<(f32, f32)> = Vec::with_capacity(intervals.len());
+        for (lo, hi) in intervals {
+            if let Some(last) = merged.last_mut() {
+                if lo <= last.1 + 0.04 {
+                    last.1 = last.1.max(hi);
+                    continue;
+                }
+            }
+            merged.push((lo, hi));
+        }
+
+        let mut seg_x = left_x;
+        for (cut_lo, cut_hi) in merged {
+            if cut_lo - seg_x > 0.08 {
+                primitives.push(DrawPrimitive::Rect {
+                    rect_sp: RectSp::new(seg_x, y, cut_lo - seg_x, line_thickness),
+                    role: ColorRole::StaffLine,
+                    pixel_snap_y: true,
+                });
+            }
+            seg_x = seg_x.max(cut_hi);
+        }
+        if right_x - seg_x > 0.08 {
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(seg_x, y, right_x - seg_x, line_thickness),
+                role: ColorRole::StaffLine,
+                pixel_snap_y: true,
+            });
+        }
+    }
+}
+
+/// Appends a notehead-aligned stemless 6-string Guitar TAB strip directly underneath a pitched
+/// 5-line part inside PASS 1 (part-local Y where the upper 5-line staff top is `0.0`).
+#[allow(clippy::too_many_arguments)]
+fn append_aligned_dual_tab_for_part(
+    doc: &ScoreDocument,
+    metrics: &EngravingMetrics,
+    p_idx: usize,
+    measure_layouts: &[MeasureXLayout],
+    measure_tp_x: &[HashMap<MusicalDuration, f32>],
+    left_indent: f32,
+    actual_system_right: f32,
+    total_measures: usize,
+    current_part_max_y: f32,
+    part_primitives: &mut Vec<DrawPrimitive>,
+    part_hits: &mut Vec<(RectSp, HitTarget)>,
+) -> f32 {
+    if measure_layouts.is_empty() || p_idx >= doc.parts.len() {
+        return current_part_max_y;
+    }
+    let tab_top = current_part_max_y + 1.35;
+    let mut cutouts: [Vec<(f32, f32)>; TAB_STRING_COUNT] = std::array::from_fn(|_| Vec::new());
+
+    // TAB clef emblem at left preamble.
+    let clef_x = left_indent + 0.7;
+    draw_clef(part_primitives, Clef::Tab, clef_x, tab_top, 1.0);
+    for c in &mut cutouts {
+        c.push((clef_x - 0.14, clef_x + 1.90));
+    }
+
+    // Optically centered fret numbers synchronized to the upper 5-line notehead X positions.
+    for (ml_idx, ml) in measure_layouts.iter().enumerate() {
+        let m_idx = ml.m_idx;
+        let tp_x = &measure_tp_x[ml_idx];
+        let Some(measure) = doc.parts[p_idx].measures.get(m_idx) else {
+            continue;
+        };
+        for (v_idx, voice) in measure.voices.iter().enumerate() {
+            let mut offset = Ratio::new(0, 1);
+            for (e_idx, &ev_id) in voice.events.iter().enumerate() {
+                let Some(ev) = doc.events.get(ev_id) else {
+                    continue;
+                };
+                let x = tp_x.get(&offset).copied().unwrap_or(ml.content_start_x);
+                let semi = doc.parts[p_idx].transposition_semitones;
+                let raw_notes: Vec<NoteData> = match &ev.kind {
+                    EventKind::Rest => Vec::new(),
+                    EventKind::Note(n) => vec![*n],
+                    EventKind::Chord(notes) => notes.clone(),
+                }
+                .into_iter()
+                .map(|mut n| {
+                    if semi != 0 {
+                        let key = doc.effective_key(p_idx, m_idx);
+                        n.pitch = key.spell_transposed_pitch(n.pitch, semi);
+                    }
+                    n
+                })
+                .collect();
+                if !raw_notes.is_empty() {
+                    let frets = resolve_guitar_tab_frets(&raw_notes);
+                    let col_cx = x + 0.58;
+                    let mut min_fx = col_cx - 0.45;
+                    let mut max_fx = col_cx + 0.45;
+                    let mut min_fy = f32::MAX;
+                    let mut max_fy = f32::MIN;
+                    for fp in &frets {
+                        let fret_str = fp.fret.to_string();
+                        let bb = measure_embedded_text_bbox_sp(
+                            &fret_str,
+                            PointSp::new(0.0, 0.0),
+                            TAB_FRET_FONT_SIZE_SP,
+                            true,
+                            false,
+                        );
+                        let sy = tab_string_y(tab_top, fp.string);
+                        let lx = col_cx - (bb.x + bb.w * 0.5);
+                        let ly = sy - (bb.y + bb.h * 0.5);
+                        let ink_l = lx + bb.x;
+                        let ink_r = ink_l + bb.w;
+                        min_fx = min_fx.min(ink_l);
+                        max_fx = max_fx.max(ink_r);
+                        min_fy = min_fy.min(sy - 0.62);
+                        max_fy = max_fy.max(sy + 0.62);
+                        cutouts[(fp.string.clamp(1, 6) - 1) as usize]
+                            .push((ink_l - 0.18, ink_r + 0.18));
+                        part_primitives.push(DrawPrimitive::TextLabel {
+                            pos_sp: PointSp::new(lx, ly),
+                            text: fret_str,
+                            size_sp: TAB_FRET_FONT_SIZE_SP,
+                            bold: true,
+                            italic: false,
+                            role: ColorRole::Ink,
+                        });
+                    }
+                    part_hits.push((
+                        RectSp::new(
+                            min_fx - 0.25,
+                            min_fy,
+                            (max_fx - min_fx) + 0.5,
+                            (max_fy - min_fy).max(1.2),
+                        ),
+                        HitTarget::Note {
+                            part_idx: p_idx,
+                            measure_id: measure.id,
+                            measure_idx: m_idx,
+                            voice_idx: v_idx,
+                            event_idx: e_idx,
+                            event_id: ev_id,
+                            staff_top_y_sp: tab_top,
+                            clef: Clef::Tab,
+                        },
+                    ));
+                }
+                offset += ev.duration;
+            }
+        }
+    }
+
+    // Emit the 6 interrupted string lines + vertical barlines for this Dual TAB strip.
+    emit_interrupted_tab_string_lines(
+        part_primitives,
+        left_indent,
+        actual_system_right,
+        tab_top,
+        metrics.staff_line_thickness,
+        &cutouts,
+    );
+    part_primitives.push(DrawPrimitive::Rect {
+        rect_sp: RectSp::new(
+            left_indent,
+            tab_top,
+            metrics.barline_thickness,
+            TAB_STAFF_HEIGHT_SP,
+        ),
+        role: ColorRole::Ink,
+        pixel_snap_y: false,
+    });
+    for ml in measure_layouts {
+        let is_final = ml.m_idx + 1 == total_measures;
+        if ml.rep_start {
+            let rep_x = ml.x_start + ml.attr_w;
+            part_primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(
+                    rep_x,
+                    tab_top,
+                    metrics.thick_barline_thickness,
+                    TAB_STAFF_HEIGHT_SP,
+                ),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+            let thin_x = rep_x + metrics.thick_barline_thickness + metrics.barline_separation;
+            part_primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(
+                    thin_x,
+                    tab_top,
+                    metrics.barline_thickness,
+                    TAB_STAFF_HEIGHT_SP,
+                ),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+        }
+        if ml.rep_end || is_final {
+            let thin_x = ml.x_end
+                - metrics.thick_barline_thickness
+                - metrics.barline_separation
+                - metrics.barline_thickness;
+            part_primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(
+                    thin_x,
+                    tab_top,
+                    metrics.barline_thickness,
+                    TAB_STAFF_HEIGHT_SP,
+                ),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+            part_primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(
+                    ml.x_end - metrics.thick_barline_thickness,
+                    tab_top,
+                    metrics.thick_barline_thickness,
+                    TAB_STAFF_HEIGHT_SP,
+                ),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+        } else {
+            part_primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(
+                    ml.x_end - metrics.barline_thickness * 0.5,
+                    tab_top,
+                    metrics.barline_thickness,
+                    TAB_STAFF_HEIGHT_SP,
+                ),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+        }
+    }
+
+    tab_top + TAB_STAFF_HEIGHT_SP + 0.65
+}
 
 /// Resolves an arbitrary rhythmic beat offset within a measure to an exact horizontal X
 /// coordinate (`StaffSpaces`), linearly interpolating between bracketing note timepoints when
@@ -145,7 +415,7 @@ pub fn engrave_score_with_mm_rests(
         font_theme,
         viewport_width_sp,
         collapse_multimeasure_rests,
-        false,
+        DualStripMode::None,
     )
 }
 
@@ -156,7 +426,29 @@ pub(crate) fn engrave_score_with_dual_jianpu(
     font_theme: MusicFontTheme,
     viewport_width_sp: f32,
 ) -> EngravedScore {
-    engrave_score_inner(doc, font_theme, viewport_width_sp, false, true)
+    engrave_score_inner(
+        doc,
+        font_theme,
+        viewport_width_sp,
+        false,
+        DualStripMode::Jianpu,
+    )
+}
+
+/// Runs the synchronized 5-Line Staff + 6-String Guitar TAB Dual View layout pipeline where every
+/// pitched part receives a notehead-aligned 6-line TAB strip directly underneath its 5-line staff.
+pub(crate) fn engrave_score_with_dual_tab(
+    doc: &ScoreDocument,
+    font_theme: MusicFontTheme,
+    viewport_width_sp: f32,
+) -> EngravedScore {
+    engrave_score_inner(
+        doc,
+        font_theme,
+        viewport_width_sp,
+        false,
+        DualStripMode::Tab,
+    )
 }
 
 fn engrave_score_inner(
@@ -164,7 +456,7 @@ fn engrave_score_inner(
     font_theme: MusicFontTheme,
     viewport_width_sp: f32,
     collapse_multimeasure_rests: bool,
-    include_dual_jianpu: bool,
+    dual_mode: DualStripMode,
 ) -> EngravedScore {
     let metrics = EngravingMetrics::from_theme(font_theme);
     let usable_width = viewport_width_sp.max(36.0);
@@ -211,7 +503,7 @@ fn engrave_score_inner(
             range,
             usable_width,
             measure_count,
-            include_dual_jianpu,
+            dual_mode,
         );
         if collapse_multimeasure_rests && !doc.parts.is_empty() {
             collapse_mm_rests_in_system(doc, &mut sys);
@@ -337,7 +629,7 @@ pub fn engrave_score_incremental(
                         range.clone(),
                         usable_width,
                         measure_count,
-                        false,
+                        DualStripMode::None,
                     );
                     if collapse_multimeasure_rests && part_count > 0 {
                         collapse_mm_rests_in_system(doc, &mut sys);
@@ -385,7 +677,7 @@ pub fn engrave_score_incremental(
             range.clone(),
             usable_width,
             measure_count,
-            false,
+            DualStripMode::None,
         );
         if collapse_multimeasure_rests && part_count > 0 {
             collapse_mm_rests_in_system(doc, &mut sys);
@@ -484,7 +776,7 @@ fn build_system(
     measure_range: std::ops::Range<usize>,
     usable_width_sp: f32,
     total_measures: usize,
-    include_dual_jianpu: bool,
+    dual_mode: DualStripMode,
 ) -> EngravedSystem {
     let part_count = doc.parts.len();
     let left_indent = left_indent_for_parts(part_count);
@@ -587,6 +879,13 @@ fn build_system(
 
     // PASS 1: Build every part's notation primitives in part-local Y (`staff_top = 0.0`),
     // tracking exact vertical bounds so chords, voltas, dynamics, and lyrics sit in clean lanes.
+    let part_clefs: Vec<Clef> = (0..part_count)
+        .map(|p| doc.effective_clef(p, measure_range.start))
+        .collect();
+    let part_staff_h: Vec<f32> = part_clefs
+        .iter()
+        .map(|&c| staff_height_for_clef(c))
+        .collect();
     let mut part_primitives: Vec<Vec<DrawPrimitive>> = vec![Vec::new(); part_count];
     let mut part_hits: Vec<Vec<(RectSp, HitTarget)>> = vec![Vec::new(); part_count];
     let mut part_frames: Vec<Vec<MeasureFrameSp>> = vec![Vec::new(); part_count];
@@ -597,16 +896,25 @@ fn build_system(
     let mut part_rehearsals: Vec<PendingRehearsalMark> = Vec::new();
     let mut part_spanners: Vec<Vec<PendingSpannerSlice>> = vec![Vec::new(); part_count];
     let mut part_min_y: Vec<f32> = vec![-0.4; part_count];
-    let mut part_max_y: Vec<f32> = vec![STAFF_HEIGHT_SP + 0.4; part_count];
+    let mut part_max_y: Vec<f32> = part_staff_h.iter().map(|&h| h + 0.4).collect();
+    let mut part_tab_cutouts: Vec<[Vec<(f32, f32)>; TAB_STRING_COUNT]> = (0..part_count)
+        .map(|_| std::array::from_fn(|_| Vec::new()))
+        .collect();
     let mut clef_top_y_part0 = -1.2f32;
     let mut pending_voltas: Vec<PendingVolta> = Vec::new();
 
     for (p_idx, p_prims) in part_primitives.iter_mut().enumerate() {
         // System preamble (clef, key signature, time signature) in local Y = 0.0.
         let mut cx = left_indent + 0.7;
-        let clef = doc.effective_clef(p_idx, measure_range.start);
+        let clef = part_clefs[p_idx];
+        let staff_h = part_staff_h[p_idx];
         let clef_start_idx = p_prims.len();
         draw_clef(p_prims, clef, cx, 0.0, 1.0);
+        if clef.is_tab() {
+            for c in &mut part_tab_cutouts[p_idx] {
+                c.push((cx - 0.14, cx + 1.90));
+            }
+        }
         if p_idx == 0 {
             for pr in &p_prims[clef_start_idx..] {
                 let (ey0, _) = primitive_y_extents(font_theme, pr);
@@ -614,7 +922,7 @@ fn build_system(
             }
         }
         part_hits[p_idx].push((
-            RectSp::new(cx - 0.3, -0.6, 2.6, STAFF_HEIGHT_SP + 1.2),
+            RectSp::new(cx - 0.3, -0.6, 2.6, staff_h + 1.2),
             HitTarget::Clef {
                 part_idx: p_idx,
                 clef,
@@ -625,10 +933,10 @@ fn build_system(
         let key = doc.effective_key(p_idx, measure_range.start);
         let key_start_x = cx;
         cx = draw_key_signature(p_prims, key, clef, cx, 0.0);
-        if cx > key_start_x || key.fifths == 0 {
+        if !clef.suppresses_key_and_accidentals() && (cx > key_start_x || key.fifths == 0) {
             let kw = (cx - key_start_x).max(1.2);
             part_hits[p_idx].push((
-                RectSp::new(key_start_x - 0.15, -0.4, kw + 0.25, STAFF_HEIGHT_SP + 0.8),
+                RectSp::new(key_start_x - 0.15, -0.4, kw + 0.25, staff_h + 0.8),
                 HitTarget::KeySignature {
                     part_idx: p_idx,
                     measure_idx: measure_range.start,
@@ -645,9 +953,16 @@ fn build_system(
                 .is_some();
         if show_time {
             let ts = doc.effective_time(p_idx, measure_range.start);
-            draw_time_signature(p_prims, ts, cx + 0.35, 0.0);
+            draw_time_signature_for_clef(p_prims, ts, clef, cx + 0.35, 0.0);
+            if clef.is_tab() {
+                let digit_cols = ts.num.to_string().len().max(ts.den.to_string().len()) as f32;
+                let ts_w = digit_cols * 1.15 + 0.35;
+                for cutouts in &mut part_tab_cutouts[p_idx][1..=4] {
+                    cutouts.push((cx + 0.22, cx + 0.35 + ts_w));
+                }
+            }
             part_hits[p_idx].push((
-                RectSp::new(cx + 0.15, -0.4, 2.2, STAFF_HEIGHT_SP + 0.8),
+                RectSp::new(cx + 0.15, -0.4, 2.2, staff_h + 0.8),
                 HitTarget::TimeSignature {
                     part_idx: p_idx,
                     measure_idx: measure_range.start,
@@ -686,8 +1001,13 @@ fn build_system(
                     let mut ax = ml.x_start + 0.45;
                     if let Some(new_clef) = attrs.clef {
                         draw_clef(p_prims, new_clef, ax, 0.0, 0.80);
+                        if part_clefs[p_idx].is_tab() {
+                            for c in &mut part_tab_cutouts[p_idx] {
+                                c.push((ax - 0.12, ax + 1.65));
+                            }
+                        }
                         part_hits[p_idx].push((
-                            RectSp::new(ax - 0.25, -0.5, 2.3, STAFF_HEIGHT_SP + 1.0),
+                            RectSp::new(ax - 0.25, -0.5, 2.3, staff_h + 1.0),
                             HitTarget::Clef {
                                 part_idx: p_idx,
                                 clef: new_clef,
@@ -699,14 +1019,25 @@ fn build_system(
                         ax = draw_key_signature(p_prims, new_key, clef, ax, 0.0);
                     }
                     if let Some(new_time) = attrs.time {
-                        draw_time_signature(p_prims, new_time, ax + 0.2, 0.0);
+                        draw_time_signature_for_clef(p_prims, new_time, clef, ax + 0.2, 0.0);
+                        if part_clefs[p_idx].is_tab() {
+                            let digit_cols = new_time
+                                .num
+                                .to_string()
+                                .len()
+                                .max(new_time.den.to_string().len())
+                                as f32;
+                            for cutouts in &mut part_tab_cutouts[p_idx][1..=4] {
+                                cutouts.push((ax + 0.10, ax + 0.2 + digit_cols * 1.15 + 0.35));
+                            }
+                        }
                     }
                 }
             }
 
             if ml.rep_start {
                 part_hits[p_idx].push((
-                    RectSp::new(ml.x_start - 0.35, -0.3, 1.35, STAFF_HEIGHT_SP + 0.6),
+                    RectSp::new(ml.x_start - 0.35, -0.3, 1.35, staff_h + 0.6),
                     HitTarget::RepeatBarline {
                         part_idx: p_idx,
                         measure_idx: m_idx,
@@ -715,7 +1046,7 @@ fn build_system(
             }
             if ml.rep_end {
                 part_hits[p_idx].push((
-                    RectSp::new(ml.x_end - 1.0, -0.3, 1.35, STAFF_HEIGHT_SP + 0.6),
+                    RectSp::new(ml.x_end - 1.0, -0.3, 1.35, staff_h + 0.6),
                     HitTarget::RepeatBarline {
                         part_idx: p_idx,
                         measure_idx: m_idx,
@@ -727,7 +1058,7 @@ fn build_system(
                 ml.x_start + 0.08,
                 -0.95,
                 (ml.measure_w - 0.16).max(1.0),
-                STAFF_HEIGHT_SP + 1.9,
+                staff_h + 1.9,
             );
             part_frames[p_idx].push(MeasureFrameSp {
                 part_idx: p_idx,
@@ -806,7 +1137,7 @@ fn build_system(
             // measure, honoring `accidental_override` and suppressing redundant accidentals on
             // mid-system cross-barline tied continuation noteheads (Gould / Verovio / music21).
             let mut shown_accidental: HashMap<(usize, usize, usize), i8> = HashMap::new();
-            {
+            if !clef.suppresses_key_and_accidentals() {
                 let mut bar_notes: Vec<(MusicalDuration, usize, usize, usize, NoteData, bool)> =
                     Vec::new();
                 for (v_idx, voice) in measure.voices.iter().enumerate() {
@@ -910,17 +1241,24 @@ fn build_system(
                         }
                     }
 
+                    let is_tab_staff = part_clefs[p_idx].is_tab();
                     match &ev.kind {
                         EventKind::Rest => {
-                            let rest_y_offset = if voice_count > 1 {
-                                if v_idx == 0 {
-                                    -1.0
-                                } else {
-                                    1.0
-                                }
+                            let tab_center_shift = if is_tab_staff {
+                                (TAB_STAFF_HEIGHT_SP - STAFF_HEIGHT_SP) * 0.5
                             } else {
                                 0.0
                             };
+                            let rest_y_offset = tab_center_shift
+                                + if voice_count > 1 {
+                                    if v_idx == 0 {
+                                        -1.0
+                                    } else {
+                                        1.0
+                                    }
+                                } else {
+                                    0.0
+                                };
                             let (glyph, y_sp) = rest_glyph_and_y(base_denom, rest_y_offset);
                             p_prims.push(DrawPrimitive::SmuflGlyph {
                                 pos_sp: PointSp::new(x, y_sp),
@@ -930,6 +1268,23 @@ fn build_system(
                                 role: ColorRole::Ink,
                                 event_id: Some(ev_id),
                             });
+                            if is_tab_staff {
+                                if let Some(rbb) = smufl_glyph_bbox(
+                                    font_theme,
+                                    glyph.codepoint(),
+                                    PointSp::new(x, y_sp),
+                                    1.0,
+                                ) {
+                                    for (s, cutouts) in
+                                        part_tab_cutouts[p_idx].iter_mut().enumerate()
+                                    {
+                                        let sy = (s as f32) * TAB_LINE_STEP_SP;
+                                        if sy >= rbb.y - 0.16 && sy <= rbb.y + rbb.h + 0.16 {
+                                            cutouts.push((rbb.x - 0.18, rbb.x + rbb.w + 0.18));
+                                        }
+                                    }
+                                }
+                            }
                             if dots > 0 {
                                 for d in 0..dots {
                                     p_prims.push(DrawPrimitive::SmuflGlyph {
@@ -945,7 +1300,7 @@ fn build_system(
                                     });
                                 }
                             }
-                            let hit_rect = RectSp::new(x - 0.25, 0.6, 1.5, 2.8);
+                            let hit_rect = RectSp::new(x - 0.25, 0.6 + tab_center_shift, 1.5, 2.8);
                             part_hits[p_idx].push((
                                 hit_rect,
                                 HitTarget::Note {
@@ -960,9 +1315,169 @@ fn build_system(
                                 },
                             ));
                         }
+                        EventKind::Note(_) | EventKind::Chord(_) if is_tab_staff => {
+                            let raw_notes: Vec<(usize, NoteData)> = match &ev.kind {
+                                EventKind::Rest => Vec::new(),
+                                EventKind::Note(n) => vec![(0, *n)],
+                                EventKind::Chord(notes) => {
+                                    notes.iter().copied().enumerate().collect()
+                                }
+                            };
+                            let notes_slice: Vec<NoteData> =
+                                raw_notes.iter().map(|(_, n)| *n).collect();
+                            let frets = resolve_guitar_tab_frets(&notes_slice);
+                            let col_cx = x + 0.58;
+                            let mut min_fx = col_cx - 0.45;
+                            let mut max_fx = col_cx + 0.45;
+                            let mut min_sy = f32::MAX;
+                            let mut max_sy = f32::MIN;
+
+                            for (&(orig_idx, note_data), fp) in raw_notes.iter().zip(&frets) {
+                                let fret_str = fp.fret.to_string();
+                                let bb = measure_embedded_text_bbox_sp(
+                                    &fret_str,
+                                    PointSp::new(0.0, 0.0),
+                                    TAB_FRET_FONT_SIZE_SP,
+                                    true,
+                                    false,
+                                );
+                                let sy = tab_string_y(0.0, fp.string);
+                                let lx = col_cx - (bb.x + bb.w * 0.5);
+                                let ly = sy - (bb.y + bb.h * 0.5);
+                                let ink_l = lx + bb.x;
+                                let ink_r = ink_l + bb.w;
+                                min_fx = min_fx.min(ink_l);
+                                max_fx = max_fx.max(ink_r);
+                                min_sy = min_sy.min(sy);
+                                max_sy = max_sy.max(sy);
+                                part_tab_cutouts[p_idx][(fp.string.clamp(1, 6) - 1) as usize]
+                                    .push((ink_l - 0.18, ink_r + 0.18));
+                                p_prims.push(DrawPrimitive::TextLabel {
+                                    pos_sp: PointSp::new(lx, ly),
+                                    text: fret_str,
+                                    size_sp: TAB_FRET_FONT_SIZE_SP,
+                                    bold: true,
+                                    italic: false,
+                                    role: ColorRole::Ink,
+                                });
+
+                                // Ties arch cleanly above String 1 so arcs never cross string lines or digits.
+                                let midi = note_data.pitch.to_midi();
+                                if let Some((prev_pt, _)) = open_ties.remove(&(v_idx, midi)) {
+                                    p_prims.push(build_tapered_arc(
+                                        prev_pt,
+                                        PointSp::new(col_cx - 0.20, -0.68),
+                                        -0.68,
+                                        Some(ev_id),
+                                    ));
+                                }
+                                if ev.is_note_tied(orig_idx) {
+                                    open_ties.insert(
+                                        (v_idx, midi),
+                                        (PointSp::new(col_cx + 0.20, -0.68), false),
+                                    );
+                                }
+                            }
+
+                            // Slurs arch cleanly above String 1.
+                            if matches!(ev.slur, SlurRole::End | SlurRole::StartAndEnd) {
+                                if let Some((slur_start, _)) = open_slur_from.remove(&v_idx) {
+                                    p_prims.push(build_tapered_arc(
+                                        slur_start,
+                                        PointSp::new(col_cx, -0.85),
+                                        -0.95,
+                                        Some(ev_id),
+                                    ));
+                                }
+                            }
+                            if matches!(ev.slur, SlurRole::Start | SlurRole::StartAndEnd) {
+                                open_slur_from.insert(v_idx, (PointSp::new(col_cx, -0.85), false));
+                            }
+
+                            // Articulations above String 1 (clear of all 6 strings and below-staff stems).
+                            let non_fermata = ev.articulations - ArticulationSet::FERMATA;
+                            draw_articulations(
+                                p_prims,
+                                non_fermata,
+                                col_cx,
+                                0.0,
+                                TAB_STAFF_HEIGHT_SP,
+                                false,
+                                false,
+                                v_idx,
+                            );
+
+                            // Augmentation dots beside the below-staff rhythmic stem.
+                            if dots > 0 {
+                                for d in 0..dots {
+                                    p_prims.push(DrawPrimitive::SmuflGlyph {
+                                        pos_sp: PointSp::new(
+                                            col_cx + 0.48 + (d as f32) * 0.48,
+                                            TAB_STAFF_HEIGHT_SP + 1.55,
+                                        ),
+                                        glyph: Glyph::AugmentationDot,
+                                        codepoint: Glyph::AugmentationDot.codepoint(),
+                                        scale: 1.0,
+                                        role: ColorRole::Ink,
+                                        event_id: Some(ev_id),
+                                    });
+                                }
+                            }
+
+                            let hit_rect = RectSp::new(
+                                min_fx - 0.28,
+                                min_sy - 0.62,
+                                (max_fx - min_fx) + 0.56,
+                                (max_sy - min_sy) + 1.24,
+                            );
+                            part_hits[p_idx].push((
+                                hit_rect,
+                                HitTarget::Note {
+                                    part_idx: p_idx,
+                                    measure_id: measure.id,
+                                    measure_idx: m_idx,
+                                    voice_idx: v_idx,
+                                    event_idx: e_idx,
+                                    event_id: ev_id,
+                                    staff_top_y_sp: 0.0,
+                                    clef,
+                                },
+                            ));
+
+                            let beat_unit = time.beat_unit();
+                            let beat_bucket = (offset / beat_unit).to_integer();
+                            let stem_top = TAB_STAFF_HEIGHT_SP + 0.85;
+                            let stem_len = if base_denom == 2 { 1.15 } else { 1.80 };
+                            placed_events.push(PlacedNoteInfo {
+                                event_id: ev_id,
+                                x,
+                                head_w: 1.16,
+                                top_y: stem_top,
+                                bot_y: stem_top,
+                                avg_pos: 4.0,
+                                base_denom,
+                                beat_bucket,
+                                stem_up: false,
+                                force_stem_dir: Some(false),
+                                custom_stem_len: Some(stem_len),
+                                center_stem_x: true,
+                                stem_up_se_y: 0.0,
+                                stem_down_nw_y: 0.0,
+                                staff_bottom_y: TAB_STAFF_HEIGHT_SP,
+                                tuplet: tuplet_info,
+                                has_fermata: ev.articulations.contains(ArticulationSet::FERMATA),
+                                tremolo_strokes: 0,
+                                has_glissando: false,
+                                stem_tip_y: stem_top + stem_len,
+                                is_beamed: false,
+                            });
+                        }
                         EventKind::Note(_) | EventKind::Chord(_) => {
-                            let (ottava_vis_steps, _) =
-                                doc.ottava_displacement_at(p_idx, m_idx, offset);
+                            let (ottava_vis_steps, _) = if clef.is_percussion() {
+                                (0, 0)
+                            } else {
+                                doc.ottava_displacement_at(p_idx, m_idx, offset)
+                            };
                             let vis_pos = |p: Pitch| p.staff_position(clef) + ottava_vis_steps;
                             let mut sorted_notes: Vec<(usize, NoteData)> = match &ev.kind {
                                 EventKind::Rest => Vec::new(),
@@ -975,16 +1490,34 @@ fn build_system(
                             let pitches: Vec<Pitch> =
                                 sorted_notes.iter().map(|(_, n)| n.pitch).collect();
 
-                            let head_glyph = match base_denom {
-                                1 => Glyph::NoteheadWhole,
-                                2 => Glyph::NoteheadHalf,
-                                _ => Glyph::NoteheadBlack,
-                            };
-                            let head_w = match base_denom {
-                                1 => metrics.notehead_whole_width,
-                                2 => metrics.notehead_half_width,
-                                _ => metrics.notehead_black_width,
-                            };
+                            let note_glyphs: Vec<(Glyph, DrumHeadStyle, f32)> = pitches
+                                .iter()
+                                .map(|&pitch| {
+                                    if clef.is_percussion() {
+                                        let style = drum_notation_spec(pitch.to_midi()).head_style;
+                                        let g = drum_notehead_glyph(style, base_denom);
+                                        let w =
+                                            drum_notehead_width(metrics, font_theme, g, base_denom);
+                                        (g, style, w)
+                                    } else {
+                                        let g = match base_denom {
+                                            1 => Glyph::NoteheadWhole,
+                                            2 => Glyph::NoteheadHalf,
+                                            _ => Glyph::NoteheadBlack,
+                                        };
+                                        let w = match base_denom {
+                                            1 => metrics.notehead_whole_width,
+                                            2 => metrics.notehead_half_width,
+                                            _ => metrics.notehead_black_width,
+                                        };
+                                        (g, DrumHeadStyle::Normal, w)
+                                    }
+                                })
+                                .collect();
+                            let head_w = note_glyphs
+                                .iter()
+                                .map(|&(_, _, w)| w)
+                                .fold(metrics.notehead_black_width, f32::max);
 
                             let (Some(&first_p), Some(&last_p)) = (pitches.first(), pitches.last())
                             else {
@@ -997,9 +1530,21 @@ fn build_system(
                             let bot_y = staff_pos_to_y(0.0, min_pos);
                             let stem_up = if voice_count > 1 {
                                 v_idx == 0
+                            } else if clef.is_percussion() {
+                                true
                             } else {
                                 avg_pos < 4.0
                             };
+                            let bot_style = note_glyphs
+                                .first()
+                                .map(|&(_, s, _)| s)
+                                .unwrap_or(DrumHeadStyle::Normal);
+                            let top_style = note_glyphs
+                                .last()
+                                .map(|&(_, s, _)| s)
+                                .unwrap_or(DrumHeadStyle::Normal);
+                            let stem_up_se_y = drum_stem_anchor_y(bot_style, metrics, true);
+                            let stem_down_nw_y = drum_stem_anchor_y(top_style, metrics, false);
 
                             // Adjacent 2nd-interval horizontal notehead displacement across the stem.
                             let mut displaced = vec![false; pitches.len()];
@@ -1228,6 +1773,7 @@ fn build_system(
                                 let pos = vis_pos(*pitch);
                                 let y = staff_pos_to_y(0.0, pos);
                                 let hx = head_xs[k];
+                                let head_glyph = note_glyphs[k].0;
 
                                 p_prims.push(DrawPrimitive::SmuflGlyph {
                                     pos_sp: PointSp::new(hx, y),
@@ -1370,6 +1916,16 @@ fn build_system(
                                 base_denom,
                                 beat_bucket,
                                 stem_up,
+                                force_stem_dir: if clef.is_percussion() && voice_count <= 1 {
+                                    Some(true)
+                                } else {
+                                    None
+                                },
+                                custom_stem_len: None,
+                                center_stem_x: false,
+                                stem_up_se_y,
+                                stem_down_nw_y,
+                                staff_bottom_y: STAFF_HEIGHT_SP,
                                 tuplet: tuplet_info,
                                 has_fermata: ev.articulations.contains(ArticulationSet::FERMATA),
                                 tremolo_strokes,
@@ -1550,7 +2106,7 @@ fn build_system(
         // 1. BELOW-staff Dynamics lane, deduplicated across simultaneous voices and nudged
         //    horizontally when consecutive markings crowd (e.g. `fp` followed quickly by `sfz`).
         if !part_dynamics[p_idx].is_empty() {
-            let dyn_baseline_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 0.7) + 1.55;
+            let dyn_baseline_y = part_max_y[p_idx].max(staff_h + 0.7) + 1.55;
             part_dynamics[p_idx].sort_by(|a, b| {
                 a.x_sp
                     .partial_cmp(&b.x_sp)
@@ -1616,7 +2172,7 @@ fn build_system(
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         if !hairpin_slices.is_empty() {
-            let hp_mid_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 0.9) + 1.0;
+            let hp_mid_y = part_max_y[p_idx].max(staff_h + 0.9) + 1.0;
             for i in 0..hairpin_slices.len() {
                 let sp = hairpin_slices[i];
                 let hp_end = hairpin_slices
@@ -1663,7 +2219,7 @@ fn build_system(
             verses.sort_unstable();
             verses.dedup();
             for v in verses {
-                let lyr_baseline_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 0.9) + 1.65;
+                let lyr_baseline_y = part_max_y[p_idx].max(staff_h + 0.9) + 1.65;
                 for l in part_lyrics[p_idx].iter().filter(|l| l.verse == v) {
                     let lw = estimate_text_width_sp(&l.text, 1.25).max(1.2);
                     part_hits[p_idx].push((
@@ -1699,7 +2255,7 @@ fn build_system(
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         if !pedal_slices.is_empty() {
-            let ped_y = part_max_y[p_idx].max(STAFF_HEIGHT_SP + 1.0) + 1.45;
+            let ped_y = part_max_y[p_idx].max(staff_h + 1.0) + 1.45;
             let ped_label_advance = estimate_text_width_sp("Ped.", 1.15).max(2.35) + 0.15;
             for i in 0..pedal_slices.len() {
                 let sp = pedal_slices[i];
@@ -1743,19 +2299,39 @@ fn build_system(
             part_max_y[p_idx] = ped_y + 0.55;
         }
 
-        // 3b. Synchronized Dual View: append notehead-aligned Jianpu strip directly below this part.
-        if include_dual_jianpu {
-            part_max_y[p_idx] = crate::jianpu_layout::append_aligned_dual_jianpu_for_part(
-                doc,
-                font_theme,
-                p_idx,
-                &measure_layouts,
-                &measure_tp_x,
-                left_indent,
-                part_max_y[p_idx],
-                p_prims,
-                &mut part_hits[p_idx],
-            );
+        // 3b. Synchronized Dual View: append notehead-aligned Jianpu or 6-Line TAB strip below this part.
+        match dual_mode {
+            DualStripMode::Jianpu => {
+                part_max_y[p_idx] = crate::jianpu_layout::append_aligned_dual_jianpu_for_part(
+                    doc,
+                    font_theme,
+                    p_idx,
+                    &measure_layouts,
+                    &measure_tp_x,
+                    left_indent,
+                    part_max_y[p_idx],
+                    p_prims,
+                    &mut part_hits[p_idx],
+                );
+            }
+            DualStripMode::Tab
+                if !part_clefs[p_idx].is_tab() && !part_clefs[p_idx].is_percussion() =>
+            {
+                part_max_y[p_idx] = append_aligned_dual_tab_for_part(
+                    doc,
+                    metrics,
+                    p_idx,
+                    &measure_layouts,
+                    &measure_tp_x,
+                    left_indent,
+                    actual_system_right,
+                    total_measures,
+                    part_max_y[p_idx],
+                    p_prims,
+                    &mut part_hits[p_idx],
+                );
+            }
+            _ => {}
         }
 
         // 4. ABOVE-staff Ottava lane (`8va` / `8vb` dashed line).
@@ -2055,9 +2631,9 @@ fn build_system(
         staff_tops[p] = staff_tops[p - 1] + part_max_y[p - 1] + (-part_min_y[p]) + 1.75;
     }
     let top_staff_y = staff_tops[0];
-    let bottom_staff_y = staff_tops[part_count - 1] + STAFF_HEIGHT_SP;
+    let bottom_staff_y = staff_tops[part_count - 1] + part_staff_h[part_count - 1];
     let height_sp = staff_tops[part_count - 1] + part_max_y[part_count - 1] + 0.95;
-    let anchor_bottom_y = if include_dual_jianpu {
+    let anchor_bottom_y = if dual_mode != DualStripMode::None {
         (height_sp - 0.85).max(bottom_staff_y)
     } else {
         bottom_staff_y
@@ -2068,20 +2644,31 @@ fn build_system(
     let mut measure_frames = Vec::new();
     let mut beat_anchors = Vec::new();
 
-    // 1. Five-line staves for each part (pixel-snapped horizontal rects).
-    for &staff_y in &staff_tops {
-        for line in 0..5 {
-            let y = staff_y + (line as f32) - metrics.staff_line_thickness * 0.5;
-            primitives.push(DrawPrimitive::Rect {
-                rect_sp: RectSp::new(
-                    left_indent,
-                    y,
-                    actual_system_right - left_indent,
-                    metrics.staff_line_thickness,
-                ),
-                role: ColorRole::StaffLine,
-                pixel_snap_y: true,
-            });
+    // 1. Five-line staves or 6-string interrupted Guitar TAB staves for each part.
+    for (p_idx, &staff_y) in staff_tops.iter().enumerate() {
+        if part_clefs[p_idx].is_tab() {
+            emit_interrupted_tab_string_lines(
+                &mut primitives,
+                left_indent,
+                actual_system_right,
+                staff_y,
+                metrics.staff_line_thickness,
+                &part_tab_cutouts[p_idx],
+            );
+        } else {
+            for line in 0..5 {
+                let y = staff_y + (line as f32) - metrics.staff_line_thickness * 0.5;
+                primitives.push(DrawPrimitive::Rect {
+                    rect_sp: RectSp::new(
+                        left_indent,
+                        y,
+                        actual_system_right - left_indent,
+                        metrics.staff_line_thickness,
+                    ),
+                    role: ColorRole::StaffLine,
+                    pixel_snap_y: true,
+                });
+            }
         }
     }
 
@@ -2124,7 +2711,7 @@ fn build_system(
                     primitives.push(build_ensemble_bracket(
                         left_indent - 0.35,
                         staff_tops[start],
-                        staff_tops[p_idx - 1] + STAFF_HEIGHT_SP,
+                        staff_tops[p_idx - 1] + part_staff_h[p_idx - 1],
                     ));
                 }
             }
@@ -2134,7 +2721,7 @@ fn build_system(
                 primitives.push(build_ensemble_bracket(
                     left_indent - 0.35,
                     staff_tops[start],
-                    staff_tops[part_count - 1] + STAFF_HEIGHT_SP,
+                    staff_tops[part_count - 1] + part_staff_h[part_count - 1],
                 ));
             }
         }
@@ -2153,7 +2740,7 @@ fn build_system(
                 ..
             } = target
             {
-                *staff_top_y_sp = dy;
+                *staff_top_y_sp += dy;
             }
             hit_regions.push((shift_rect_y(rect, dy), target));
         }
@@ -2222,9 +2809,14 @@ fn build_system(
                 role: ColorRole::Ink,
                 pixel_snap_y: false,
             });
-            for &sy in &staff_tops {
+            for (p_idx, &sy) in staff_tops.iter().enumerate() {
                 let dot_x = thin_x + metrics.barline_thickness + 0.35;
-                for dot_y in [sy + 1.5, sy + 2.5] {
+                let dot_ys = if part_clefs[p_idx].is_tab() {
+                    [sy + 2.025, sy + 4.725]
+                } else {
+                    [sy + 1.5, sy + 2.5]
+                };
+                for dot_y in dot_ys {
                     primitives.push(DrawPrimitive::SmuflGlyph {
                         pos_sp: PointSp::new(dot_x, dot_y),
                         glyph: Glyph::RepeatDot,
@@ -2244,9 +2836,14 @@ fn build_system(
                 - metrics.thick_barline_thickness
                 - metrics.barline_separation
                 - metrics.barline_thickness;
-            for &sy in &staff_tops {
+            for (p_idx, &sy) in staff_tops.iter().enumerate() {
                 let dot_x = thin_x - 0.65;
-                for dot_y in [sy + 1.5, sy + 2.5] {
+                let dot_ys = if part_clefs[p_idx].is_tab() {
+                    [sy + 2.025, sy + 4.725]
+                } else {
+                    [sy + 1.5, sy + 2.5]
+                };
+                for dot_y in dot_ys {
                     primitives.push(DrawPrimitive::SmuflGlyph {
                         pos_sp: PointSp::new(dot_x, dot_y),
                         glyph: Glyph::RepeatDot,

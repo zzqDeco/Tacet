@@ -514,11 +514,13 @@ fn apply_single_op(
                 EventKind::Note(note) => {
                     note.pitch = new_pitch;
                     note.accidental_override = None;
+                    note.sync_fret_after_pitch_change();
                 }
                 EventKind::Chord(notes) => {
                     if let Some(note) = notes.get_mut(note_idx) {
                         note.pitch = new_pitch;
                         note.accidental_override = None;
+                        note.sync_fret_after_pitch_change();
                     }
                 }
                 EventKind::Rest => {
@@ -774,6 +776,11 @@ fn apply_single_op(
                 dirty.dirty_measure_indices.insert(m_idx);
                 let active_k = doc.effective_key(0, m_idx);
                 for p_idx in 0..doc.parts.len() {
+                    if doc.parts[p_idx].initial_clef == Clef::Percussion
+                        || doc.parts[p_idx].effective_midi_channel(p_idx) == 9
+                    {
+                        continue;
+                    }
                     let ev_ids: Vec<EventId> = doc.parts[p_idx]
                         .measures
                         .get(m_idx)
@@ -791,12 +798,14 @@ fn apply_single_op(
                                 EventKind::Note(n) => {
                                     n.pitch = active_k.spell_transposed_pitch(n.pitch, semitones);
                                     n.accidental_override = None;
+                                    n.sync_fret_after_pitch_change();
                                 }
                                 EventKind::Chord(notes) => {
                                     for n in notes {
                                         n.pitch =
                                             active_k.spell_transposed_pitch(n.pitch, semitones);
                                         n.accidental_override = None;
+                                        n.sync_fret_after_pitch_change();
                                     }
                                 }
                             }
@@ -966,7 +975,9 @@ fn apply_single_op(
             let clamped = semitones.clamp(-36, 36);
             let old = doc.parts[part_idx].transposition_semitones;
             doc.parts[part_idx].transposition_semitones = clamped;
-            if retranspose_written_notes && old != clamped {
+            let is_perc = doc.parts[part_idx].initial_clef == Clef::Percussion
+                || doc.parts[part_idx].effective_midi_channel(part_idx) == 9;
+            if retranspose_written_notes && old != clamped && !is_perc {
                 let delta = old.saturating_sub(clamped);
                 let m_count = doc.parts[part_idx].measures.len();
                 for m_idx in 0..m_count {
@@ -997,11 +1008,13 @@ fn apply_single_op(
                                 EventKind::Note(n) => {
                                     n.pitch = new_key.spell_transposed_pitch(n.pitch, delta);
                                     n.accidental_override = None;
+                                    n.sync_fret_after_pitch_change();
                                 }
                                 EventKind::Chord(notes) => {
                                     for n in notes {
                                         n.pitch = new_key.spell_transposed_pitch(n.pitch, delta);
                                         n.accidental_override = None;
+                                        n.sync_fret_after_pitch_change();
                                     }
                                 }
                             }

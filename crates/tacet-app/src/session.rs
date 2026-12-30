@@ -324,6 +324,8 @@ fn preset_document(
         SamplePreset::AutumnLeaves => ScoreDocument::sample_autumn_leaves_etude(),
         SamplePreset::OdeToJoy => ScoreDocument::sample_ode_to_joy(),
         SamplePreset::MinuetTwoPart => ScoreDocument::sample_minuet_two_part(),
+        SamplePreset::GuitarTab => ScoreDocument::sample_acoustic_guitar_tab(),
+        SamplePreset::DrumGroove => ScoreDocument::sample_drum_kit_groove(),
     }
 }
 
