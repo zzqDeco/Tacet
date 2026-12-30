@@ -83,23 +83,10 @@ pub fn engrave_score(
     engrave_score_with_mm_rests(doc, font_theme, viewport_width_sp, false)
 }
 
-/// Checks whether measure `m_idx` in a single-part score is a pure-rest bar eligible for
+/// Checks whether measure `m_idx` across all parts is a pure-rest bar eligible for
 /// multi-measure rest collapsing (no attrs change, repeats, volta, nav, rehearsal, chords, lyrics, or spanners).
 pub(crate) fn is_collapsible_rest_measure(doc: &ScoreDocument, m_idx: usize) -> bool {
-    if doc.parts.len() != 1 {
-        return false;
-    }
-    let Some(m) = doc.parts[0].measures.get(m_idx) else {
-        return false;
-    };
-    if m.is_pickup
-        || m.attributes_change.is_some()
-        || !m.repeat.is_empty()
-        || !m.navigation.is_empty()
-        || m.rehearsal_mark.is_some()
-        || !m.chords.is_empty()
-        || !m.lyrics.is_empty()
-    {
+    if doc.parts.is_empty() {
         return false;
     }
     if doc.spanners.iter().any(|sp| {
@@ -109,14 +96,41 @@ pub(crate) fn is_collapsible_rest_measure(doc: &ScoreDocument, m_idx: usize) -> 
     }) {
         return false;
     }
-    if m.voices.len() != 1 || m.voices[0].events.is_empty() {
-        return false;
+    for part in &doc.parts {
+        let Some(m) = part.measures.get(m_idx) else {
+            return false;
+        };
+        if m.is_pickup
+            || m.attributes_change.is_some()
+            || !m.repeat.is_empty()
+            || !m.navigation.is_empty()
+            || m.rehearsal_mark.is_some()
+            || !m.chords.is_empty()
+            || !m.lyrics.is_empty()
+        {
+            return false;
+        }
+        if m.voices.is_empty() {
+            return false;
+        }
+        for voice in &m.voices {
+            if voice.events.is_empty() {
+                return false;
+            }
+            let all_plain_rests = voice.events.iter().all(|&eid| {
+                doc.events.get(eid).is_some_and(|e| {
+                    matches!(e.kind, EventKind::Rest)
+                        && e.dynamic.is_none()
+                        && e.articulations.is_empty()
+                        && e.ornaments.is_empty()
+                })
+            });
+            if !all_plain_rests {
+                return false;
+            }
+        }
     }
-    m.voices[0].events.iter().all(|&eid| {
-        doc.events
-            .get(eid)
-            .is_some_and(|e| matches!(e.kind, EventKind::Rest) && e.dynamic.is_none())
-    })
+    true
 }
 
 /// Runs the staff layout pipeline with optional multi-measure rest collapsing for extracted parts.
@@ -199,7 +213,7 @@ fn engrave_score_inner(
             measure_count,
             include_dual_jianpu,
         );
-        if collapse_multimeasure_rests && doc.parts.len() == 1 {
+        if collapse_multimeasure_rests && !doc.parts.is_empty() {
             collapse_mm_rests_in_system(doc, &mut sys);
         }
         systems.push(Arc::new(sys));
@@ -325,7 +339,7 @@ pub fn engrave_score_incremental(
                         measure_count,
                         false,
                     );
-                    if collapse_multimeasure_rests && part_count == 1 {
+                    if collapse_multimeasure_rests && part_count > 0 {
                         collapse_mm_rests_in_system(doc, &mut sys);
                     }
                     cache.systems[sys_idx] = Arc::new(sys);
@@ -373,7 +387,7 @@ pub fn engrave_score_incremental(
             measure_count,
             false,
         );
-        if collapse_multimeasure_rests && part_count == 1 {
+        if collapse_multimeasure_rests && part_count > 0 {
             collapse_mm_rests_in_system(doc, &mut sys);
         }
         systems.push(Arc::new(sys));

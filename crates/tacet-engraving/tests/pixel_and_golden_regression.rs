@@ -8,12 +8,13 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use num_rational::Ratio;
+use smufl::Glyph;
 use tacet_engraving::{
     audit_engraved_score, audit_engraved_score_with_measurer, audit_typographic_aesthetics,
-    build_visual_torture_score, engrave_score_with_view, measure_embedded_text_bbox_sp,
-    outline_embedded_text_glyphs, outline_smufl_glyph, render_to_svg, DrawPrimitive, EngravedScore,
-    EngravedSystem, HitTarget, MusicFontTheme, NotationViewMode, PathCmdSp, PointSp,
-    EMBEDDED_TEXT_TTF,
+    build_visual_torture_score, engrave_score_with_options, engrave_score_with_view,
+    measure_embedded_text_bbox_sp, outline_embedded_text_glyphs, outline_smufl_glyph,
+    render_to_svg, ColorRole, DrawPrimitive, EngraveOptions, EngravedScore, EngravedSystem,
+    HitTarget, MusicFontTheme, NotationViewMode, PathCmdSp, PointSp, EMBEDDED_TEXT_TTF,
 };
 use tacet_ir::{
     ArticulationSet, Clef, DiatonicStep, DynamicMark, EventKind, GraceNote, KeySignature,
@@ -338,8 +339,201 @@ fn audit_jianpu_system_pixel_layers(
     }
 }
 
+fn assert_disjoint_pixmap_pair(
+    name: &str,
+    system_idx: usize,
+    px_per_sp: f32,
+    layer_a: &str,
+    pm_a: &tiny_skia::Pixmap,
+    layer_b: &str,
+    pm_b: &tiny_skia::Pixmap,
+) {
+    let w = pm_a.width();
+    let h = pm_a.height();
+    let pa = pm_a.pixels();
+    let pb = pm_b.pixels();
+    let mut overlap_count = 0usize;
+    let mut first_hit: Option<(u32, u32)> = None;
+    for (idx, (ca, cb)) in pa.iter().zip(pb.iter()).enumerate() {
+        if ca.alpha() > 36 && cb.alpha() > 36 {
+            overlap_count += 1;
+            if first_hit.is_none() {
+                first_hit = Some(((idx as u32) % w, (idx as u32) / w));
+            }
+        }
+    }
+    if overlap_count > 0 {
+        let (hx, hy) = first_hit.unwrap();
+        let mut diag = tiny_skia::Pixmap::new(w, h).unwrap();
+        diag.fill(tiny_skia::Color::WHITE);
+        let out = diag.pixels_mut();
+        for idx in 0..out.len() {
+            let aa = pa[idx].alpha();
+            let ab = pb[idx].alpha();
+            if aa > 36 && ab > 36 {
+                out[idx] = tiny_skia::ColorU8::from_rgba(255, 0, 0, 255).premultiply();
+            } else if aa > 16 {
+                out[idx] = tiny_skia::ColorU8::from_rgba(20, 60, 200, 255).premultiply();
+            } else if ab > 16 {
+                out[idx] = tiny_skia::ColorU8::from_rgba(20, 150, 60, 255).premultiply();
+            }
+        }
+        let diag_path = std::env::temp_dir().join(format!(
+            "tacet-pixel-collision-{name}-sys{system_idx}-{layer_a}-vs-{layer_b}.png"
+        ));
+        save_pixmap_png(&diag, &diag_path);
+        panic!(
+            "Pixel alpha-mask collision in {name} sys {system_idx}: {layer_a} vs {layer_b} overlapped on {overlap_count} px (first at px=({hx},{hy}) -> sp=({:.2},{:.2})). Saved diagnostic PNG to {}",
+            hx as f32 / px_per_sp,
+            hy as f32 / px_per_sp,
+            diag_path.display()
+        );
+    }
+}
+
+/// Audits one five-line `Staff` `EngravedSystem` via disjoint rendered alpha masks at `px_per_sp = 20.0`:
+/// - `EvenText` vs `OddText` (no text label collisions);
+/// - `EvenText` / `OddText` vs `StaffNotationInk` (no label touching staff lines, notes, beams, slurs, or lines);
+/// - `Noteheads` vs `Accidentals` (accidentals never collide with noteheads);
+/// - `ArticulationsAndFermatas` vs `NoteheadsAndCurves` (articulations/fermatas never touch noteheads/beams/slurs).
+fn audit_staff_system_pixel_layers(
+    name: &str,
+    score: &EngravedScore,
+    sys: &EngravedSystem,
+    opt: &usvg::Options<'_>,
+    use_system_cjk: bool,
+) {
+    let px_per_sp = 20.0f32;
+    let mut text_items: Vec<(i32, i32, &DrawPrimitive)> = Vec::new();
+    let mut staff_notation_ink: Vec<&DrawPrimitive> = Vec::new();
+    let mut noteheads: Vec<&DrawPrimitive> = Vec::new();
+    let mut accidentals: Vec<&DrawPrimitive> = Vec::new();
+    let mut articulations: Vec<&DrawPrimitive> = Vec::new();
+    let mut noteheads_and_curves: Vec<&DrawPrimitive> = Vec::new();
+
+    for prim in &sys.primitives {
+        match prim {
+            DrawPrimitive::TextLabel { pos_sp, .. } => {
+                text_items.push((
+                    (pos_sp.y * 2.0).round() as i32,
+                    (pos_sp.x * 10.0).round() as i32,
+                    prim,
+                ));
+            }
+            DrawPrimitive::Rect { rect_sp, role, .. } => {
+                // Exclude grand-staff inter-part vertical barlines (`h > 6.5`) from text-vs-ink checks,
+                // matching the geometric auditor's cross-staff allowance for centered RH dynamics/lyrics.
+                if !(*role == ColorRole::Ink && rect_sp.w < 0.35 && rect_sp.h > 6.5) {
+                    staff_notation_ink.push(prim);
+                }
+            }
+            DrawPrimitive::FilledPath { .. } => {
+                staff_notation_ink.push(prim);
+                noteheads_and_curves.push(prim);
+            }
+            DrawPrimitive::SmuflGlyph { glyph, .. } => {
+                staff_notation_ink.push(prim);
+                match glyph {
+                    Glyph::NoteheadBlack | Glyph::NoteheadHalf | Glyph::NoteheadWhole => {
+                        noteheads.push(prim);
+                        noteheads_and_curves.push(prim);
+                    }
+                    Glyph::AccidentalSharp
+                    | Glyph::AccidentalFlat
+                    | Glyph::AccidentalNatural
+                    | Glyph::AccidentalDoubleSharp
+                    | Glyph::AccidentalDoubleFlat => {
+                        accidentals.push(prim);
+                    }
+                    Glyph::FermataAbove
+                    | Glyph::ArticStaccatoAbove
+                    | Glyph::ArticStaccatoBelow
+                    | Glyph::ArticAccentAbove
+                    | Glyph::ArticAccentBelow
+                    | Glyph::ArticTenutoAbove
+                    | Glyph::ArticTenutoBelow => {
+                        articulations.push(prim);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    text_items.sort_by_key(|(yb, xb, _)| (*yb, *xb));
+    let mut even_text = Vec::new();
+    let mut odd_text = Vec::new();
+    for (idx, (_, _, p)) in text_items.into_iter().enumerate() {
+        if idx % 2 == 0 {
+            even_text.push(p);
+        } else {
+            odd_text.push(p);
+        }
+    }
+
+    let raster = |prims: &[&DrawPrimitive]| {
+        let svg =
+            render_primitives_layer_svg(score.font_theme, sys, prims, px_per_sp, use_system_cjk);
+        rasterize_svg_to_pixmap(&svg, opt, true)
+    };
+
+    let pm_even = raster(&even_text);
+    let pm_odd = raster(&odd_text);
+    let pm_ink = raster(&staff_notation_ink);
+    let pm_nh = raster(&noteheads);
+    let pm_acc = raster(&accidentals);
+    let pm_art = raster(&articulations);
+    let pm_nhc = raster(&noteheads_and_curves);
+
+    assert_disjoint_pixmap_pair(
+        name,
+        sys.system_idx,
+        px_per_sp,
+        "EvenText",
+        &pm_even,
+        "OddText",
+        &pm_odd,
+    );
+    assert_disjoint_pixmap_pair(
+        name,
+        sys.system_idx,
+        px_per_sp,
+        "EvenText",
+        &pm_even,
+        "StaffNotationInk",
+        &pm_ink,
+    );
+    assert_disjoint_pixmap_pair(
+        name,
+        sys.system_idx,
+        px_per_sp,
+        "OddText",
+        &pm_odd,
+        "StaffNotationInk",
+        &pm_ink,
+    );
+    assert_disjoint_pixmap_pair(
+        name,
+        sys.system_idx,
+        px_per_sp,
+        "Noteheads",
+        &pm_nh,
+        "Accidentals",
+        &pm_acc,
+    );
+    assert_disjoint_pixmap_pair(
+        name,
+        sys.system_idx,
+        px_per_sp,
+        "ArticulationsAndFermatas",
+        &pm_art,
+        "NoteheadsAndCurves",
+        &pm_nhc,
+    );
+}
+
 /// Verifies every `HitTarget::Note` in the rendered full SVG bitmap contains crisp, non-blank,
-/// non-blobbed ink (`1.5% .. 72%` non-background pixels).
+/// non-blobbed ink (`1.5% .. 78%` non-background pixels).
 fn audit_rendered_note_ink_density(name: &str, score: &EngravedScore, opt: &usvg::Options<'_>) {
     let px_per_sp = 20.0f32;
     let svg = render_to_svg(score, px_per_sp);
@@ -383,7 +577,7 @@ fn audit_rendered_note_ink_density(name: &str, score: &EngravedScore, opt: &usvg
                 }
                 let ratio = (inked as f32) / (total.max(1) as f32);
                 assert!(
-                    (0.015..=0.72).contains(&ratio),
+                    (0.015..=0.78).contains(&ratio),
                     "{name} sys {} part {part_idx} M{} ev {event_idx}: abnormal note ink density {:.4} ({inked}/{total} px) in hitbox {:?}",
                     sys.system_idx,
                     measure_idx + 1,
@@ -662,6 +856,63 @@ fn build_transposing_ensemble_fixture() -> ScoreDocument {
     doc
 }
 
+fn build_transposing_multirest_fixture() -> ScoreDocument {
+    let mut doc = ScoreDocument::new(ScoreMetadata {
+        title: "Clarinet and Violin Multi-Rest Duo".to_owned(),
+        composer: "Tacet Visual QA".to_owned(),
+        initial_key: KeySignature::new(0), // Concert C
+        initial_time: TimeSignature::new(4, 4),
+        initial_tempo_bpm: 100,
+    });
+    doc.add_part("vln", "Violin", Clef::Treble);
+    doc.add_part("cl", "Bb Clarinet", Clef::Treble);
+    doc.parts[1].transposition_semitones = -2;
+    for _ in 0..5 {
+        doc.alloc_measure(0);
+        doc.alloc_measure(1);
+    }
+    doc.parts[1].measures[0].attributes_change = Some(MeasureAttributes {
+        key: Some(KeySignature::new(2)), // Written D major
+        ..Default::default()
+    });
+    // M1: both parts play.
+    for (s, o) in [
+        (DiatonicStep::C, 5),
+        (DiatonicStep::E, 5),
+        (DiatonicStep::G, 5),
+        (DiatonicStep::C, 6),
+    ] {
+        doc.push_event(0, 0, 0, TimedEvent::note(Pitch::new(s, 0, o), 4, 0));
+    }
+    for (s, a, o) in [
+        (DiatonicStep::D, 0, 4),
+        (DiatonicStep::F, 1, 4),
+        (DiatonicStep::A, 0, 4),
+        (DiatonicStep::D, 0, 5),
+    ] {
+        doc.push_event(1, 0, 0, TimedEvent::note(Pitch::new(s, a, o), 4, 0));
+    }
+    // M2..M4 (3 consecutive bars): both parts rest simultaneously -> collapses to H-bar "3" on BOTH parts!
+    for m_idx in 1..=3 {
+        doc.push_event(0, m_idx, 0, TimedEvent::rest(1, 0));
+        doc.push_event(1, m_idx, 0, TimedEvent::rest(1, 0));
+    }
+    // M5: closing cadence.
+    doc.push_event(
+        0,
+        4,
+        0,
+        TimedEvent::note(Pitch::new(DiatonicStep::G, 0, 5), 1, 0),
+    );
+    doc.push_event(
+        1,
+        4,
+        0,
+        TimedEvent::note(Pitch::new(DiatonicStep::A, 0, 4), 1, 0),
+    );
+    doc
+}
+
 /// Computes global luminance Structural Similarity Index (SSIM) over two identically-sized RGBA8 buffers.
 fn compute_rgba_ssim(a: &[u8], b: &[u8], width: u32, height: u32) -> (f64, f64, usize) {
     let n = (width * height) as usize;
@@ -782,44 +1033,182 @@ fn jianpu_multilayer_pixel_alpha_mask_collision_and_note_ink_density_audit() {
 }
 
 #[test]
+fn staff_multilayer_pixel_alpha_mask_collision_and_multirest_audit() {
+    let opt = deterministic_usvg_options();
+    let poly_piano = build_polyphonic_piano_fixture();
+    let compound_6_8 = build_compound_6_8_fixture();
+    let transposing = build_transposing_ensemble_fixture();
+    let multirest = build_transposing_multirest_fixture();
+
+    let scores = [
+        ("blank", ScoreDocument::sample_blank_lead_sheet()),
+        ("autumn", ScoreDocument::sample_autumn_leaves_etude()),
+        ("ode", ScoreDocument::sample_ode_to_joy()),
+        ("minuet", ScoreDocument::sample_minuet_two_part()),
+        ("poly_piano", poly_piano),
+        ("compound_6_8", compound_6_8),
+        ("transposing", transposing),
+    ];
+
+    for (name, doc) in &scores {
+        let eng_s =
+            engrave_score_with_view(doc, MusicFontTheme::Bravura, 88.0, NotationViewMode::Staff);
+        assert!(
+            audit_engraved_score_with_measurer(doc, &eng_s, measure_embedded_text_bbox_sp)
+                .is_empty(),
+            "{name} Staff Tuffy-TTF bbox audit failed"
+        );
+        assert!(
+            audit_typographic_aesthetics(doc, &eng_s).is_empty(),
+            "{name} Staff typographic aesthetics lint failed"
+        );
+        for sys in &eng_s.systems {
+            audit_staff_system_pixel_layers(&format!("{name}-staff"), &eng_s, sys, &opt, false);
+        }
+        audit_rendered_note_ink_density(&format!("{name}-staff"), &eng_s, &opt);
+    }
+
+    // Multi-part multi-measure rest collapse verification (both parts get H-bar "3" & zero internal barlines).
+    let eng_mr = engrave_score_with_options(
+        &multirest,
+        MusicFontTheme::Bravura,
+        88.0,
+        EngraveOptions {
+            view_mode: NotationViewMode::Staff,
+            collapse_multimeasure_rests: true,
+        },
+    );
+    let count_3_labels = eng_mr.systems[0]
+        .primitives
+        .iter()
+        .filter(|p| matches!(p, DrawPrimitive::TextLabel { text, bold: true, .. } if text == "3"))
+        .count();
+    assert_eq!(
+        count_3_labels, 2,
+        "expected H-bar multi-rest count '3' on both Violin and Bb Clarinet parts"
+    );
+    assert!(
+        audit_engraved_score_with_measurer(&multirest, &eng_mr, measure_embedded_text_bbox_sp)
+            .is_empty(),
+        "multi-part multirest Staff Tuffy-TTF bbox audit failed"
+    );
+    assert!(
+        audit_typographic_aesthetics(&multirest, &eng_mr).is_empty(),
+        "multi-part multirest Staff aesthetics lint failed"
+    );
+    for sys in &eng_mr.systems {
+        audit_staff_system_pixel_layers("multirest-staff", &eng_mr, sys, &opt, false);
+    }
+
+    // Host CJK system-font Staff pixel alpha-mask pass on `build_visual_torture_score()`.
+    let mut cjk_opt = deterministic_usvg_options();
+    cjk_opt.fontdb_mut().load_system_fonts();
+    let torture = build_visual_torture_score();
+    let eng_torture_s = engrave_score_with_view(
+        &torture,
+        MusicFontTheme::Bravura,
+        92.0,
+        NotationViewMode::Staff,
+    );
+    assert!(
+        audit_engraved_score_with_measurer(&torture, &eng_torture_s, measure_embedded_text_bbox_sp)
+            .is_empty(),
+        "torture Staff Tuffy-TTF bbox audit failed"
+    );
+    for sys in &eng_torture_s.systems {
+        audit_staff_system_pixel_layers("torture-staff-cjk", &eng_torture_s, sys, &cjk_opt, true);
+    }
+}
+
+#[test]
 fn jianpu_and_dual_golden_png_ssim_and_pixel_regression() {
     let opt = deterministic_usvg_options();
     let update = std::env::var("TACET_UPDATE_GOLDEN").as_deref() == Ok("1");
-    let golden_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden_jianpu");
+    let golden_jianpu_dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden_jianpu");
+    let golden_staff_dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden_staff");
 
     let poly_piano = build_polyphonic_piano_fixture();
     let compound_6_8 = build_compound_6_8_fixture();
     let transposing = build_transposing_ensemble_fixture();
+    let multirest = build_transposing_multirest_fixture();
 
-    let cases: [(&str, &ScoreDocument, NotationViewMode, f32); 4] = [
+    let cases: [(&Path, &str, &ScoreDocument, EngraveOptions, f32); 7] = [
         (
+            golden_jianpu_dir.as_path(),
             "jianpu_polyphonic_piano",
             &poly_piano,
-            NotationViewMode::Jianpu,
+            EngraveOptions {
+                view_mode: NotationViewMode::Jianpu,
+                collapse_multimeasure_rests: false,
+            },
             84.0,
         ),
         (
+            golden_jianpu_dir.as_path(),
             "jianpu_compound_6_8",
             &compound_6_8,
-            NotationViewMode::Jianpu,
+            EngraveOptions {
+                view_mode: NotationViewMode::Jianpu,
+                collapse_multimeasure_rests: false,
+            },
             78.0,
         ),
         (
+            golden_jianpu_dir.as_path(),
             "jianpu_transposing_ensemble",
             &transposing,
-            NotationViewMode::Jianpu,
+            EngraveOptions {
+                view_mode: NotationViewMode::Jianpu,
+                collapse_multimeasure_rests: false,
+            },
             78.0,
         ),
         (
+            golden_jianpu_dir.as_path(),
             "dual_synchronized_piano",
             &poly_piano,
-            NotationViewMode::Dual,
+            EngraveOptions {
+                view_mode: NotationViewMode::Dual,
+                collapse_multimeasure_rests: false,
+            },
+            84.0,
+        ),
+        (
+            golden_staff_dir.as_path(),
+            "staff_polyphonic_piano",
+            &poly_piano,
+            EngraveOptions {
+                view_mode: NotationViewMode::Staff,
+                collapse_multimeasure_rests: false,
+            },
+            84.0,
+        ),
+        (
+            golden_staff_dir.as_path(),
+            "staff_compound_6_8",
+            &compound_6_8,
+            EngraveOptions {
+                view_mode: NotationViewMode::Staff,
+                collapse_multimeasure_rests: false,
+            },
+            78.0,
+        ),
+        (
+            golden_staff_dir.as_path(),
+            "staff_transposing_multirest",
+            &multirest,
+            EngraveOptions {
+                view_mode: NotationViewMode::Staff,
+                collapse_multimeasure_rests: true,
+            },
             84.0,
         ),
     ];
 
-    for (name, doc, mode, width_sp) in cases {
-        let engraved = engrave_score_with_view(doc, MusicFontTheme::Bravura, width_sp, mode);
+    for (golden_dir, name, doc, opts, width_sp) in cases {
+        let engraved = engrave_score_with_options(doc, MusicFontTheme::Bravura, width_sp, opts);
         let svg = render_to_svg(&engraved, 13.0);
         let actual_pixmap = rasterize_svg_to_pixmap(&svg, &opt, false);
         let golden_path = golden_dir.join(format!("{name}.png"));

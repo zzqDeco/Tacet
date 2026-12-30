@@ -12,9 +12,10 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use tacet_engraving::{
-    audit_engraved_score, audit_paginated_score, engrave_score, engrave_score_with_view,
-    paginate_score, paginate_score_with_view, render_to_pdf, render_to_svg, MusicFontTheme,
-    NotationViewMode, PageLayoutConfig,
+    audit_engraved_score_with_measurer, audit_paginated_score_with_measurer,
+    audit_typographic_aesthetics, engrave_score, engrave_score_with_view,
+    measure_embedded_text_bbox_sp, paginate_score, paginate_score_with_view, render_to_pdf,
+    render_to_svg, MusicFontTheme, NotationViewMode, PageLayoutConfig,
 };
 use tacet_format::{import_abc, import_musicxml, import_mxl};
 use tacet_ir::{duration_to_quarters, ScoreDocument};
@@ -94,12 +95,32 @@ fn ground_truth_120_works_pass_zero_collision_engraving_and_pagination_audit() {
                                 local_errs.push(format!("{name} ({theme:?}, w={width}): 0 systems"));
                                 continue;
                             }
-                            let violations = audit_engraved_score(&doc, &engraved);
+                            let violations = audit_engraved_score_with_measurer(
+                                &doc,
+                                &engraved,
+                                measure_embedded_text_bbox_sp,
+                            );
                             if !violations.is_empty() {
                                 local_errs.push(format!(
                                     "{name} ({theme:?}, w={width}): {} violation(s):\n{}",
                                     violations.len(),
                                     violations
+                                        .iter()
+                                        .take(4)
+                                        .map(|v| format!(
+                                            "  sys {} [{}]: {}",
+                                            v.system_idx, v.kind, v.detail
+                                        ))
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                ));
+                            }
+                            let a_violations = audit_typographic_aesthetics(&doc, &engraved);
+                            if !a_violations.is_empty() {
+                                local_errs.push(format!(
+                                    "{name} ({theme:?}, w={width} aesthetics): {} violation(s):\n{}",
+                                    a_violations.len(),
+                                    a_violations
                                         .iter()
                                         .take(4)
                                         .map(|v| format!(
@@ -116,7 +137,11 @@ fn ground_truth_120_works_pass_zero_collision_engraving_and_pagination_audit() {
                     // 2. Paginated A4 audit + vector PDF & SVG generation.
                     let pages =
                         paginate_score(&doc, MusicFontTheme::Bravura, PageLayoutConfig::default());
-                    let page_violations = audit_paginated_score(&doc, &pages);
+                    let page_violations = audit_paginated_score_with_measurer(
+                        &doc,
+                        &pages,
+                        measure_embedded_text_bbox_sp,
+                    );
                     if !page_violations.is_empty() {
                         local_errs.push(format!(
                             "{name} A4 pagination: {} violation(s):\n{}",
@@ -162,7 +187,11 @@ fn ground_truth_120_works_pass_zero_collision_engraving_and_pagination_audit() {
                     for mode in [NotationViewMode::Jianpu, NotationViewMode::Dual] {
                         let eng_v =
                             engrave_score_with_view(&doc, MusicFontTheme::Bravura, 96.0, mode);
-                        let v_violations = audit_engraved_score(&doc, &eng_v);
+                        let v_violations = audit_engraved_score_with_measurer(
+                            &doc,
+                            &eng_v,
+                            measure_embedded_text_bbox_sp,
+                        );
                         if !v_violations.is_empty() {
                             local_errs.push(format!(
                                 "{name} ({mode:?}): {} violation(s):\n{}",
@@ -184,7 +213,11 @@ fn ground_truth_120_works_pass_zero_collision_engraving_and_pagination_audit() {
                             PageLayoutConfig::default(),
                             mode,
                         );
-                        let vp_violations = audit_paginated_score(&doc, &v_pages);
+                        let vp_violations = audit_paginated_score_with_measurer(
+                            &doc,
+                            &v_pages,
+                            measure_embedded_text_bbox_sp,
+                        );
                         if !vp_violations.is_empty() {
                             local_errs.push(format!(
                                 "{name} ({mode:?} A4): {} violation(s):\n{}",
