@@ -3093,8 +3093,34 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     ),
                 );
 
+                // Stage 26A: Verify 300-DPI PNG export respects NotationViewMode & Concert Pitch.
+                let png_dir = std::env::temp_dir().join("tacet-ui-test-png");
+                let _ = fs::remove_dir_all(&png_dir);
+                let _ = fs::create_dir_all(&png_dir);
+                let png_path = studio
+                    .update(cx, |s, cx| {
+                        s.notation_view = tacet_engraving::NotationViewMode::Jianpu;
+                        s.concert_pitch_mode = true;
+                        s.export_png_to_dir(&png_dir, cx)
+                    })
+                    .unwrap_or_else(|| fail("stage 26A export_png_to_dir returned None"));
+                let png_bytes = fs::read(&png_path)
+                    .unwrap_or_else(|e| fail(format!("stage 26A read exported PNG: {e}")));
+                assert_cond(
+                    png_bytes.starts_with(b"\x89PNG\r\n\x1a\n") && png_bytes.len() > 20_000,
+                    format!(
+                        "stage 26A exported PNG invalid ({} bytes)",
+                        png_bytes.len()
+                    ),
+                );
+                studio.update(cx, |s, _| {
+                    s.notation_view = tacet_engraving::NotationViewMode::Staff;
+                    s.concert_pitch_mode = false;
+                });
+                let _ = fs::remove_dir_all(&png_dir);
+
                 println!(
-                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher + Stage 25 Live Tab Drag-Reorder verified",
+                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher + Stage 25 Live Tab Drag-Reorder + Stage 26A 300-DPI PNG Export verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();

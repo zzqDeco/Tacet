@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 
 use gpui::{point, px, Context, PathPromptOptions, PromptLevel, Window};
 use tacet_audio::ExternalSynthSpec;
-use tacet_engraving::{engrave_score_with_view, render_to_svg};
+use tacet_engraving::{
+    engrave_score_with_options, render_document_to_png_sheet_with_options, render_to_svg,
+    EngraveOptions, PageLayoutConfig, PRINT_DPI_DEFAULT,
+};
 use tacet_format::{export_abc, to_tacet_string};
 use tacet_i18n::bundle;
 use tacet_ir::ScoreDocument;
@@ -16,6 +19,26 @@ use crate::workspace_fs::{DiskConflictKind, DiskFileStamp, WorkspaceFolderState}
 use super::actions::*;
 use super::tabs_ui::OpenTabMode;
 use super::TacetStudio;
+
+/// Projects `doc` through optional Concert Pitch transposition and Part Extraction so every
+/// SVG, PNG, and PDF export matches the active canvas view faithfully.
+pub(super) fn project_doc_for_export(
+    doc: &ScoreDocument,
+    concert_pitch: bool,
+    focused_part: Option<usize>,
+) -> ScoreDocument {
+    let has_transposing = doc.parts.iter().any(|p| p.transposition_semitones != 0);
+    let base = if concert_pitch && has_transposing {
+        doc.to_concert_pitch_view()
+    } else {
+        doc.clone()
+    };
+    if let Some(p_idx) = focused_part {
+        base.extract_part(p_idx).unwrap_or(base)
+    } else {
+        base
+    }
+}
 
 impl TacetStudio {
     // -------------------------------------------------------------------------
@@ -743,15 +766,23 @@ impl TacetStudio {
                             let Some(idx) = this.tabs.iter().position(|t| t.id == tab_id) else {
                                 return;
                             };
-                            let doc = this.tabs[idx].document.clone();
+                            let focused = this.tabs[idx].focused_part_idx;
+                            let doc = project_doc_for_export(
+                                &this.tabs[idx].document,
+                                this.concert_pitch_mode,
+                                focused,
+                            );
                             let width_sp = ((f32::from(window.viewport_size().width) - 108.0)
                                 .max(460.0))
                                 / this.px_per_sp;
-                            let engraved = engrave_score_with_view(
+                            let engraved = engrave_score_with_options(
                                 &doc,
                                 this.theme.music_font_theme(),
                                 width_sp,
-                                this.notation_view,
+                                EngraveOptions {
+                                    view_mode: this.notation_view,
+                                    collapse_multimeasure_rests: focused.is_some(),
+                                },
                             );
                             let svg = render_to_svg(&engraved, this.px_per_sp);
                             match fs::write(&chosen, svg) {
@@ -980,6 +1011,74 @@ impl TacetStudio {
             }
             Err(err) => {
                 self.status_toast = bundle(self.locale).notice_error("SVG", &err.to_string());
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    pub(super) fn export_png_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let vm = self.notation_view;
+        let focused = self.active_tab().focused_part_idx;
+        let concert = self.concert_pitch_mode;
+        self.export_binary_dialog(
+            "png",
+            "PNG",
+            move |doc, theme, _, _| {
+                let projected = project_doc_for_export(doc, concert, focused);
+                let opts = EngraveOptions {
+                    view_mode: vm,
+                    collapse_multimeasure_rests: focused.is_some(),
+                };
+                Ok(render_document_to_png_sheet_with_options(
+                    &projected,
+                    theme.music_font_theme(),
+                    PageLayoutConfig::default(),
+                    opts,
+                    PRINT_DPI_DEFAULT,
+                ))
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn export_png_to_dir(
+        &mut self,
+        dir: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        let vm = self.notation_view;
+        let focused = self.active_tab().focused_part_idx;
+        let projected = project_doc_for_export(
+            &self.active_tab().document,
+            self.concert_pitch_mode,
+            focused,
+        );
+        let opts = EngraveOptions {
+            view_mode: vm,
+            collapse_multimeasure_rests: focused.is_some(),
+        };
+        let bytes = render_document_to_png_sheet_with_options(
+            &projected,
+            self.theme.music_font_theme(),
+            PageLayoutConfig::default(),
+            opts,
+            PRINT_DPI_DEFAULT,
+        );
+        let out_path = dir.join(self.active_tab().suggested_filename("png"));
+        match fs::write(&out_path, bytes) {
+            Ok(()) => {
+                let name = out_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("score.png");
+                self.status_toast = bundle(self.locale).notice_exported("PNG", name);
+                cx.notify();
+                Some(out_path)
+            }
+            Err(err) => {
+                self.status_toast = bundle(self.locale).notice_error("PNG", &err.to_string());
                 cx.notify();
                 None
             }

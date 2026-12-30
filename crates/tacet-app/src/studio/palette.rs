@@ -1330,6 +1330,12 @@ impl TacetStudio {
                 "refresh workspace folder tree 刷新 目录树",
                 "",
             ),
+            (
+                "wb_export_png",
+                b.actions.export_png.clone(),
+                "export png image 300 dpi picture 导出 图片 高清",
+                "⌥⌘G",
+            ),
         ]
     }
 
@@ -1383,6 +1389,9 @@ impl TacetStudio {
             }
             "wb_refresh_folder" => {
                 self.refresh_workspace_folder(cx);
+            }
+            "wb_export_png" => {
+                self.export_png_dialog(window, cx);
             }
             _ => {}
         }

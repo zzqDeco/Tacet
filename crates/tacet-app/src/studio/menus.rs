@@ -71,6 +71,7 @@ impl TacetStudio {
                 MenuItem::action(b.actions.save_as.as_str(), SaveAsAction),
                 MenuItem::separator(),
                 MenuItem::action(b.actions.export_svg.as_str(), ExportSvgAction),
+                MenuItem::action(b.actions.export_png.as_str(), ExportPngAction),
                 MenuItem::action(b.actions.export_pdf.as_str(), ExportPdfAction),
                 MenuItem::action(b.actions.export_parts_pdf.as_str(), ExportAllPartsPdfAction),
                 MenuItem::action(b.actions.export_musicxml.as_str(), ExportMusicXmlAction),

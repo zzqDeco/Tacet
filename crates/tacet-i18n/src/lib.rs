@@ -168,6 +168,7 @@ pub struct ActionLabels {
     pub save: String,
     pub save_as: String,
     pub export_svg: String,
+    pub export_png: String,
     pub export_pdf: String,
     pub export_musicxml: String,
     pub export_mxl: String,

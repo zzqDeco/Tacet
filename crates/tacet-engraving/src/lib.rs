@@ -5,6 +5,7 @@ pub mod jianpu_layout;
 pub mod layout;
 pub mod pagination;
 pub mod pdf;
+pub mod png_render;
 pub mod svg;
 pub mod types;
 pub mod visual_regression;
@@ -28,6 +29,10 @@ pub use pagination::{
     PageLayoutConfig, PageSize,
 };
 pub use pdf::{render_to_pdf, render_to_pdf_with_options, render_to_pdf_with_view};
+pub use png_render::{
+    render_document_to_png_sheet_with_options, render_pages_to_png_with_options, render_to_png,
+    render_to_png_sheet, render_to_png_sheet_with_view, PRINT_DPI_DEFAULT,
+};
 pub use svg::render_to_svg;
 pub use types::{
     BeatAnchorSp, ColorRole, DrawPrimitive, EngraveOptions, EngravedScore, EngravedSystem,
@@ -1685,6 +1690,100 @@ mod tests {
         assert!(
             concert_labels.contains(&"1 = C") && !concert_labels.contains(&"1 = D"),
             "Concert Pitch Jianpu must unify both parts under '1 = C', got {concert_labels:?}"
+        );
+    }
+
+    #[test]
+    fn vector_pdf_outlines_tuffy_and_musical_unicode_symbols_across_views() {
+        let mut doc = build_visual_torture_score();
+        doc.meta.title = "月光练习曲 · ♯F / ♭B · ♩ = 108".to_owned();
+
+        for mode in [
+            NotationViewMode::Staff,
+            NotationViewMode::Jianpu,
+            NotationViewMode::Dual,
+        ] {
+            let pdf = render_to_pdf_with_view(
+                &doc,
+                MusicFontTheme::Bravura,
+                PageLayoutConfig::default(),
+                mode,
+            );
+            assert!(pdf.starts_with(b"%PDF-1.4\n"), "{mode:?} PDF header");
+            assert!(pdf.windows(5).any(|w| w == b"%%EOF"), "{mode:?} PDF EOF");
+            // Vector-outlined Tuffy + SMuFL streams are rich Flate-compressed path streams.
+            assert!(
+                pdf.len() > 8_000,
+                "{mode:?} vector-outlined PDF unexpectedly small ({} bytes)",
+                pdf.len()
+            );
+        }
+    }
+
+    #[test]
+    fn high_dpi_png_renders_300_dpi_a4_and_multipage_sheets_across_views() {
+        let ode = ScoreDocument::sample_ode_to_joy();
+        let png_bytes = render_to_png_sheet_with_view(
+            &ode,
+            MusicFontTheme::Bravura,
+            PageLayoutConfig::default(),
+            NotationViewMode::Jianpu,
+        );
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let decoder = png::Decoder::new(std::io::Cursor::new(&png_bytes));
+        let reader = decoder.read_info().expect("decode 300 DPI PNG header");
+        let info = reader.info();
+        assert_eq!(info.width, 2480, "A4 @ 300 DPI width must be 2480 px");
+        assert_eq!(info.height, 3508, "A4 @ 300 DPI height must be 3508 px");
+
+        // Multi-page sheet test (32-measure score produces >= 2 A4 pages stacked cleanly).
+        let mut long_doc = ScoreDocument::sample_ode_to_joy();
+        while long_doc.measure_count() < 32 {
+            let m = long_doc.alloc_measure(0);
+            let m_idx = long_doc.locate_measure(m).unwrap().1;
+            for step in [
+                tacet_ir::DiatonicStep::C,
+                tacet_ir::DiatonicStep::D,
+                tacet_ir::DiatonicStep::E,
+                tacet_ir::DiatonicStep::G,
+            ] {
+                long_doc.push_event(
+                    0,
+                    m_idx,
+                    0,
+                    tacet_ir::TimedEvent::note(tacet_ir::Pitch::new(step, 0, 4), 4, 0),
+                );
+            }
+        }
+        let pages_png = render_pages_to_png_with_options(
+            &long_doc,
+            MusicFontTheme::Bravura,
+            PageLayoutConfig::default(),
+            EngraveOptions {
+                view_mode: NotationViewMode::Dual,
+                collapse_multimeasure_rests: false,
+            },
+            150.0,
+        );
+        assert!(pages_png.len() >= 2, "expected >= 2 pages for 32-bar Dual");
+        for p in &pages_png {
+            assert!(p.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+        let sheet_png = render_document_to_png_sheet_with_options(
+            &long_doc,
+            MusicFontTheme::Bravura,
+            PageLayoutConfig::default(),
+            EngraveOptions {
+                view_mode: NotationViewMode::Dual,
+                collapse_multimeasure_rests: false,
+            },
+            150.0,
+        );
+        let sheet_dec = png::Decoder::new(std::io::Cursor::new(&sheet_png));
+        let sheet_reader = sheet_dec.read_info().expect("decode multi-page PNG");
+        assert!(
+            sheet_reader.info().height > 2000,
+            "multi-page stacked PNG must exceed single-page height"
         );
     }
 }

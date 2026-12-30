@@ -2163,39 +2163,39 @@ impl Render for TacetStudio {
             .on_action(cx.listener(|this, _: &ExportSvgAction, window, cx| {
                 this.export_svg_dialog(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ExportPngAction, window, cx| {
+                this.export_png_dialog(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ExportPdfAction, window, cx| {
                 let vm = this.notation_view;
                 let focused = this.active_tab().focused_part_idx;
+                let concert = this.concert_pitch_mode;
                 this.export_binary_dialog(
                     "pdf",
                     "PDF",
                     move |doc, theme, _, _| {
+                        let projected = file_ops::project_doc_for_export(doc, concert, focused);
                         let opts = tacet_engraving::EngraveOptions {
                             view_mode: vm,
                             collapse_multimeasure_rests: focused.is_some(),
                         };
-                        if let Some(p_idx) = focused.and_then(|p| doc.extract_part(p)) {
-                            Ok(tacet_engraving::render_to_pdf_with_options(
-                                &p_idx,
-                                theme.music_font_theme(),
-                                PageLayoutConfig::default(),
-                                opts,
-                            ))
-                        } else {
-                            Ok(tacet_engraving::render_to_pdf_with_options(
-                                doc,
-                                theme.music_font_theme(),
-                                PageLayoutConfig::default(),
-                                opts,
-                            ))
-                        }
+                        Ok(tacet_engraving::render_to_pdf_with_options(
+                            &projected,
+                            theme.music_font_theme(),
+                            PageLayoutConfig::default(),
+                            opts,
+                        ))
                     },
                     window,
                     cx,
                 );
             }))
             .on_action(cx.listener(|this, _: &ExportAllPartsPdfAction, _, cx| {
-                let doc = this.active_tab().document.clone();
+                let base_doc = file_ops::project_doc_for_export(
+                    &this.active_tab().document,
+                    this.concert_pitch_mode,
+                    None,
+                );
                 let theme = this.theme.music_font_theme();
                 let vm = this.notation_view;
                 let out_dir = this
@@ -2207,9 +2207,9 @@ impl Render for TacetStudio {
                     .unwrap_or_else(|| std::env::temp_dir().join("tacet-parts"));
                 let _ = std::fs::create_dir_all(&out_dir);
                 let mut exported = 0usize;
-                for p_idx in 0..doc.parts.len() {
-                    if let Some(part_doc) = doc.extract_part(p_idx) {
-                        let safe_name = doc.parts[p_idx]
+                for p_idx in 0..base_doc.parts.len() {
+                    if let Some(part_doc) = base_doc.extract_part(p_idx) {
+                        let safe_name = base_doc.parts[p_idx]
                             .name
                             .chars()
                             .map(|c| if c.is_alphanumeric() { c } else { '-' })
