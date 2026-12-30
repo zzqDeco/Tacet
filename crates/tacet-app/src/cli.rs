@@ -10,8 +10,8 @@ use tacet_authoring_api::{
 use tacet_dialects::{JianpuDialect, LilyRelativeDialect, VimStepController, WasmDialectPlugin};
 use tacet_engraving::{
     audit_engraved_score, build_visual_torture_score, engrave_score, engrave_score_with_view,
-    paginate_score, render_to_pdf, render_to_pdf_with_view, render_to_svg, MusicFontTheme,
-    NotationViewMode, PageLayoutConfig, PointSp,
+    paginate_score, render_to_pdf, render_to_pdf_with_view, render_to_png_sheet_with_view,
+    render_to_svg, MusicFontTheme, NotationViewMode, PageLayoutConfig, PointSp,
 };
 use tacet_format::{
     export_abc, export_midi, export_musicxml, export_mxl, from_tacet_str, import_abc, import_midi,
@@ -46,7 +46,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
-             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg> [--view staff|jianpu|dual]\n  tacet --export-pdf <INPUT> <OUTPUT.pdf> [--view staff|jianpu|dual]\n  tacet --export-parts-pdf <INPUT> <OUT_DIR> [--view staff|jianpu|dual]\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav> [--synth <ADAPTER_ID[:TARGET]>]\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --generate-ico <OUT.ico>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --benchmark\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg> [--view staff|jianpu|dual]\n  tacet --export-png <INPUT> <OUTPUT.png> [--view staff|jianpu|dual]\n  tacet --export-pdf <INPUT> <OUTPUT.pdf> [--view staff|jianpu|dual]\n  tacet --export-parts-pdf <INPUT> <OUT_DIR> [--view staff|jianpu|dual]\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav> [--synth <ADAPTER_ID[:TARGET]>]\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --generate-ico <OUT.ico>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --benchmark\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -116,6 +116,24 @@ pub fn handle_cli_args() -> Result<CliAction> {
         let svg = render_to_svg(&engraved, 11.5);
         fs::write(output, svg).with_context(|| format!("failed to write SVG to {output}"))?;
         println!("Exported SVG ({}) -> {output}", cli_view.pref_key());
+        return Ok(CliAction::ExitOk);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--export-png") {
+        let input = args
+            .get(pos + 1)
+            .context("--export-png requires <INPUT> <OUTPUT.png>")?;
+        let output = args
+            .get(pos + 2)
+            .context("--export-png requires <INPUT> <OUTPUT.png>")?;
+        let doc = load_score_from_path(Path::new(input))?;
+        let png = render_to_png_sheet_with_view(
+            &doc,
+            MusicFontTheme::Bravura,
+            PageLayoutConfig::default(),
+            cli_view,
+        );
+        fs::write(output, png).with_context(|| format!("failed to write PNG to {output}"))?;
+        println!("Exported 300-DPI PNG ({}) -> {output}", cli_view.pref_key());
         return Ok(CliAction::ExitOk);
     }
     if let Some(pos) = args.iter().position(|a| a == "--export-pdf") {
@@ -801,6 +819,15 @@ mod real_score_visual_tests {
             assert!(pdf.starts_with(b"%PDF-1.4\n"));
             assert!(pdf.windows(5).any(|w| w == b"%%EOF"));
             assert!(pdf.len() > 2_000);
+
+            let png = tacet_engraving::render_to_png_sheet_with_view(
+                &doc,
+                tacet_engraving::MusicFontTheme::Bravura,
+                tacet_engraving::PageLayoutConfig::default(),
+                mode,
+            );
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(png.len() > 20_000);
         }
     }
 
