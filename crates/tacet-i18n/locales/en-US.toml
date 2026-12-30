@@ -40,6 +40,9 @@ paste = "Paste"
 select_all = "Select All"
 edit_metadata = "Edit Title & Tempo"
 append_measure = "Append Measure"
+insert_measure_before = "Insert Measure Before"
+insert_measure_after = "Insert Measure After"
+delete_selected_measures = "Delete Selected Measure(s)"
 delete_last_measure = "Delete Last Measure"
 cycle_dialect = "Cycle Authoring Mode"
 transpose_step_up = "Transpose Step Up"
@@ -87,6 +90,11 @@ zoom_out = "Zoom Out"
 zoom_reset = "Actual Size (100%)"
 play_stop = "Play / Stop"
 play_from_start = "Play from Beginning"
+toggle_loop_playback = "Loop Selection / Score"
+toggle_count_in = "Count-in Bar"
+playback_speed_down = "Decrease Playback Speed"
+playback_speed_up = "Increase Playback Speed"
+playback_speed_reset = "Reset Playback Speed (100%)"
 toggle_metronome = "Metronome Click"
 toggle_midi_record = "Record Hardware MIDI"
 load_soundfont = "Load SoundFont (.sf2)…"
@@ -305,6 +313,8 @@ disk_conflict_modified = "File changed on disk outside Tacet"
 disk_conflict_deleted = "File was deleted or moved on disk"
 disk_reload_btn = "Reload from Disk"
 disk_keep_btn = "Keep My Changes"
+badge_loop = "LOOP"
+badge_count_in = "COUNT-IN"
 
 [[manual]]
 number = "Chapter 1"
@@ -526,7 +536,12 @@ heading = "Authoring, View, Playback & App"
 table = [
     ["⌘↵ / Space / ⇧Space", "Play / Stop from active measure (⇧Space also auditions inside inline input)"],
     ["⇧⌘↵", "Play from Measure 1"],
-    ["⌥⌘K", "Toggle woodblock metronome"],
+    ["⌥⌘K / ⌃⌥K", "Toggle woodblock metronome / 1-bar Count-in"],
+    ["⌥⌘L", "Toggle playback loop (locks A–B range when measures are Shift-selected)"],
+    ["⌃⌥[ / ⌃⌥] / ⌃⌥0", "Adjust non-destructive practice speed (50%–150%) / reset 100%"],
+    ["Click measure while playing", "Seek live playback seamlessly to clicked measure"],
+    ["⌥⌘M / ⌥⇧⌘M / ⌥⌘⌫", "Insert measure before / after cursor / delete selected measure range"],
+    ["⌥⌘G", "Export 300-DPI PNG sheet (honors Staff/Jianpu/Dual & Concert Pitch)"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "Cycle or jump directly to Lily / Jianpu / Vim"],
     ["⇧⌘G", "Toggle Downstream Octave Guard"],
     ["⌘/", "Toggle Live Score / Projected Source View"],

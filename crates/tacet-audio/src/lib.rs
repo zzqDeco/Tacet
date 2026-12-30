@@ -16,8 +16,8 @@ pub use engine::{AudioEngine, PlaybackSnapshot};
 pub use midi::{MidiInputBridge, MidiOutputBridge};
 pub use recorder::MidiRecorder;
 pub use scheduler::{
-    compile_score_timeline, expand_playback_measure_order, CompiledTimeline, ScheduledControlEvent,
-    ScheduledMidiEvent, TimelineSegment,
+    compile_score_timeline, compile_score_timeline_with_options, expand_playback_measure_order,
+    CompiledTimeline, PlaybackOptions, ScheduledControlEvent, ScheduledMidiEvent, TimelineSegment,
 };
 pub use synth::{ActiveSynth, BuiltinPianoSynth, ExternalSynthSpec, SynthBackend};
 pub use wav::{render_score_to_wav, render_score_to_wav_with_env};
@@ -1047,6 +1047,99 @@ mod tests {
                 .iter()
                 .any(|(b, k)| *k == EvKind::Off && *b > 3.05 && *b < 3.90),
             "stale NoteOff at beat 3.5 chopped beat-4 E5: {overlap_e5:?}"
+        );
+    }
+
+    #[test]
+    fn count_in_ab_loop_and_live_playback_speed_work_lock_free() {
+        use std::sync::Arc;
+        let doc = ScoreDocument::sample_ode_to_joy(); // 8 bars of 4/4 @ 120 BPM
+        let tl = compile_score_timeline_with_options(
+            &doc,
+            PlaybackOptions {
+                start_measure_idx: 1,
+                end_measure_inclusive: Some(2), // 2-bar A–B excerpt (M2..=M3 = 8 beats)
+                count_in: true,                 // +1 bar count-in (4 beats)
+            },
+        );
+        assert!(tl.segments[0].is_count_in);
+        assert!((tl.loop_start_tl_beat - 4.0).abs() < 1e-6);
+        assert!((tl.total_beats - 12.0).abs() < 1e-6);
+        assert!((tl.start_beat - 4.0).abs() < 1e-6);
+        // During count-in (timeline beat 1.5), score cursor stays parked at M2 start (beat 4.0).
+        assert!((tl.score_beat_for_timeline_beat(1.5) - 4.0).abs() < 1e-6);
+        // Immediately after count-in (timeline beat 5.0), score cursor advances to beat 5.0.
+        assert!((tl.score_beat_for_timeline_beat(5.0) - 5.0).abs() < 1e-6);
+
+        let sr = 24_000u32;
+        let clock = Arc::new(engine::SharedClock::default());
+        clock
+            .loop_enabled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        // Metronome intentionally OFF: count-in must STILL emit 4 preparation clicks!
+        let mut kernel = engine::AudioKernel::new(sr, clock.clone());
+        kernel.start_timeline(tl.clone());
+
+        // Advance through 1 bar of count-in (~2.0s @ 120 BPM = 48_000 frames)
+        for _ in 0..185 {
+            kernel.render_block(256);
+        }
+        assert_eq!(
+            kernel.click_events.len(),
+            4,
+            "count-in bar must emit 4 woodblock clicks even with metronome off, got {:?}",
+            kernel.click_events
+        );
+        assert!(
+            kernel.click_events[0].1,
+            "first count-in click must be downbeat"
+        );
+        assert!(
+            (clock.snapshot().current_quarter_beat - 4.0).abs() < 0.15,
+            "cursor must park at bar start during count-in"
+        );
+
+        // Advance across 2 full A–B loop wraps (24+ beats @ 120 BPM -> ~12.5s = 300_000 frames).
+        for _ in 0..1200 {
+            kernel.render_block(256);
+        }
+        assert!(
+            clock.snapshot().is_playing,
+            "A–B loop playback must remain playing continuously across loop wraps"
+        );
+        // Because metronome is off and loop wrap skips count-in, click count must STILL be 4!
+        assert_eq!(
+            kernel.click_events.len(),
+            4,
+            "loop wrap-around must skip repeating the initial count-in bar"
+        );
+
+        // Verify live speed multiplier (0.5x takes ~2x frames to finish non-looped playback vs 1.5x).
+        let run_frames_at_speed = |speed: f64| -> usize {
+            let clk = Arc::new(engine::SharedClock::default());
+            clk.set_playback_speed(speed);
+            let mut k = engine::AudioKernel::new(sr, clk.clone());
+            k.start_timeline(compile_score_timeline_with_options(
+                &doc,
+                PlaybackOptions {
+                    start_measure_idx: 0,
+                    end_measure_inclusive: Some(0), // 1 bar = 4 beats
+                    count_in: false,
+                },
+            ));
+            let mut blocks = 0usize;
+            while clk.snapshot().is_playing && blocks < 5000 {
+                k.render_block(256);
+                blocks += 1;
+            }
+            blocks
+        };
+        let blocks_half = run_frames_at_speed(0.5);
+        let blocks_fast = run_frames_at_speed(1.5);
+        let ratio = (blocks_half as f64) / (blocks_fast as f64);
+        assert!(
+            (2.8..=3.2).contains(&ratio),
+            "expected ~3.0x duration ratio between 0.5x and 1.5x speed, got {ratio:.2} ({blocks_half} vs {blocks_fast})"
         );
     }
 }

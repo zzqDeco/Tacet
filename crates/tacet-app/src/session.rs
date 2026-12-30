@@ -46,6 +46,10 @@ fn default_split_ratio() -> f32 {
     0.5
 }
 
+fn default_playback_speed() -> f64 {
+    1.0
+}
+
 /// Serializable OS window bounds and mode (`windowed` / `maximized` / `fullscreen`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -203,6 +207,12 @@ pub struct WorkspaceSession {
     #[serde(default = "default_lyric_verse")]
     pub active_lyric_verse: u8,
     pub metronome_enabled: bool,
+    #[serde(default)]
+    pub loop_enabled: bool,
+    #[serde(default)]
+    pub count_in_enabled: bool,
+    #[serde(default = "default_playback_speed")]
+    pub playback_speed: f64,
     pub synth_label: Option<String>,
     pub split_direction: Option<String>,
     #[serde(default = "default_split_ratio")]
@@ -230,6 +240,9 @@ impl Default for WorkspaceSession {
             lyrics_mode: false,
             active_lyric_verse: default_lyric_verse(),
             metronome_enabled: false,
+            loop_enabled: false,
+            count_in_enabled: false,
+            playback_speed: default_playback_speed(),
             synth_label: None,
             split_direction: None,
             split_ratio: default_split_ratio(),
@@ -610,6 +623,9 @@ mod tests {
             lyrics_mode: true,
             active_lyric_verse: 2,
             metronome_enabled: true,
+            loop_enabled: true,
+            count_in_enabled: true,
+            playback_speed: 0.75,
             synth_label: Some("macOS AudioUnit Host · Apple DLS Music Device".to_owned()),
             split_direction: Some("horizontal".to_owned()),
             split_ratio: 0.55,

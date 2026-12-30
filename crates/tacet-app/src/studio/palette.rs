@@ -1336,6 +1336,54 @@ impl TacetStudio {
                 "export png image 300 dpi picture 导出 图片 高清",
                 "⌥⌘G",
             ),
+            (
+                "wb_insert_measure_before",
+                b.actions.insert_measure_before.clone(),
+                "insert measure before bar 前 插入 小节",
+                "⌥⌘M",
+            ),
+            (
+                "wb_insert_measure_after",
+                b.actions.insert_measure_after.clone(),
+                "insert measure after bar 后 插入 小节",
+                "⌥⇧⌘M",
+            ),
+            (
+                "wb_delete_selected_measures",
+                b.actions.delete_selected_measures.clone(),
+                "delete selected measure range 删除 选中 小节",
+                "⌥⌘⌫",
+            ),
+            (
+                "wb_toggle_loop",
+                b.actions.toggle_loop_playback.clone(),
+                "loop repeat range playback a-b 循环 区间 播放",
+                "⌥⌘L",
+            ),
+            (
+                "wb_toggle_count_in",
+                b.actions.toggle_count_in.clone(),
+                "count in metronome lead bar 预备拍",
+                "⌃⌥K",
+            ),
+            (
+                "wb_speed_down",
+                b.actions.playback_speed_down.clone(),
+                "playback speed slower tempo 放慢 倍速 练习",
+                "⌃⌥[",
+            ),
+            (
+                "wb_speed_up",
+                b.actions.playback_speed_up.clone(),
+                "playback speed faster tempo 加快 倍速 练习",
+                "⌃⌥]",
+            ),
+            (
+                "wb_speed_reset",
+                b.actions.playback_speed_reset.clone(),
+                "playback speed reset 100% 重置 倍速",
+                "⌃⌥0",
+            ),
         ]
     }
 
@@ -1392,6 +1440,30 @@ impl TacetStudio {
             }
             "wb_export_png" => {
                 self.export_png_dialog(window, cx);
+            }
+            "wb_insert_measure_before" => {
+                self.insert_measure_before(window, cx);
+            }
+            "wb_insert_measure_after" => {
+                self.insert_measure_after(window, cx);
+            }
+            "wb_delete_selected_measures" => {
+                self.delete_selected_measures(window, cx);
+            }
+            "wb_toggle_loop" => {
+                self.toggle_loop_playback(window, cx);
+            }
+            "wb_toggle_count_in" => {
+                self.toggle_count_in(cx);
+            }
+            "wb_speed_down" => {
+                self.step_playback_speed(-1, cx);
+            }
+            "wb_speed_up" => {
+                self.step_playback_speed(1, cx);
+            }
+            "wb_speed_reset" => {
+                self.reset_playback_speed(cx);
             }
             _ => {}
         }

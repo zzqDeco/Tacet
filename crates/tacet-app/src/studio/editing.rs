@@ -1459,6 +1459,101 @@ impl TacetStudio {
         }
     }
 
+    pub(crate) fn insert_measure_before(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur_m = self.active_tab().selection.measure_idx;
+        let applied = {
+            let tab = self.active_tab_mut();
+            if tab.apply_transaction(ScoreTransaction::new(
+                "Insert measure before",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::InsertMeasureAt(cur_m)],
+            )) {
+                tab.range_anchor = None;
+                tab.selection.measure_idx = cur_m;
+                tab.selection.event_idx = Some(0);
+                true
+            } else {
+                false
+            }
+        };
+        if applied {
+            self.sync_after_mutation(window);
+            self.sync_active_ribbon_from_ir(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn insert_measure_after(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let total = self.active_tab().document.measure_count();
+        let insert_at = (self.active_tab().selection.measure_idx + 1).min(total);
+        let applied = {
+            let tab = self.active_tab_mut();
+            if tab.apply_transaction(ScoreTransaction::new(
+                "Insert measure after",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::InsertMeasureAt(insert_at)],
+            )) {
+                tab.range_anchor = None;
+                tab.selection.measure_idx = insert_at;
+                tab.selection.event_idx = Some(0);
+                true
+            } else {
+                false
+            }
+        };
+        if applied {
+            self.sync_after_mutation(window);
+            self.sync_active_ribbon_from_ir(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn delete_selected_measures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let total = self.active_tab().document.measure_count();
+        if total <= 1 {
+            self.clear_selection_to_rest(window, cx);
+            return;
+        }
+        let rng = self.active_tab().selected_measure_range();
+        let (lo, hi) = (*rng.start(), *rng.end());
+        let max_del = total.saturating_sub(1);
+        let del_count = (hi - lo + 1).min(max_del);
+        if del_count == 0 {
+            return;
+        }
+        let eff_hi = lo + del_count - 1;
+        let ops: Vec<ScoreOp> = (lo..=eff_hi).rev().map(ScoreOp::DeleteMeasureAt).collect();
+        let applied = {
+            let tab = self.active_tab_mut();
+            if tab.apply_transaction(ScoreTransaction::new(
+                "Delete selected measure(s)",
+                EditOrigin::CanvasInteraction,
+                ops,
+            )) {
+                tab.range_anchor = None;
+                let max_idx = tab.document.measure_count().saturating_sub(1);
+                tab.selection.measure_idx = lo.min(max_idx);
+                tab.selection.event_idx = Some(0);
+                true
+            } else {
+                false
+            }
+        };
+        if applied {
+            if let Some((l_lo, l_hi)) = self.loop_range {
+                let max_idx = self.active_tab().document.measure_count().saturating_sub(1);
+                if l_lo > max_idx {
+                    self.loop_range = None;
+                } else {
+                    self.loop_range = Some((l_lo, l_hi.min(max_idx)));
+                }
+            }
+            self.sync_after_mutation(window);
+            self.sync_active_ribbon_from_ir(window, cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn delete_last_measure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_tab().document.measure_count() <= 1 {
             return;
@@ -2124,9 +2219,9 @@ impl TacetStudio {
             self.reset_playback_scroll_state();
         } else {
             self.reset_playback_scroll_state();
-            let tab = self.active_tab();
+            let opts = self.build_playback_options(self.active_tab().selection.measure_idx, true);
             self.audio
-                .play_score(&tab.document, tab.selection.measure_idx);
+                .play_score_with_options(&self.active_tab().document, opts);
             // Trigger immediate repaint; `TacetStudio::render` schedules subsequent
             // animation frames legally during DrawPhase::Prepaint while playing.
             window.refresh();
@@ -2136,9 +2231,154 @@ impl TacetStudio {
 
     pub(super) fn play_from_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_playback_scroll_state();
-        let tab = self.active_tab();
-        self.audio.play_score(&tab.document, 0);
+        let opts = tacet_audio::PlaybackOptions {
+            start_measure_idx: 0,
+            end_measure_inclusive: None,
+            count_in: self.count_in_enabled,
+        };
+        self.audio
+            .play_score_with_options(&self.active_tab().document, opts);
         window.refresh();
+        cx.notify();
+    }
+
+    fn build_playback_options(
+        &self,
+        default_start_m: usize,
+        allow_count_in: bool,
+    ) -> tacet_audio::PlaybackOptions {
+        let total = self.active_tab().document.measure_count().max(1);
+        let max_m = total - 1;
+        if self.audio.loop_enabled() {
+            if let Some((lo, hi)) = self.loop_range {
+                let c_lo = lo.min(max_m);
+                let c_hi = hi.max(c_lo).min(max_m);
+                return tacet_audio::PlaybackOptions {
+                    start_measure_idx: c_lo,
+                    end_measure_inclusive: Some(c_hi),
+                    count_in: allow_count_in && self.count_in_enabled,
+                };
+            }
+        }
+        tacet_audio::PlaybackOptions {
+            start_measure_idx: default_start_m.min(max_m),
+            end_measure_inclusive: None,
+            count_in: allow_count_in && self.count_in_enabled,
+        }
+    }
+
+    /// Seamlessly seeks an active playback stream to `measure_idx` without stopping or injecting count-in.
+    pub(crate) fn seek_live_playback(
+        &mut self,
+        measure_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let total = self.active_tab().document.measure_count().max(1);
+        let target_m = measure_idx.min(total - 1);
+        self.active_tab_mut().range_anchor = None;
+        let end_m = if self.audio.loop_enabled() {
+            if let Some((lo, hi)) = self.loop_range {
+                let c_lo = lo.min(total - 1);
+                let c_hi = hi.max(c_lo).min(total - 1);
+                if target_m >= c_lo && target_m <= c_hi {
+                    Some(c_hi)
+                } else {
+                    self.loop_range = None;
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.reset_playback_scroll_state();
+        self.audio.play_score_with_options(
+            &self.active_tab().document,
+            tacet_audio::PlaybackOptions {
+                start_measure_idx: target_m,
+                end_measure_inclusive: end_m,
+                count_in: false,
+            },
+        );
+        window.refresh();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_loop_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected_range = self.active_tab().range_anchor.map(|_| {
+            let r = self.active_tab().selected_measure_range();
+            (*r.start(), *r.end())
+        });
+        let was_looping = self.audio.loop_enabled();
+        if !was_looping {
+            self.loop_range = selected_range;
+            self.audio.set_loop_enabled(true);
+            if self.audio.playback_snapshot().is_playing && self.loop_range.is_some() {
+                let opts =
+                    self.build_playback_options(self.active_tab().selection.measure_idx, false);
+                self.reset_playback_scroll_state();
+                self.audio
+                    .play_score_with_options(&self.active_tab().document, opts);
+                window.refresh();
+            }
+        } else if let Some(new_rng) = selected_range {
+            if self.loop_range != Some(new_rng) {
+                self.loop_range = Some(new_rng);
+                if self.audio.playback_snapshot().is_playing {
+                    let opts =
+                        self.build_playback_options(self.active_tab().selection.measure_idx, false);
+                    self.reset_playback_scroll_state();
+                    self.audio
+                        .play_score_with_options(&self.active_tab().document, opts);
+                    window.refresh();
+                }
+            } else {
+                self.audio.set_loop_enabled(false);
+                self.loop_range = None;
+            }
+        } else {
+            self.audio.set_loop_enabled(false);
+            self.loop_range = None;
+        }
+        self.session_dirty = true;
+        self.refresh_app_menus(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_count_in(&mut self, cx: &mut Context<Self>) {
+        self.count_in_enabled = !self.count_in_enabled;
+        self.session_dirty = true;
+        self.refresh_app_menus(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn step_playback_speed(&mut self, delta_steps: i32, cx: &mut Context<Self>) {
+        const SPEEDS: &[f64] = &[0.50, 0.60, 0.75, 0.85, 1.00, 1.15, 1.25, 1.50];
+        let cur_idx = SPEEDS
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (*a - self.playback_speed)
+                    .abs()
+                    .total_cmp(&(*b - self.playback_speed).abs())
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(4);
+        let next_idx = (cur_idx as i32 + delta_steps).clamp(0, (SPEEDS.len() - 1) as i32) as usize;
+        self.playback_speed = SPEEDS[next_idx];
+        self.audio.set_playback_speed(self.playback_speed);
+        self.session_dirty = true;
+        self.refresh_app_menus(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn reset_playback_speed(&mut self, cx: &mut Context<Self>) {
+        self.playback_speed = 1.0;
+        self.audio.set_playback_speed(1.0);
+        self.session_dirty = true;
+        self.refresh_app_menus(cx);
         cx.notify();
     }
 

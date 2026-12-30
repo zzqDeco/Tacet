@@ -115,6 +115,18 @@ impl TacetStudio {
                 MenuItem::action(b.actions.edit_metadata.as_str(), EditMetadataAction),
                 MenuItem::action(b.actions.append_measure.as_str(), AppendMeasureAction),
                 MenuItem::action(
+                    b.actions.insert_measure_before.as_str(),
+                    InsertMeasureBeforeAction,
+                ),
+                MenuItem::action(
+                    b.actions.insert_measure_after.as_str(),
+                    InsertMeasureAfterAction,
+                ),
+                MenuItem::action(
+                    b.actions.delete_selected_measures.as_str(),
+                    DeleteSelectedMeasuresAction,
+                ),
+                MenuItem::action(
                     b.actions.delete_last_measure.as_str(),
                     DeleteLastMeasureAction,
                 ),
@@ -268,6 +280,23 @@ impl TacetStudio {
                 let mut items = vec![
                     MenuItem::action(b.actions.play_stop.as_str(), TogglePlayback),
                     MenuItem::action(b.actions.play_from_start.as_str(), PlayFromStartAction),
+                    MenuItem::separator(),
+                    MenuItem::action(
+                        b.actions.toggle_loop_playback.as_str(),
+                        ToggleLoopPlaybackAction,
+                    )
+                    .checked(self.audio.loop_enabled()),
+                    MenuItem::action(b.actions.toggle_count_in.as_str(), ToggleCountInAction)
+                        .checked(self.count_in_enabled),
+                    MenuItem::action(
+                        b.actions.playback_speed_down.as_str(),
+                        PlaybackSpeedDownAction,
+                    ),
+                    MenuItem::action(b.actions.playback_speed_up.as_str(), PlaybackSpeedUpAction),
+                    MenuItem::action(
+                        b.actions.playback_speed_reset.as_str(),
+                        PlaybackSpeedResetAction,
+                    ),
                     MenuItem::separator(),
                     MenuItem::action(b.actions.toggle_metronome.as_str(), ToggleMetronomeAction)
                         .checked(self.audio.metronome_enabled()),

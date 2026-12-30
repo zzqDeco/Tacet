@@ -9,7 +9,9 @@ use cpal::{SampleFormat, Stream};
 use tacet_ir::ScoreDocument;
 
 use crate::midi::MidiOutputBridge;
-use crate::scheduler::{compile_score_timeline, CompiledTimeline};
+use crate::scheduler::{
+    compile_score_timeline, compile_score_timeline_with_options, CompiledTimeline, PlaybackOptions,
+};
 use crate::spsc::{spsc_ring, SpscConsumer, SpscProducer};
 use crate::synth::{ActiveSynth, ExternalSynthSpec};
 use crate::DEFAULT_SAMPLE_RATE;
@@ -72,17 +74,50 @@ pub(crate) enum RetiredAudioPayload {
     Timeline(Box<CompiledTimeline>),
 }
 
-#[derive(Default)]
 pub(crate) struct SharedClock {
     playing: AtomicBool,
     beat_bits: AtomicU64,
     epoch: AtomicU64,
     pub(crate) metronome: AtomicBool,
+    pub(crate) loop_enabled: AtomicBool,
+    speed_bits: AtomicU64,
     stream_error: AtomicBool,
     adapter_fault: AtomicBool,
 }
 
+impl Default for SharedClock {
+    fn default() -> Self {
+        Self {
+            playing: AtomicBool::new(false),
+            beat_bits: AtomicU64::new(0.0_f64.to_bits()),
+            epoch: AtomicU64::new(0),
+            metronome: AtomicBool::new(false),
+            loop_enabled: AtomicBool::new(false),
+            speed_bits: AtomicU64::new(1.0_f64.to_bits()),
+            stream_error: AtomicBool::new(false),
+            adapter_fault: AtomicBool::new(false),
+        }
+    }
+}
+
 impl SharedClock {
+    pub(crate) fn set_playback_speed(&self, ratio: f64) {
+        let clamped = if ratio.is_finite() {
+            ratio.clamp(0.25, 2.0)
+        } else {
+            1.0
+        };
+        self.speed_bits.store(clamped.to_bits(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn playback_speed(&self) -> f64 {
+        let v = f64::from_bits(self.speed_bits.load(Ordering::Relaxed));
+        if v.is_finite() && (0.25..=2.0).contains(&v) {
+            v
+        } else {
+            1.0
+        }
+    }
     fn next_epoch(&self) -> u64 {
         self.epoch.fetch_add(1, Ordering::AcqRel) + 1
     }
@@ -411,7 +446,8 @@ impl AudioKernel {
         let Some(tl) = &self.timeline else {
             return;
         };
-        let (seg_idx, seg_bpm, seg_start, seg_beat_unit) = tl
+        let speed = self.clock.playback_speed();
+        let (seg_idx, seg_bpm, seg_start, seg_beat_unit, seg_is_count_in) = tl
             .segment_for_timeline_beat(self.current_beat)
             .map(|(idx, seg)| {
                 (
@@ -420,15 +456,18 @@ impl AudioKernel {
                         .max(30.0),
                     seg.timeline_start_beat,
                     seg.beat_unit_quarters.max(0.125),
+                    seg.is_count_in,
                 )
             })
-            .unwrap_or((0, tl.bpm.max(30.0), 0.0, 1.0));
-        let beats_per_sec = seg_bpm / 60.0;
+            .unwrap_or((0, tl.bpm.max(30.0), 0.0, 1.0, false));
+        let beats_per_sec = (seg_bpm * speed).max(15.0) / 60.0;
         let delta_beats = (frames as f64 / self.sample_rate as f64) * beats_per_sec;
         let next_beat = self.current_beat + delta_beats;
 
-        // Trigger metronome woodblock click aligned to each segment's actual meter & beat unit.
-        if self.clock.metronome.load(Ordering::Relaxed) && self.current_beat < tl.total_beats - 1e-6
+        // Trigger metronome woodblock click aligned to each segment's actual meter & beat unit
+        // (always active during a leading count-in bar so the player hears the preparation clicks).
+        if (seg_is_count_in || self.clock.metronome.load(Ordering::Relaxed))
+            && self.current_beat < tl.total_beats - 1e-6
         {
             let local_offset = (self.current_beat - seg_start).max(0.0);
             let local_click_idx = ((local_offset + 1e-6) / seg_beat_unit).floor() as i64;
@@ -488,7 +527,7 @@ impl AudioKernel {
         // Trigger scheduled notes starting within this block.
         while let Some(ev) = tl.events.get(self.next_event_idx) {
             if ev.start_beat <= next_beat {
-                let ev_bpm = tl.bpm_at_timeline_beat(ev.start_beat).max(30.0);
+                let ev_bpm = (tl.bpm_at_timeline_beat(ev.start_beat) * speed).max(15.0);
                 let dur_sec = (ev.duration_beats / (ev_bpm / 60.0)) as f32;
                 let ch = ev.channel.min(15);
                 let f_off = frame_offset_for(ev.start_beat);
@@ -555,17 +594,47 @@ impl AudioKernel {
         }
 
         let tl_start = tl.start_beat;
-        let tl_end = tl.total_beats + 0.15;
+        let tl_loop_start = tl.loop_start_tl_beat;
+        let tl_total = tl.total_beats;
+        let tl_end = tl_total + 0.15;
+        let has_cc = !tl.control_events.is_empty();
+        let loop_next_ev = tl.events.partition_point(|e| e.start_beat < tl_loop_start);
+        let loop_next_cc = tl
+            .control_events
+            .partition_point(|c| c.beat < tl_loop_start);
         let score_beat = tl.score_beat_for_timeline_beat(next_beat);
         self.current_beat = next_beat;
         if self.current_beat >= tl_end {
-            self.retire_timeline(None);
-            self.active_note_offs_len = 0;
-            self.last_click_key = None;
-            self.synth.all_notes_off();
-            self.emit_midi_out(MidiOutMsg::AllNotesOff);
-            self.clock
-                .set_if_epoch(self.timeline_epoch, false, tl_start);
+            if self.clock.loop_enabled.load(Ordering::Relaxed) && tl_total > tl_loop_start + 1e-6 {
+                // Zero-allocation lock-free loop wrap skipping any leading count-in bar.
+                for i in 0..self.active_note_offs_len {
+                    let (_, ch, midi) = self.active_note_offs[i];
+                    self.synth.note_off_ch(ch, midi);
+                    self.emit_midi_out(MidiOutMsg::NoteOff { ch, midi });
+                }
+                self.active_note_offs_len = 0;
+                if has_cc {
+                    self.synth.control_change_at(0, 0, 64, 0);
+                    self.emit_midi_out(MidiOutMsg::ControlChange {
+                        ch: 0,
+                        cc: 64,
+                        val: 0,
+                    });
+                }
+                self.current_beat = tl_loop_start;
+                self.next_event_idx = loop_next_ev;
+                self.next_cc_idx = loop_next_cc;
+                self.last_click_key = None;
+                self.clock.set_if_epoch(self.timeline_epoch, true, tl_start);
+            } else {
+                self.retire_timeline(None);
+                self.active_note_offs_len = 0;
+                self.last_click_key = None;
+                self.synth.all_notes_off();
+                self.emit_midi_out(MidiOutMsg::AllNotesOff);
+                self.clock
+                    .set_if_epoch(self.timeline_epoch, false, tl_start);
+            }
         } else {
             self.clock
                 .set_if_epoch(self.timeline_epoch, true, score_beat);
@@ -855,6 +924,14 @@ impl AudioEngine {
         self.send_command(AudioCommand::StartTimeline(epoch, Box::new(timeline)));
     }
 
+    /// Compiles and starts playback of `doc` with explicit A–B range and count-in options.
+    pub fn play_score_with_options(&self, doc: &ScoreDocument, opts: PlaybackOptions) {
+        let timeline = compile_score_timeline_with_options(doc, opts);
+        let epoch = self.clock.next_epoch();
+        self.clock.set(true, timeline.start_beat);
+        self.send_command(AudioCommand::StartTimeline(epoch, Box::new(timeline)));
+    }
+
     /// Stops active score playback and releases all voices.
     pub fn stop(&self) {
         let epoch = self.clock.next_epoch();
@@ -895,6 +972,24 @@ impl AudioEngine {
 
     pub fn metronome_enabled(&self) -> bool {
         self.clock.metronome.load(Ordering::Relaxed)
+    }
+
+    /// Enables or disables zero-allocation seamless playback looping (live mid-playback safe).
+    pub fn set_loop_enabled(&self, enabled: bool) {
+        self.clock.loop_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn loop_enabled(&self) -> bool {
+        self.clock.loop_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Sets the live non-destructive practice tempo multiplier (`0.25 ..= 2.0`, default `1.0`).
+    pub fn set_playback_speed(&self, ratio: f64) {
+        self.clock.set_playback_speed(ratio);
+    }
+
+    pub fn playback_speed(&self) -> f64 {
+        self.clock.playback_speed()
     }
 
     /// Lock-free atomic read of playback status and current beat position.

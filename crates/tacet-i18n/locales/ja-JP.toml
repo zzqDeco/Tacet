@@ -40,6 +40,9 @@ paste = "ペースト"
 select_all = "すべてを選択"
 edit_metadata = "タイトルとテンポを編集"
 append_measure = "末尾に小節を追加"
+insert_measure_before = "現在小節の前に挿入"
+insert_measure_after = "現在小節の後に挿入"
+delete_selected_measures = "選択範囲の小節を削除"
 delete_last_measure = "末尾の小節を削除"
 cycle_dialect = "入力モードを切り替え"
 transpose_step_up = "全音階で 1 度上げる"
@@ -87,6 +90,11 @@ zoom_out = "譜面を縮小"
 zoom_reset = "実際のサイズ (100%)"
 play_stop = "再生 / 停止"
 play_from_start = "第 1 小節から再生"
+toggle_loop_playback = "選択範囲 / 全曲ループ再生"
+toggle_count_in = "カウントイン (1 小節)"
+playback_speed_down = "再生速度を下げる"
+playback_speed_up = "再生速度を上げる"
+playback_speed_reset = "再生速度を 100% に戻す"
 toggle_metronome = "メトロノームクリック"
 load_soundfont = "SoundFont (.sf2) を読み込む…"
 load_synth_file = "外部音源ファイルを読み込む (.sf2 / .wasm)…"
@@ -305,6 +313,8 @@ disk_conflict_modified = "外部でファイルが変更されました"
 disk_conflict_deleted = "ディスク上のファイルが削除または移動されました"
 disk_reload_btn = "ディスクから再読み込み"
 disk_keep_btn = "現在の変更を保持"
+badge_loop = "ループ"
+badge_count_in = "カウントイン"
 
 [[manual]]
 number = "第 1 章"
@@ -526,7 +536,12 @@ heading = "入力モード・表示・再生・アプリ"
 table = [
     ["⌘↵ / Space / ⇧Space", "現在小節から再生 / 停止（入力バー内では ⇧Space で即試聴）"],
     ["⇧⌘↵", "第 1 小節から再生"],
-    ["⌥⌘K", "メトロノームのオン / オフ"],
+    ["⌥⌘K / ⌃⌥K", "メトロノーム / 1 小節カウントインを切り替え"],
+    ["⌥⌘L", "ループ再生を切り替え（範囲選択時は A–B 区間ループ）"],
+    ["⌃⌥[ / ⌃⌥] / ⌃⌥0", "非破壊の練習速度 (50%–150%) 調整 / 100% リセット"],
+    ["再生中に小節クリック", "クリックした小節へシームレスにシーク"],
+    ["⌥⌘M / ⌥⇧⌘M / ⌥⌘⌫", "カーソル前後に小節を挿入 / 選択小節範囲を削除"],
+    ["⌥⌘G", "300 DPI 高解像度 PNG を書き出し"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "LilyPond / 移動ド数字譜 / Vim ステップを切り替え"],
     ["⇧⌘G", "後続オクターブ自動補正のオン / オフ"],
     ["⌘/", "浄書楽譜と全譜ソースビューを切り替え"],

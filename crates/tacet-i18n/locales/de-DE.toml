@@ -40,6 +40,9 @@ paste = "Einsetzen"
 select_all = "Alles auswählen"
 edit_metadata = "Titel & Tempo bearbeiten"
 append_measure = "Takt anfügen"
+insert_measure_before = "Takt davor einfügen"
+insert_measure_after = "Takt danach einfügen"
+delete_selected_measures = "Ausgewählte Takte löschen"
 delete_last_measure = "Letzten Takt löschen"
 cycle_dialect = "Eingabemodus wechseln"
 transpose_step_up = "Diatonische Stufe höher"
@@ -87,6 +90,11 @@ zoom_out = "Verkleinern"
 zoom_reset = "Originalgröße (100%)"
 play_stop = "Wiedergabe / Stopp"
 play_from_start = "Ab Takt 1 abspielen"
+toggle_loop_playback = "Auswahl / Partitur in Schleife"
+toggle_count_in = "Vorzähler (1 Takt)"
+playback_speed_down = "Wiedergabetempo verlangsamen"
+playback_speed_up = "Wiedergabetempo beschleunigen"
+playback_speed_reset = "Wiedergabetempo zurücksetzen (100%)"
 toggle_metronome = "Metronom-Klick"
 load_soundfont = "SoundFont (.sf2) laden…"
 load_synth_file = "Externe Klangdatei laden (.sf2 / .wasm)…"
@@ -305,6 +313,8 @@ disk_conflict_modified = "Datei wurde extern auf dem Datenträger geändert"
 disk_conflict_deleted = "Datei wurde auf dem Datenträger gelöscht oder verschoben"
 disk_reload_btn = "Neu laden"
 disk_keep_btn = "Änderungen behalten"
+badge_loop = "LOOP"
+badge_count_in = "VORZÄHLER"
 
 [[manual]]
 number = "Kapitel 1"
@@ -526,7 +536,12 @@ heading = "Eingabe, Darstellung, Wiedergabe & App"
 table = [
     ["⌘↵ / Leertaste / ⇧Leertaste", "Ab aktuellem Takt abspielen / stoppen (⇧Leertaste auch in der Eingabezeile)"],
     ["⇧⌘↵", "Ab Takt 1 abspielen"],
-    ["⌥⌘K", "Metronom umschalten"],
+    ["⌥⌘K / ⌃⌥K", "Metronom / 1-Takt-Vorzähler umschalten"],
+    ["⌥⌘L", "Schleife umschalten (A–B-Bereich bei markierten Takten)"],
+    ["⌃⌥[ / ⌃⌥] / ⌃⌥0", "Übetempo (50%–150%) ohne BPM-Änderung / 100% zurücksetzen"],
+    ["Takt bei Wiedergabe klicken", "Wiedergabe nahtlos an die angeklickte Stelle springen lassen"],
+    ["⌥⌘M / ⌥⇧⌘M / ⌥⌘⌫", "Takt davor / danach einfügen / ausgewählte Takte löschen"],
+    ["⌥⌘G", "Als 300-DPI-PNG exportieren"],
     ["⌘D / ⌃1 ⌃2 ⌃3", "LilyPond / Jianpu / Vim wechseln oder direkt wählen"],
     ["⇧⌘G", "Nachgelagerten Oktavschutz umschalten"],
     ["⌘/", "Notensatzansicht / Projizierte Quellansicht umschalten"],
