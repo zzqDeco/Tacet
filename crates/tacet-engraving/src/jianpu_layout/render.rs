@@ -268,26 +268,36 @@ struct MeasuredSlot {
     digit_w_ref: f32,
 }
 
+fn jianpu_text_width_sp(text: &str, size_sp: f32) -> f32 {
+    estimate_text_width_sp(text, size_sp)
+        .max(crate::fonts::measure_embedded_text_advance_sp(
+            text, size_sp,
+        ))
+        .max(0.35)
+}
+
 fn measure_slot_extents(spec: &SlotSpec, key: KeySignature, scale: f32) -> (f32, f32, f32, f32) {
     let num_size = 1.38 * scale;
     let mut max_left = 0.28 * scale;
     let mut max_right = 0.28 * scale;
-    let mut digit_w_ref = estimate_text_width_sp("5", num_size).max(0.35);
+    let mut digit_w_ref = jianpu_text_width_sp("5", num_size);
 
     if spec.pitches.is_empty() {
-        let zw = estimate_text_width_sp("0", num_size).max(0.35);
+        let zw = jianpu_text_width_sp("0", num_size);
         digit_w_ref = zw;
         max_left = max_left.max(zw * 0.5);
         max_right = max_right.max(zw * 0.5);
     } else {
         for &p in &spec.pitches {
             let (lbl, deg_s, _) = format_degree_label(key, p);
-            let lw = estimate_text_width_sp(&lbl, num_size).max(0.35);
-            let dw = estimate_text_width_sp(&deg_s, num_size).max(0.35);
+            let lw = jianpu_text_width_sp(&lbl, num_size);
+            let dw = jianpu_text_width_sp(&deg_s, num_size);
+            let d_ch = deg_s.chars().next().unwrap_or('5');
+            let opt_r = crate::fonts::digit_optical_center_ratio(d_ch);
             digit_w_ref = digit_w_ref.max(dw);
             let acc_w = (lw - dw).max(0.0);
-            max_left = max_left.max(acc_w + dw * 0.5);
-            max_right = max_right.max(dw * 0.5);
+            max_left = max_left.max(acc_w + dw * opt_r);
+            max_right = max_right.max(dw * (1.0 - opt_r));
         }
     }
 
@@ -302,7 +312,7 @@ fn measure_slot_extents(spec: &SlotSpec, key: KeySignature, scale: f32) -> (f32,
         let mut gw = 0.0f32;
         for &gp in &spec.grace_pitches {
             let (glbl, _, _) = format_degree_label(key, gp);
-            gw += estimate_text_width_sp(&glbl, g_size).max(0.35) + 0.14 * scale;
+            gw += jianpu_text_width_sp(&glbl, g_size) + 0.14 * scale;
         }
         gw + 0.16 * scale
     };
@@ -610,10 +620,12 @@ pub(super) fn render_jianpu_voice_cell(
             let mut g_ul_end = gx;
             for &gp in &spec.grace_pitches {
                 let (glbl, gdeg, goct) = format_degree_label(key, gp);
-                let glw = estimate_text_width_sp(&glbl, g_size).max(0.35);
-                let gdw = estimate_text_width_sp(&gdeg, g_size).max(0.35);
+                let glw = jianpu_text_width_sp(&glbl, g_size);
+                let gdw = jianpu_text_width_sp(&gdeg, g_size);
                 let gacc = (glw - gdw).max(0.0);
-                let gdcx = gx + gacc + gdw * 0.5;
+                let g_ch = gdeg.chars().next().unwrap_or('5');
+                let g_opt = crate::fonts::digit_optical_center_ratio(g_ch);
+                let gdcx = gx + gacc + gdw * g_opt;
                 primitives.push(DrawPrimitive::TextLabel {
                     pos_sp: PointSp::new(gx, g_base_y),
                     text: glbl,
@@ -671,7 +683,7 @@ pub(super) fn render_jianpu_voice_cell(
         let mut suppress_generic_aug_dot = false;
         if spec.pitches.is_empty() {
             // Rest (`0`, compound `0. 0.` in 6/8..12/8, or beat-expanded `0 0` / `0 0 0 0`).
-            let zero_w = estimate_text_width_sp("0", num_size).max(0.35);
+            let zero_w = jianpu_text_width_sp("0", num_size);
             let zx0 = cx - zero_w * 0.5;
             label_left_x = zx0;
             label_right_x = zx0 + zero_w;
@@ -746,14 +758,14 @@ pub(super) fn render_jianpu_voice_cell(
                 Vec::with_capacity(spec.pitches.len());
             for &p in &spec.pitches {
                 let (lbl, deg_s, oct) = format_degree_label(key, p);
-                let lw = estimate_text_width_sp(&lbl, num_size).max(0.35);
-                let dw = estimate_text_width_sp(&deg_s, num_size).max(0.35);
+                let lw = jianpu_text_width_sp(&lbl, num_size);
+                let dw = jianpu_text_width_sp(&deg_s, num_size);
                 note_infos.push((lbl, deg_s, oct, lw, dw));
             }
 
             let mut cur_vy = 0.0f32;
             let mut prev_extent_above = 0.0f32;
-            for (k, (lbl, _deg_s, oct, lw, dw)) in note_infos.iter().enumerate() {
+            for (k, (lbl, deg_s, oct, lw, dw)) in note_infos.iter().enumerate() {
                 let up_dots = if *oct > 0 { (*oct as usize).min(4) } else { 0 };
                 let dn_dots = if *oct < 0 {
                     ((-oct) as usize).min(4)
@@ -779,7 +791,9 @@ pub(super) fn render_jianpu_voice_cell(
                 prev_extent_above = extent_above;
 
                 let acc_w = (*lw - *dw).max(0.0);
-                let lx = cx - *dw * 0.5 - acc_w;
+                let d_ch = deg_s.chars().next().unwrap_or('5');
+                let opt_r = crate::fonts::digit_optical_center_ratio(d_ch);
+                let lx = cx - *dw * opt_r - acc_w;
                 label_left_x = label_left_x.min(lx);
                 label_right_x = label_right_x.max(lx + *lw);
                 chord_lowest_y = chord_lowest_y.max(cur_vy + 0.25 * num_size);

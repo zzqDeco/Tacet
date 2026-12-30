@@ -1,0 +1,13 @@
+Tuffy Font — Public Domain Dedication
+=====================================
+
+Created by Thatcher Ulrich (http://tulrich.com), Karoly Barta, and Michael Everson
+with FontForge.
+
+License / Dedication (embedded in the font's OpenType `name` table):
+"This font, including hint instructions, has been donated to the Public Domain.
+Do whatever you want with it."
+
+Bundled in Tacet (`assets/fonts/Tuffy.ttf`) for cross-platform deterministic
+OpenType glyph measurement, optical Jianpu numeral centering, and reproducible
+SVG/PNG visual regression testing.

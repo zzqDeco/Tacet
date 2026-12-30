@@ -5160,13 +5160,17 @@ version = "0.9.0"
 dependencies = [
  "flate2",
  "num-rational",
+ "png",
+ "resvg",
  "serde",
  "serde_json",
  "smufl",
  "tacet-format",
  "tacet-ir",
  "thiserror 2.0.24",
+ "tiny-skia",
  "ttf-parser",
+ "usvg",
 ]
 
 [[package]]

@@ -512,6 +512,18 @@ fn dump_visual_regression_suite(out_dir: &Path) -> Result<()> {
         if !violations.is_empty() {
             bail!("visual regression violations in {suffix}: {violations:#?}");
         }
+        let ttf_violations = tacet_engraving::audit_engraved_score_with_measurer(
+            doc,
+            &eng,
+            tacet_engraving::measure_embedded_text_bbox_sp,
+        );
+        if !ttf_violations.is_empty() {
+            bail!("embedded-TTF bbox violations in {suffix}: {ttf_violations:#?}");
+        }
+        let aesthetic_violations = tacet_engraving::audit_typographic_aesthetics(doc, &eng);
+        if !aesthetic_violations.is_empty() {
+            bail!("typographic aesthetics violations in {suffix}: {aesthetic_violations:#?}");
+        }
         fs::write(
             out_dir.join(format!("{suffix}.svg")),
             render_to_svg(&eng, 11.5),
@@ -806,6 +818,25 @@ mod real_score_visual_tests {
                     "{file_name} failed {mode:?} audit @ 88sp ({} violations):\n{:#?}",
                     violations.len(),
                     &violations[..violations.len().min(10)]
+                );
+                let ttf_violations = tacet_engraving::audit_engraved_score_with_measurer(
+                    &doc,
+                    &engraved,
+                    tacet_engraving::measure_embedded_text_bbox_sp,
+                );
+                assert!(
+                    ttf_violations.is_empty(),
+                    "{file_name} failed {mode:?} embedded-TTF audit @ 88sp ({} violations):\n{:#?}",
+                    ttf_violations.len(),
+                    &ttf_violations[..ttf_violations.len().min(10)]
+                );
+                let aesthetic_violations =
+                    tacet_engraving::audit_typographic_aesthetics(&doc, &engraved);
+                assert!(
+                    aesthetic_violations.is_empty(),
+                    "{file_name} failed {mode:?} aesthetics lint @ 88sp ({} violations):\n{:#?}",
+                    aesthetic_violations.len(),
+                    &aesthetic_violations[..aesthetic_violations.len().min(10)]
                 );
 
                 let pages = tacet_engraving::paginate_score_with_view(

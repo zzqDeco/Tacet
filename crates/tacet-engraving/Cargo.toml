@@ -24,4 +24,8 @@ thiserror.workspace = true
 ttf-parser.workspace = true
 
 [dev-dependencies]
+png.workspace = true
+resvg = "0.49.0"
 tacet-format.workspace = true
+tiny-skia = "0.12.0"
+usvg = "0.49.0"

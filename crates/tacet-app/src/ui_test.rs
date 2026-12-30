@@ -68,6 +68,63 @@ fn assert_systems_fit_inside_paper(
         format!("[{label}] engraving 2D visual audit failed: {violations:#?}"),
     );
 
+    // Live OS TextSystem (CoreText / DirectWrite / FreeType) exact shaped-width collision audit!
+    let px_per_sp = st.px_per_sp;
+    let ui_font_family = window.text_style().font().family;
+    let live_font_violations = tacet_engraving::audit_engraved_score_with_measurer(
+        doc,
+        &engraved,
+        |text, pos_sp, size_sp, bold, italic| {
+            let run_label: gpui::SharedString = text.to_owned().into();
+            let font_size = px(size_sp * px_per_sp);
+            let family: gpui::SharedString = if crate::theme::prefers_serif_latin(text) {
+                "Georgia".into()
+            } else {
+                ui_font_family.clone()
+            };
+            let run = gpui::TextRun {
+                len: run_label.len(),
+                font: gpui::Font {
+                    family,
+                    weight: if bold {
+                        gpui::FontWeight::BOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    },
+                    style: if italic {
+                        gpui::FontStyle::Italic
+                    } else {
+                        gpui::FontStyle::Normal
+                    },
+                    ..Default::default()
+                },
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window
+                .text_system()
+                .shape_line(run_label, font_size, &[run], None);
+            let width_sp = (f32::from(shaped.width) / px_per_sp).max(0.35);
+            tacet_engraving::RectSp::new(
+                pos_sp.x,
+                pos_sp.y - size_sp * 0.84,
+                width_sp,
+                size_sp * 1.08,
+            )
+        },
+    );
+    assert_cond(
+        live_font_violations.is_empty(),
+        format!("[{label}] live OS TextSystem font-box audit failed: {live_font_violations:#?}"),
+    );
+    let aesthetic_violations = tacet_engraving::audit_typographic_aesthetics(doc, &engraved);
+    assert_cond(
+        aesthetic_violations.is_empty(),
+        format!("[{label}] Jianpu typographic aesthetics lint failed: {aesthetic_violations:#?}"),
+    );
+
     let sidebar_px = if st.sidebar_open && !st.focus_mode {
         224.0
     } else {

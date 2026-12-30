@@ -13,8 +13,9 @@ pub mod visual_regression;
 pub const STAFF_SPACES_PER_EM: f32 = 4.0;
 
 pub use fonts::{
-    outline_smufl_glyph, smufl_glyph_bbox, smufl_metadata, with_smufl_unit_outline,
-    EngravingMetrics,
+    digit_optical_center_ratio, measure_embedded_text_advance_sp, measure_embedded_text_bbox_sp,
+    outline_embedded_text_glyphs, outline_smufl_glyph, smufl_glyph_bbox, smufl_metadata,
+    with_smufl_unit_outline, EngravingMetrics, EMBEDDED_TEXT_TTF,
 };
 pub use jianpu_layout::{
     engrave_dual_score, engrave_jianpu_score, engrave_score_with_options, engrave_score_with_view,
@@ -33,8 +34,9 @@ pub use types::{
     HitTarget, MeasureFrameSp, MusicFontTheme, NotationViewMode, PathCmdSp, PointSp, RectSp,
 };
 pub use visual_regression::{
-    audit_engraved_score, audit_paginated_score, build_visual_torture_score, visual_digest,
-    VisualViolation,
+    audit_engraved_score, audit_engraved_score_with_measurer, audit_paginated_score,
+    audit_paginated_score_with_measurer, audit_typographic_aesthetics, build_visual_torture_score,
+    visual_digest, VisualViolation,
 };
 
 #[cfg(test)]
@@ -1182,6 +1184,20 @@ mod tests {
                         violations.is_empty(),
                         "{mode:?} visual regression failed for {name} @ {width_sp}sp:\n{violations:#?}"
                     );
+                    let ttf_violations = audit_engraved_score_with_measurer(
+                        doc,
+                        &engraved,
+                        measure_embedded_text_bbox_sp,
+                    );
+                    assert!(
+                        ttf_violations.is_empty(),
+                        "{mode:?} embedded-TTF glyph bbox audit failed for {name} @ {width_sp}sp:\n{ttf_violations:#?}"
+                    );
+                    let aesthetic_violations = audit_typographic_aesthetics(doc, &engraved);
+                    assert!(
+                        aesthetic_violations.is_empty(),
+                        "{mode:?} typographic aesthetics lint failed for {name} @ {width_sp}sp:\n{aesthetic_violations:#?}"
+                    );
                 }
                 let pages = paginate_score_with_view(
                     doc,
@@ -1193,6 +1209,12 @@ mod tests {
                 assert!(
                     page_violations.is_empty(),
                     "{mode:?} paginated A4 regression failed for {name}:\n{page_violations:#?}"
+                );
+                let page_ttf_violations =
+                    audit_paginated_score_with_measurer(doc, &pages, measure_embedded_text_bbox_sp);
+                assert!(
+                    page_ttf_violations.is_empty(),
+                    "{mode:?} paginated A4 embedded-TTF audit failed for {name}:\n{page_ttf_violations:#?}"
                 );
             }
         }
