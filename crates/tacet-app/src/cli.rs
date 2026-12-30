@@ -478,20 +478,27 @@ fn dump_visual_regression_suite(out_dir: &Path) -> Result<()> {
         fs::write(out_dir.join(format!("{name}.pdf")), pdf)?;
     }
     let ode = ScoreDocument::sample_ode_to_joy();
-    for (suffix, mode) in [
-        ("ode-jianpu", NotationViewMode::Jianpu),
-        ("ode-dual", NotationViewMode::Dual),
+    let torture = build_visual_torture_score();
+    for (suffix, doc, mode) in [
+        ("ode-jianpu", &ode, NotationViewMode::Jianpu),
+        ("ode-dual", &ode, NotationViewMode::Dual),
+        ("torture-jianpu", &torture, NotationViewMode::Jianpu),
+        ("torture-dual", &torture, NotationViewMode::Dual),
     ] {
-        let eng = engrave_score_with_view(&ode, MusicFontTheme::Bravura, 92.0, mode);
+        let eng = engrave_score_with_view(doc, MusicFontTheme::Bravura, 92.0, mode);
         if eng.systems.is_empty() {
             bail!("{suffix} produced 0 systems");
+        }
+        let violations = audit_engraved_score(doc, &eng);
+        if !violations.is_empty() {
+            bail!("visual regression violations in {suffix}: {violations:#?}");
         }
         fs::write(
             out_dir.join(format!("{suffix}.svg")),
             render_to_svg(&eng, 11.5),
         )?;
         let pdf = render_to_pdf_with_view(
-            &ode,
+            doc,
             MusicFontTheme::Bravura,
             PageLayoutConfig::default(),
             mode,
@@ -499,7 +506,7 @@ fn dump_visual_regression_suite(out_dir: &Path) -> Result<()> {
         fs::write(out_dir.join(format!("{suffix}.pdf")), pdf)?;
     }
     println!(
-        "tacet {} visual-suite OK: 5 staff scores audited (0 collisions) + jianpu/dual dumped -> {}",
+        "tacet {} visual-suite OK: 5 staff + 4 jianpu/dual scores audited (0 collisions) -> {}",
         env!("CARGO_PKG_VERSION"),
         out_dir.display()
     );
@@ -686,4 +693,56 @@ fn run_headless_smoke_test() -> Result<()> {
         engine.backend_label
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod real_score_visual_tests {
+    #[test]
+    fn local_real_piano_scores_engrave_without_collisions_across_staff_jianpu_and_dual() {
+        let scores_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scores");
+        for file_name in ["theme-of-one-punch-man-ballad.tacet", "dearest-drop.tacet"] {
+            let path = scores_dir.join(file_name);
+            if !path.exists() {
+                continue;
+            }
+            let raw = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+            let doc = tacet_format::from_tacet_str(&raw)
+                .unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()));
+
+            for mode in [
+                tacet_engraving::NotationViewMode::Staff,
+                tacet_engraving::NotationViewMode::Jianpu,
+                tacet_engraving::NotationViewMode::Dual,
+            ] {
+                let engraved = tacet_engraving::engrave_score_with_view(
+                    &doc,
+                    tacet_engraving::MusicFontTheme::Bravura,
+                    88.0,
+                    mode,
+                );
+                let violations = tacet_engraving::audit_engraved_score(&doc, &engraved);
+                assert!(
+                    violations.is_empty(),
+                    "{file_name} failed {mode:?} audit @ 88sp ({} violations):\n{:#?}",
+                    violations.len(),
+                    &violations[..violations.len().min(10)]
+                );
+
+                let pages = tacet_engraving::paginate_score_with_view(
+                    &doc,
+                    tacet_engraving::MusicFontTheme::Bravura,
+                    tacet_engraving::PageLayoutConfig::default(),
+                    mode,
+                );
+                let page_violations = tacet_engraving::audit_paginated_score(&doc, &pages);
+                assert!(
+                    page_violations.is_empty(),
+                    "{file_name} failed {mode:?} paginated A4 audit ({} violations):\n{:#?}",
+                    page_violations.len(),
+                    &page_violations[..page_violations.len().min(10)]
+                );
+            }
+        }
+    }
 }

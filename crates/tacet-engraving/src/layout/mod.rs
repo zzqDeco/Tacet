@@ -22,22 +22,23 @@ use crate::types::{
 
 use self::beaming::{draw_stems_and_beams, draw_tuplet_markings, PlacedNoteInfo};
 use self::glyphs::{
-    accidental_glyph, build_ensemble_bracket, build_grand_staff_brace, build_tapered_arc,
-    draw_articulations, draw_clef, draw_key_signature, draw_ledger_lines, draw_time_signature,
-    rest_glyph_and_y,
+    accidental_glyph, draw_articulations, draw_clef, draw_key_signature, draw_ledger_lines,
+    draw_time_signature, rest_glyph_and_y,
 };
+pub(crate) use self::glyphs::{build_ensemble_bracket, build_grand_staff_brace, build_tapered_arc};
 use self::multirest::collapse_mm_rests_in_system;
-pub(crate) use self::sizing::estimate_text_width_sp;
 use self::sizing::{
-    assign_accidental_columns, break_into_systems, left_indent_for_parts, primitive_y_extents,
-    shift_primitive_y, shift_rect_y, size_measure, staff_pos_to_y, system_preamble_width_sp,
-    MeasureSizing, MeasureXLayout, RIGHT_MARGIN_SP, STAFF_HEIGHT_SP,
+    assign_accidental_columns, break_into_systems, left_indent_for_parts, size_measure,
+    staff_pos_to_y, system_preamble_width_sp, MeasureSizing, RIGHT_MARGIN_SP, STAFF_HEIGHT_SP,
+};
+pub(crate) use self::sizing::{
+    estimate_text_width_sp, primitive_y_extents, shift_primitive_y, shift_rect_y, MeasureXLayout,
 };
 
 /// Resolves an arbitrary rhythmic beat offset within a measure to an exact horizontal X
 /// coordinate (`StaffSpaces`), linearly interpolating between bracketing note timepoints when
 /// `beat` does not coincide with a note onset (e.g. `5/16`, `7/16`, or mid-bar chord/pedal marks).
-fn resolve_measure_beat_x(
+pub(crate) fn resolve_measure_beat_x(
     tp_x: &HashMap<MusicalDuration, f32>,
     beat: MusicalDuration,
     measure_dur: MusicalDuration,
@@ -125,6 +126,32 @@ pub fn engrave_score_with_mm_rests(
     viewport_width_sp: f32,
     collapse_multimeasure_rests: bool,
 ) -> EngravedScore {
+    engrave_score_inner(
+        doc,
+        font_theme,
+        viewport_width_sp,
+        collapse_multimeasure_rests,
+        false,
+    )
+}
+
+/// Runs the synchronized Staff + Jianpu Dual View layout pipeline where every part receives a
+/// notehead-aligned Jianpu strip directly underneath its own five-line staff.
+pub(crate) fn engrave_score_with_dual_jianpu(
+    doc: &ScoreDocument,
+    font_theme: MusicFontTheme,
+    viewport_width_sp: f32,
+) -> EngravedScore {
+    engrave_score_inner(doc, font_theme, viewport_width_sp, false, true)
+}
+
+fn engrave_score_inner(
+    doc: &ScoreDocument,
+    font_theme: MusicFontTheme,
+    viewport_width_sp: f32,
+    collapse_multimeasure_rests: bool,
+    include_dual_jianpu: bool,
+) -> EngravedScore {
     let metrics = EngravingMetrics::from_theme(font_theme);
     let usable_width = viewport_width_sp.max(36.0);
     let measure_count = doc.measure_count();
@@ -170,6 +197,7 @@ pub fn engrave_score_with_mm_rests(
             range,
             usable_width,
             measure_count,
+            include_dual_jianpu,
         );
         if collapse_multimeasure_rests && doc.parts.len() == 1 {
             collapse_mm_rests_in_system(doc, &mut sys);
@@ -295,6 +323,7 @@ pub fn engrave_score_incremental(
                         range.clone(),
                         usable_width,
                         measure_count,
+                        false,
                     );
                     if collapse_multimeasure_rests && part_count == 1 {
                         collapse_mm_rests_in_system(doc, &mut sys);
@@ -342,6 +371,7 @@ pub fn engrave_score_incremental(
             range.clone(),
             usable_width,
             measure_count,
+            false,
         );
         if collapse_multimeasure_rests && part_count == 1 {
             collapse_mm_rests_in_system(doc, &mut sys);
@@ -440,6 +470,7 @@ fn build_system(
     measure_range: std::ops::Range<usize>,
     usable_width_sp: f32,
     total_measures: usize,
+    include_dual_jianpu: bool,
 ) -> EngravedSystem {
     let part_count = doc.parts.len();
     let left_indent = left_indent_for_parts(part_count);
@@ -1698,6 +1729,21 @@ fn build_system(
             part_max_y[p_idx] = ped_y + 0.55;
         }
 
+        // 3b. Synchronized Dual View: append notehead-aligned Jianpu strip directly below this part.
+        if include_dual_jianpu {
+            part_max_y[p_idx] = crate::jianpu_layout::append_aligned_dual_jianpu_for_part(
+                doc,
+                font_theme,
+                p_idx,
+                &measure_layouts,
+                &measure_tp_x,
+                left_indent,
+                part_max_y[p_idx],
+                p_prims,
+                &mut part_hits[p_idx],
+            );
+        }
+
         // 4. ABOVE-staff Ottava lane (`8va` / `8vb` dashed line).
         let mut ottava_slices: Vec<_> = part_spanners[p_idx]
             .iter()
@@ -1997,6 +2043,11 @@ fn build_system(
     let top_staff_y = staff_tops[0];
     let bottom_staff_y = staff_tops[part_count - 1] + STAFF_HEIGHT_SP;
     let height_sp = staff_tops[part_count - 1] + part_max_y[part_count - 1] + 0.95;
+    let anchor_bottom_y = if include_dual_jianpu {
+        (height_sp - 0.85).max(bottom_staff_y)
+    } else {
+        bottom_staff_y
+    };
 
     let mut primitives = Vec::new();
     let mut hit_regions = Vec::new();
@@ -2111,7 +2162,7 @@ fn build_system(
             global_quarter_beat: m_start_q,
             x_sp: ml.content_start_x,
             top_y_sp: top_staff_y,
-            bottom_y_sp: bottom_staff_y,
+            bottom_y_sp: anchor_bottom_y,
         });
         for tp in &sizing.timepoints {
             let q = m_start_q + duration_to_quarters(*tp);
@@ -2121,7 +2172,7 @@ fn build_system(
                         global_quarter_beat: q,
                         x_sp: x,
                         top_y_sp: top_staff_y,
-                        bottom_y_sp: bottom_staff_y,
+                        bottom_y_sp: anchor_bottom_y,
                     });
                 }
             }
@@ -2130,7 +2181,7 @@ fn build_system(
             global_quarter_beat: m_end_q,
             x_sp: ml.x_end,
             top_y_sp: top_staff_y,
-            bottom_y_sp: bottom_staff_y,
+            bottom_y_sp: anchor_bottom_y,
         });
 
         // Start repeat barline + dots if marked.

@@ -7,7 +7,7 @@ use crate::types::{ColorRole, DrawPrimitive, PathCmdSp, PointSp, RectSp};
 use super::sizing::{staff_pos_to_y, STAFF_HEIGHT_SP};
 
 /// Builds a tapered cubic-Bézier ribbon for musical ties and slurs (thick at midpoint, pointed at tips).
-pub(super) fn build_tapered_arc(
+pub(crate) fn build_tapered_arc(
     start: PointSp,
     end: PointSp,
     arch_height_sp: f32,
@@ -48,7 +48,7 @@ pub(super) fn build_tapered_arc(
     }
 }
 
-pub(super) fn build_grand_staff_brace(x: f32, top_y: f32, bot_y: f32) -> DrawPrimitive {
+pub(crate) fn build_grand_staff_brace(x: f32, top_y: f32, bot_y: f32) -> DrawPrimitive {
     let mid_y = (top_y + bot_y) * 0.5;
     let w = 0.75;
     DrawPrimitive::FilledPath {
@@ -82,7 +82,7 @@ pub(super) fn build_grand_staff_brace(x: f32, top_y: f32, bot_y: f32) -> DrawPri
 }
 
 /// Builds a crisp orchestral / chamber-ensemble square bracket `[` with tapered top and bottom hooks.
-pub(super) fn build_ensemble_bracket(x: f32, top_y: f32, bot_y: f32) -> DrawPrimitive {
+pub(crate) fn build_ensemble_bracket(x: f32, top_y: f32, bot_y: f32) -> DrawPrimitive {
     let spine_l = x - 0.42;
     let spine_r = x - 0.14;
     let top_ext = top_y - 0.28;

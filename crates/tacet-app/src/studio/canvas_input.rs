@@ -257,6 +257,7 @@ impl TacetStudio {
         if self.active_drag.is_some()
             || self.source_view_mode
             || self.page_view_mode
+            || self.notation_view == tacet_engraving::NotationViewMode::Jianpu
             || self.about_manual_open
             || self.palette_open
         {
@@ -434,8 +435,13 @@ impl TacetStudio {
             f32::from(local_pos.y) / self.px_per_sp,
         );
 
-        // Direct pitched click-to-insert on rests or empty staff space over a rest slot!
-        if !shift_held && !alt_held && click_count == 1 {
+        // Direct pitched click-to-insert on rests or empty staff space over a rest slot
+        // (disabled in pure Jianpu view where rows have no five-line staff pitch Y axis).
+        if !shift_held
+            && !alt_held
+            && click_count == 1
+            && self.notation_view != tacet_engraving::NotationViewMode::Jianpu
+        {
             if let Some(rest_hit) =
                 resolve_rest_target_in_system(sys, &self.active_tab().document, pt_sp)
             {

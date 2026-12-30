@@ -884,4 +884,317 @@ mod tests {
             "expected engraved 'rit.' label in tempo spanner lane"
         );
     }
+
+    #[test]
+    fn jianpu_and_dual_engraving_multi_part_beaming_ties_rests_and_zero_collisions() {
+        use tacet_ir::{
+            ArticulationSet, Clef, DiatonicStep, DynamicMark, EventKind, KeySignature, NoteData,
+            OrnamentSet, Pitch, ScoreMetadata, SlurRole, SpannerKind, TimeSignature, TimedEvent,
+        };
+
+        // Build a rich polyphonic 2-hand piano stress score specifically exercising Jianpu features:
+        // multi-part, 2 voices in RH, dotted-8th + 16th beamed groups, cross-barline ties,
+        // whole & half rests (expanded to 4 / 2 '0's), 4-note 2-octave chords & low 3-octave bass,
+        // grace notes, articulations, fermata, arpeggio, dynamics, hairpins, and sustain pedals.
+        let mut piano = ScoreDocument::new(ScoreMetadata {
+            title: "Jianpu Polyphonic Piano Audit".to_owned(),
+            composer: "Tacet QA".to_owned(),
+            initial_key: KeySignature::new(2), // D major (1 = D)
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 96,
+        });
+        piano.add_part("rh", "Right Hand", Clef::Treble);
+        piano.add_part("lh", "Left Hand", Clef::Bass);
+        let rh_m0 = piano.alloc_measure(0);
+        let rh_m1 = piano.alloc_measure(0);
+        let rh_m2 = piano.alloc_measure(0);
+        let lh_m0 = piano.alloc_measure(1);
+        let lh_m1 = piano.alloc_measure(1);
+        let lh_m2 = piano.alloc_measure(1);
+
+        // Bar 1 RH Voice 0: dotted-8th + 16th + quarter chord (4 notes, 2 octaves) + half tied across barline.
+        let mut grace_ev = TimedEvent::note(Pitch::new(DiatonicStep::F, 1, 5), 8, 1);
+        grace_ev.grace_notes = vec![tacet_ir::GraceNote::acciaccatura(Pitch::new(
+            DiatonicStep::E,
+            0,
+            5,
+        ))];
+        grace_ev.dynamic = Some(DynamicMark::MF);
+        grace_ev.slur = SlurRole::Start;
+        piano.push_event(0, 0, 0, grace_ev);
+
+        let mut e16 = TimedEvent::note(Pitch::new(DiatonicStep::G, 0, 5), 16, 0);
+        e16.slur = SlurRole::End;
+        piano.push_event(0, 0, 0, e16);
+
+        let mut chord4 = TimedEvent::rest(4, 0);
+        chord4.kind = EventKind::Chord(
+            [
+                Pitch::new(DiatonicStep::F, 1, 5),
+                Pitch::new(DiatonicStep::B, 0, 5),
+                Pitch::new(DiatonicStep::D, 0, 6),
+                Pitch::new(DiatonicStep::F, 1, 6),
+            ]
+            .into_iter()
+            .map(NoteData::new)
+            .collect(),
+        );
+        chord4.ornaments = OrnamentSet::ARPEGGIO;
+        chord4.articulations = ArticulationSet::ACCENT;
+        piano.push_event(0, 0, 0, chord4);
+
+        let mut tied_half = TimedEvent::note(Pitch::new(DiatonicStep::A, 0, 5), 2, 0);
+        tied_half.tie_to_next = true;
+        piano.push_event(0, 0, 0, tied_half);
+
+        // Bar 1 RH Voice 1 (secondary voice): half note + half rest.
+        piano.parts[0].measures[0]
+            .voices
+            .push(tacet_ir::Voice::default());
+        piano.push_event(
+            0,
+            0,
+            1,
+            TimedEvent::note(Pitch::new(DiatonicStep::D, 0, 4), 2, 0),
+        );
+        piano.push_event(0, 0, 1, TimedEvent::rest(2, 0));
+
+        // Bar 1 LH: deep 3-octave bass chord + whole-bar sustain.
+        let mut bass_chord = TimedEvent::rest(1, 0);
+        bass_chord.kind = EventKind::Chord(
+            [
+                Pitch::new(DiatonicStep::G, 0, 1),
+                Pitch::new(DiatonicStep::D, 0, 2),
+                Pitch::new(DiatonicStep::G, 0, 2),
+            ]
+            .into_iter()
+            .map(NoteData::new)
+            .collect(),
+        );
+        bass_chord.articulations = ArticulationSet::TENUTO;
+        piano.push_event(1, 0, 0, bass_chord);
+
+        // Bar 2 RH: tied arrival quarter + quarter staccato + half rest.
+        let mut arrival = TimedEvent::note(Pitch::new(DiatonicStep::A, 0, 5), 4, 0);
+        arrival.articulations = ArticulationSet::STACCATO;
+        piano.push_event(0, 1, 0, arrival);
+        let mut fermata_q = TimedEvent::note(Pitch::new(DiatonicStep::B, 0, 4), 4, 0);
+        fermata_q.articulations = ArticulationSet::FERMATA;
+        fermata_q.ornaments = OrnamentSet::TRILL;
+        piano.push_event(0, 1, 0, fermata_q);
+        piano.push_event(0, 1, 0, TimedEvent::rest(2, 0));
+
+        // Bar 2 LH: whole rest (must expand to four '0' rests in 4/4).
+        piano.push_event(1, 1, 0, TimedEvent::rest(1, 0));
+
+        // Bar 3 RH & LH: whole note (must emit 3 sustain dashes) & 4 quarters.
+        piano.push_event(
+            0,
+            2,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::D, 0, 5), 1, 0),
+        );
+        for step in [
+            DiatonicStep::D,
+            DiatonicStep::A,
+            DiatonicStep::F,
+            DiatonicStep::D,
+        ] {
+            let alter = if step == DiatonicStep::F { 1 } else { 0 };
+            piano.push_event(
+                1,
+                2,
+                0,
+                TimedEvent {
+                    duration: tacet_ir::quarter(),
+                    dots: 0,
+                    kind: EventKind::Note(NoteData::new(Pitch::new(step, alter, 3))),
+                    articulations: ArticulationSet::empty(),
+                    ornaments: OrnamentSet::empty(),
+                    grace_notes: Vec::new(),
+                    dynamic: None,
+                    tie_to_next: false,
+                    slur: SlurRole::None,
+                },
+            );
+        }
+        piano.add_spanner(
+            SpannerKind::HairpinCrescendo,
+            0,
+            rh_m0,
+            num_rational::Ratio::new(0, 1),
+            rh_m1,
+            num_rational::Ratio::new(1, 2),
+            false,
+        );
+        piano.add_spanner(
+            SpannerKind::Pedal,
+            1,
+            lh_m0,
+            num_rational::Ratio::new(0, 1),
+            lh_m2,
+            num_rational::Ratio::new(1, 1),
+            false,
+        );
+        let _ = (rh_m2, lh_m1);
+
+        // 1. Structural assertions on Jianpu rendering of the polyphonic piano score.
+        let j_piano = engrave_score_with_view(
+            &piano,
+            MusicFontTheme::Bravura,
+            88.0,
+            NotationViewMode::Jianpu,
+        );
+        let part0_note_hits = j_piano
+            .systems
+            .iter()
+            .flat_map(|s| &s.hit_regions)
+            .filter(|(_, t)| matches!(t, HitTarget::Note { part_idx: 0, .. }))
+            .count();
+        let part1_note_hits = j_piano
+            .systems
+            .iter()
+            .flat_map(|s| &s.hit_regions)
+            .filter(|(_, t)| matches!(t, HitTarget::Note { part_idx: 1, .. }))
+            .count();
+        let voice1_note_hits = j_piano
+            .systems
+            .iter()
+            .flat_map(|s| &s.hit_regions)
+            .filter(|(_, t)| {
+                matches!(
+                    t,
+                    HitTarget::Note {
+                        part_idx: 0,
+                        voice_idx: 1,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert!(part0_note_hits >= 5, "expected RH note hits in Jianpu");
+        assert!(part1_note_hits >= 5, "expected LH note hits in Jianpu");
+        assert!(
+            voice1_note_hits >= 1,
+            "expected secondary voice (part 0, voice 1) hit region in Jianpu"
+        );
+
+        let zero_rest_labels = j_piano
+            .systems
+            .iter()
+            .flat_map(|s| &s.primitives)
+            .filter(|p| matches!(p, DrawPrimitive::TextLabel { text, .. } if text == "0"))
+            .count();
+        // M1 V1 half rest (2) + M2 RH half rest (2) + M2 LH whole rest (4) = 8 '0' rest glyphs.
+        assert!(
+            zero_rest_labels >= 8,
+            "expected beat-expanded '0' rest glyphs (>=8), got {zero_rest_labels}"
+        );
+
+        let sustain_dashes = j_piano
+            .systems
+            .iter()
+            .flat_map(|s| &s.primitives)
+            .filter(|p| {
+                matches!(
+                    p,
+                    DrawPrimitive::Rect {
+                        rect_sp,
+                        role: ColorRole::Ink,
+                        ..
+                    } if (rect_sp.h - 0.10).abs() < 0.015 && (0.23..=0.65).contains(&rect_sp.w)
+                )
+            })
+            .count();
+        // M1 RH half (1) + M1 V1 half (1) + M1 LH whole (3) + M3 RH whole (3) = 8 dashes.
+        assert!(
+            sustain_dashes >= 8,
+            "expected beat-aligned sustain dashes (>=8), got {sustain_dashes}"
+        );
+
+        let filled_paths = j_piano
+            .systems
+            .iter()
+            .flat_map(|s| &s.primitives)
+            .filter(|p| matches!(p, DrawPrimitive::FilledPath { .. }))
+            .count();
+        assert!(
+            filled_paths >= 6,
+            "expected circular octave/aug dots, brace, ties, and slurs as FilledPath, got {filled_paths}"
+        );
+
+        // 2. Dual view alignment check: Part 0 & Part 1 Jianpu note hits must align with staff noteheads.
+        let d_piano = engrave_score_with_view(
+            &piano,
+            MusicFontTheme::Bravura,
+            88.0,
+            NotationViewMode::Dual,
+        );
+        for part_idx in [0usize, 1usize] {
+            let first_ev = piano.parts[part_idx].measures[0].voices[0].events[0];
+            let hits: Vec<RectSp> = d_piano.systems[0]
+                .hit_regions
+                .iter()
+                .filter_map(|(r, t)| match t {
+                    HitTarget::Note {
+                        event_id,
+                        part_idx: p,
+                        ..
+                    } if *event_id == first_ev && *p == part_idx => Some(*r),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                hits.len() >= 2,
+                "expected both staff and aligned Jianpu hit regions for part {part_idx} event {first_ev:?}, got {}",
+                hits.len()
+            );
+            let staff_cx = hits[0].x + hits[0].w * 0.5;
+            let jianpu_cx = hits[1].x + hits[1].w * 0.5;
+            assert!(
+                (staff_cx - jianpu_cx).abs() <= 1.2,
+                "Dual view part {part_idx} Jianpu X ({jianpu_cx:.2}) drifted from staff notehead X ({staff_cx:.2})"
+            );
+            assert!(
+                hits[1].y > hits[0].y,
+                "Dual view part {part_idx} Jianpu row ({:.2}) must sit below staff notehead ({:.2})",
+                hits[1].y,
+                hits[0].y
+            );
+        }
+
+        // 3. Strict 2D zero-collision visual regression audit across all scores, widths, and A4 pages.
+        let scores = [
+            ("blank", ScoreDocument::sample_blank_lead_sheet()),
+            ("autumn", ScoreDocument::sample_autumn_leaves_etude()),
+            ("ode", ScoreDocument::sample_ode_to_joy()),
+            ("minuet", ScoreDocument::sample_minuet_two_part()),
+            ("torture", build_visual_torture_score()),
+            ("poly_piano", piano),
+        ];
+        for (name, doc) in &scores {
+            for mode in [NotationViewMode::Jianpu, NotationViewMode::Dual] {
+                for width_sp in [48.0f32, 74.0, 100.0] {
+                    let engraved =
+                        engrave_score_with_view(doc, MusicFontTheme::Bravura, width_sp, mode);
+                    let violations = audit_engraved_score(doc, &engraved);
+                    assert!(
+                        violations.is_empty(),
+                        "{mode:?} visual regression failed for {name} @ {width_sp}sp:\n{violations:#?}"
+                    );
+                }
+                let pages = paginate_score_with_view(
+                    doc,
+                    MusicFontTheme::Bravura,
+                    PageLayoutConfig::default(),
+                    mode,
+                );
+                let page_violations = audit_paginated_score(doc, &pages);
+                assert!(
+                    page_violations.is_empty(),
+                    "{mode:?} paginated A4 regression failed for {name}:\n{page_violations:#?}"
+                );
+            }
+        }
+    }
 }
