@@ -2721,6 +2721,13 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     b0.origin.x < b1.origin.x && b1.origin.x < b2.origin.x,
                     format!("stage 25 tab pill bounds must be strictly left-to-right: b0={b0:?}, b1={b1:?}, b2={b2:?}"),
                 );
+                assert_cond(
+                    (f32::from(b0.size.height) - 36.0).abs() < 1.5
+                        && (f32::from(b0.size.height) - f32::from(b1.size.height)).abs() < 0.5,
+                    format!(
+                        "stage 25 flush tabs must share uniform 36px height without height jump (b0={b0:?}, b1={b1:?})"
+                    ),
+                );
                 #[cfg(target_os = "macos")]
                 {
                     if !studio.read(cx).sidebar_open && !window.is_fullscreen() {

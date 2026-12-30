@@ -6,6 +6,7 @@ use tacet_i18n::bundle;
 use crate::score_canvas::ScoreSystemElement;
 use crate::tab::compute_disambiguated_tab_titles;
 use crate::theme::prefers_serif_latin;
+use crate::ui_icons::{render_dirty_dot, ui_icon, UiIcon};
 
 use super::actions::*;
 use super::tabs_ui::OpenTabMode;
@@ -84,11 +85,13 @@ impl TacetStudio {
                             .child(title),
                     )
                     .when(pinned, |el| {
-                        el.child(div().text_xs().text_color(palette.text_muted).child("◈"))
+                        el.child(
+                            div()
+                                .text_color(palette.text_muted)
+                                .child(ui_icon(UiIcon::Pin, 11.5)),
+                        )
                     })
-                    .when(dirty, |el| {
-                        el.child(div().text_xs().text_color(palette.accent).child("●"))
-                    }),
+                    .when(dirty, |el| el.child(render_dirty_dot(6.0, palette.accent))),
             );
         }
 
@@ -374,16 +377,8 @@ impl TacetStudio {
                                 .unwrap_or_else(|_| node.path.clone());
                             &np == cur
                         });
-                    let prefix = if is_dir {
-                        if node.is_expanded {
-                            "▾ "
-                        } else {
-                            "▸ "
-                        }
-                    } else {
-                        ""
-                    };
-                    let label = format!("{prefix}{}", node.name);
+                    let node_name = node.name.clone();
+                    let is_expanded = node.is_expanded;
                     let path_for_right = node_path.clone();
                     div()
                         .id(("ws-tree-node", idx))
@@ -392,7 +387,10 @@ impl TacetStudio {
                         .py_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .truncate()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
                         .text_xs()
                         .bg(if is_cur {
                             palette.accent_soft
@@ -452,7 +450,20 @@ impl TacetStudio {
                                 }),
                             )
                         })
-                        .child(label)
+                        .child(if is_dir {
+                            ui_icon(
+                                if is_expanded {
+                                    UiIcon::ChevronDown
+                                } else {
+                                    UiIcon::ChevronRight
+                                },
+                                11.0,
+                            )
+                            .into_any_element()
+                        } else {
+                            ui_icon(UiIcon::MusicNote, 11.5).into_any_element()
+                        })
+                        .child(div().flex_1().truncate().child(node_name))
                 })
                 .collect();
 
@@ -482,10 +493,13 @@ impl TacetStudio {
                         .child(
                             div()
                                 .id("ws-refresh-btn")
-                                .px_1()
-                                .rounded_sm()
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded(px(4.0))
                                 .cursor_pointer()
-                                .text_xs()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .text_color(palette.text_muted)
                                 .hover(|st| {
                                     st.bg(palette.hover_bg).text_color(palette.text_primary)
@@ -497,15 +511,18 @@ impl TacetStudio {
                                         this.refresh_workspace_folder(cx);
                                     }),
                                 )
-                                .child("↻"),
+                                .child(ui_icon(UiIcon::Refresh, 12.5)),
                         )
                         .child(
                             div()
                                 .id("ws-close-btn")
-                                .px_1()
-                                .rounded_sm()
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded(px(4.0))
                                 .cursor_pointer()
-                                .text_xs()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .text_color(palette.text_muted)
                                 .hover(|st| {
                                     st.bg(palette.hover_bg).text_color(palette.text_primary)
@@ -517,7 +534,7 @@ impl TacetStudio {
                                         this.close_workspace_folder(cx);
                                     }),
                                 )
-                                .child("×"),
+                                .child(ui_icon(UiIcon::Close, 11.5)),
                         ),
                 )
                 .children(tree_rows)
@@ -542,7 +559,10 @@ impl TacetStudio {
                         .py_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .truncate()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
                         .text_xs()
                         .text_color(palette.text_muted)
                         .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
@@ -553,7 +573,8 @@ impl TacetStudio {
                                 this.flush_workspace_session(Some(window));
                             }),
                         )
-                        .child(format!("▸ {label}"))
+                        .child(ui_icon(UiIcon::Folder, 12.0))
+                        .child(div().flex_1().truncate().child(label))
                 })
                 .collect();
 
@@ -600,25 +621,26 @@ impl TacetStudio {
             .border_color(palette.border)
             .flex()
             .flex_col()
-            // Integrated 35px top header matching `#tab-bar` height & bottom border seamlessly.
+            // Integrated 36px top header matching `#tab-bar` height & bottom border seamlessly.
             .child(
                 div()
                     .id("sidebar-titlebar")
                     .flex_none()
                     .w_full()
-                    .h(px(35.0))
+                    .h(px(36.0))
                     .pl(if has_macos_traffic_lights {
                         px(78.0)
                     } else {
                         px(12.0)
                     })
-                    .pr_2p5()
+                    .pr_2()
                     .border_b_1()
                     .border_color(palette.border)
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_end()
+                    .justify_between()
+                    .gap_1p5()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -635,11 +657,40 @@ impl TacetStudio {
                     )
                     .child(
                         div()
+                            .flex_1()
                             .truncate()
                             .text_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(palette.text_muted)
                             .child(sidebar_header_title),
+                    )
+                    .child(
+                        div()
+                            .id("btn-sidebar-collapse")
+                            .flex_none()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(palette.text_muted)
+                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.titlebar_drag_armed = false;
+                                    this.tab_context_menu = None;
+                                    this.tab_overflow_open = None;
+                                    this.sidebar_open = false;
+                                    this.save_prefs();
+                                    this.refresh_app_menus(cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(ui_icon(UiIcon::SidebarLeft, 15.0)),
                     ),
             )
             .child(
@@ -790,16 +841,16 @@ impl TacetStudio {
             .w(px(ribbon_w_px))
             .mt_1()
             .mb_3()
-            .px_2p5()
-            .py_1p5()
+            .px_2()
+            .py_1()
             .rounded_lg()
-            .shadow_xs()
-            .bg(palette.chrome_bg)
+            .shadow_sm()
+            .bg(palette.popover_bg)
             .border_1()
             .border_color(if err_text.is_some() {
-                palette.err_fg.opacity(0.65)
+                palette.err_fg.opacity(0.7)
             } else {
-                palette.ribbon_border.opacity(0.55)
+                palette.ribbon_border.opacity(0.6)
             })
             .flex()
             .flex_row()
@@ -813,9 +864,17 @@ impl TacetStudio {
             )
             .child(
                 div()
+                    .flex_none()
+                    .h(px(22.0))
                     .px_1p5()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .rounded(px(4.0))
+                    .bg(palette.pill_bg.opacity(0.8))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.5))
+                    .line_height(px(13.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(palette.text_muted)
                     .whitespace_nowrap()
                     .child(left_tag),
@@ -827,20 +886,30 @@ impl TacetStudio {
                         .max_w(px(180.0))
                         .truncate()
                         .text_xs()
+                        .line_height(px(16.0))
                         .text_color(palette.err_fg)
                         .child(msg),
                 )
             })
-            .child(
-                div()
-                    .px_1p5()
-                    .font_family("Menlo")
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(beat_color)
-                    .whitespace_nowrap()
-                    .child(beat_text),
-            );
+            .when(!beat_text.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .h(px(22.0))
+                        .px_1p5()
+                        .rounded(px(4.0))
+                        .bg(palette.pill_bg.opacity(0.8))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.5))
+                        .line_height(px(13.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(beat_color)
+                        .whitespace_nowrap()
+                        .child(beat_text),
+                )
+            });
 
         div().w(px(sys_w_px)).pl(px(left_px)).child(ribbon)
     }
