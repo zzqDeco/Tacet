@@ -26,7 +26,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui::{prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui::{
+    point, prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
+};
 use gpui_platform::application;
 use tacet_ir::ScoreDocument;
 
@@ -183,8 +185,11 @@ fn main() -> anyhow::Result<()> {
                 window_bounds: Some(window_bounds),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Tacet — WYSIWYM Score Studio".into()),
-                    ..Default::default()
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: cfg!(target_os = "macos")
+                        .then(|| point(px(13.0), px(11.0))),
                 }),
+                app_owns_titlebar_drag: cfg!(target_os = "macos"),
                 focus: !ui_self_test,
                 ..Default::default()
             },

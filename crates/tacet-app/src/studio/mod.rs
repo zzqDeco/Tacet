@@ -22,7 +22,8 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{
     canvas, div, point, prelude::*, px, App, Bounds, Context, Entity, FocusHandle, Focusable,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle,
+    Window,
 };
 use tacet_audio::{render_score_to_wav, AudioEngine, ExternalSynthSpec, MidiInputBridge};
 use tacet_authoring_api::{InlineSessionState, TextDialect};
@@ -128,6 +129,8 @@ pub struct TacetStudio {
     pub(crate) tab_drag: Option<tabs_ui::ActiveTabDrag>,
     pub(crate) tab_pill_bounds: TabPillBoundsMap,
     pub(crate) tab_bar_bounds: Arc<Mutex<[Option<Bounds<Pixels>>; 2]>>,
+    pub(crate) window_is_fullscreen: bool,
+    pub(crate) titlebar_drag_armed: bool,
     pub(crate) tab_context_menu: Option<tabs_ui::TabContextMenuState>,
     pub(crate) tab_overflow_open: Option<usize>,
     pub(crate) closed_tabs: Vec<tabs_ui::ClosedTabEntry>,
@@ -525,6 +528,8 @@ impl TacetStudio {
             tab_drag: None,
             tab_pill_bounds: Arc::new(Mutex::new(HashMap::new())),
             tab_bar_bounds: Arc::new(Mutex::new([None, None])),
+            window_is_fullscreen: false,
+            titlebar_drag_armed: false,
             tab_context_menu: None,
             tab_overflow_open: None,
             closed_tabs: Vec::new(),
@@ -1595,6 +1600,7 @@ impl Render for TacetStudio {
             window.request_animation_frame();
         }
 
+        self.window_is_fullscreen = window.is_fullscreen();
         self.save_active_tab_view_state();
         if let Ok(mut map) = self.tab_pill_bounds.lock() {
             map.retain(|id, _| self.tabs.iter().any(|t| t.id == *id));
@@ -2008,6 +2014,13 @@ impl Render for TacetStudio {
                 },
             ))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if this.titlebar_drag_armed {
+                    this.titlebar_drag_armed = false;
+                    if ev.pressed_button == Some(MouseButton::Left) && this.tab_drag.is_none() {
+                        window.start_window_move();
+                        return;
+                    }
+                }
                 if this.tab_drag.is_some() {
                     if ev.pressed_button == Some(MouseButton::Left) {
                         this.handle_tab_drag_move(ev.position, window, cx);
@@ -2043,6 +2056,7 @@ impl Render for TacetStudio {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    this.titlebar_drag_armed = false;
                     if this.tab_drag.is_some() {
                         this.finish_tab_drag(window, cx);
                     }
@@ -2828,6 +2842,34 @@ impl Render for TacetStudio {
             )
             // Quiet Status Footer (hidden in Focus Mode)
             .when(!self.focus_mode, |el| el.child(status_bar))
+            // Seamless top drag strip while Focus Mode hides Tab Bar and Sidebar
+            .when(self.focus_mode && !self.window_is_fullscreen, |el| {
+                el.child(
+                    div()
+                        .id("focus-mode-titlebar-drag")
+                        .absolute()
+                        .top_0()
+                        .left(if cfg!(target_os = "macos") {
+                            px(78.0)
+                        } else {
+                            px(0.0)
+                        })
+                        .right_0()
+                        .h(px(28.0))
+                        .window_control_area(gpui::WindowControlArea::Drag)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, window, _| {
+                                if ev.click_count >= 2 {
+                                    this.titlebar_drag_armed = false;
+                                    window.zoom_window();
+                                } else {
+                                    this.titlebar_drag_armed = true;
+                                }
+                            }),
+                        ),
+                )
+            })
             // About Tacet & 7-Chapter User Manual Modal (Menu Bar `Tacet -> 关于 Tacet…`)
             .when(self.about_manual_open, |el| {
                 el.child(self.render_about_manual_modal(cx))
