@@ -805,6 +805,24 @@ pub fn compile_score_timeline(doc: &ScoreDocument, start_measure_idx: usize) -> 
             .partial_cmp(&b.start_beat)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    // Prevent overlapping intervals on the same `(channel, midi)` key (e.g. when a sustain pedal
+    // stretches an earlier strike past a later re-strike of the same pitch). Without this clamp,
+    // the earlier strike's delayed NoteOff would fire mid-note and chop the newly struck note.
+    let mut last_idx_by_key: [[Option<usize>; 128]; 16] = [[None; 128]; 16];
+    for i in 0..events.len() {
+        let ch = (events[i].channel & 0x0F) as usize;
+        let midi = (events[i].midi & 0x7F) as usize;
+        if let Some(prev_i) = last_idx_by_key[ch][midi] {
+            let gap = events[i].start_beat - events[prev_i].start_beat;
+            if gap > 1e-6
+                && events[prev_i].start_beat + events[prev_i].duration_beats
+                    > events[i].start_beat - 0.005
+            {
+                events[prev_i].duration_beats = (gap - 0.005).max(gap * 0.85).max(1e-4);
+            }
+        }
+        last_idx_by_key[ch][midi] = Some(i);
+    }
     // Sort CC events by beat, ordering CC64=0 (pedal lift) strictly before CC64=127 (re-pedal)
     // at identical timestamps, then deduplicate identical entries across shared staves.
     control_events.sort_by(|a, b| {

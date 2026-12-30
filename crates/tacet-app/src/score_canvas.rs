@@ -178,6 +178,14 @@ impl Element for ScoreSystemElement {
         if let Ok(mut map) = self.system_bounds_sink.lock() {
             map.insert(self.system.system_idx, bounds);
         }
+        let vp = window.viewport_size();
+        if bounds.bottom() < px(-32.0)
+            || bounds.top() > vp.height + px(32.0)
+            || bounds.right() < px(-32.0)
+            || bounds.left() > vp.width + px(32.0)
+        {
+            return;
+        }
         let origin = bounds.origin;
         let scale = window.scale_factor();
 

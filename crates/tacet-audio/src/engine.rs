@@ -260,6 +260,11 @@ impl AudioKernel {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_synth_for_test(&mut self, next: ActiveSynth) {
+        self.synth = next;
+    }
+
     /// Zero-allocation RT guard: if an active external TSP adapter process faults or crashes,
     /// immediately swaps in the pre-allocated built-in piano and retires the dead backend off-RT.
     #[inline]
@@ -495,6 +500,26 @@ impl AudioKernel {
                         program: ev.program,
                     });
                 }
+                // Flush and replace any still-active NoteOff on the same `(channel, midi)` before
+                // re-striking so a stale NoteOff can never fire mid-note and chop the new note.
+                let mut existing = 0;
+                let mut had_active = false;
+                while existing < self.active_note_offs_len {
+                    if self.active_note_offs[existing].1 == ch
+                        && self.active_note_offs[existing].2 == ev.midi
+                    {
+                        self.active_note_offs_len -= 1;
+                        self.active_note_offs[existing] =
+                            self.active_note_offs[self.active_note_offs_len];
+                        had_active = true;
+                    } else {
+                        existing += 1;
+                    }
+                }
+                if had_active {
+                    self.synth.note_off_at(f_off, ch, ev.midi);
+                    self.emit_midi_out(MidiOutMsg::NoteOff { ch, midi: ev.midi });
+                }
                 self.synth
                     .note_on_at(f_off, ch, ev.midi, ev.velocity, dur_sec);
                 self.emit_midi_out(MidiOutMsg::NoteOn {
@@ -681,7 +706,7 @@ impl AudioEngine {
 
         if try_hardware {
             if let Some((stream, tx, sample_rate, label)) =
-                try_open_cpal_stream(clock.clone(), Some(midi_out_tx.clone()), retired_tx)
+                try_open_cpal_stream(clock.clone(), Some(midi_out_tx.clone()), retired_tx, true)
             {
                 return Self {
                     tx: Mutex::new(tx),
@@ -693,10 +718,30 @@ impl AudioEngine {
                     backend_label: label,
                 };
             }
+            // Retry with OS default buffer size if the hardware rejected a low-latency fixed size.
+            let (retry_retired_tx, retry_retired_rx) = spsc_ring::<RetiredAudioPayload>(64);
+            let (retry_midi_tx, retry_midi_ctrl) = spawn_midi_out_thread(retry_retired_rx);
+            let _ = midi_out_ctrl.send(MidiOutControl::Shutdown);
+            if let Some((stream, tx, sample_rate, label)) = try_open_cpal_stream(
+                clock.clone(),
+                Some(retry_midi_tx.clone()),
+                retry_retired_tx,
+                false,
+            ) {
+                return Self {
+                    tx: Mutex::new(tx),
+                    sample_rate,
+                    midi_out_ctrl: retry_midi_ctrl,
+                    midi_out_port: Mutex::new(None),
+                    clock,
+                    _stream: Some(stream),
+                    backend_label: label,
+                };
+            }
             // Hardware open failed; spin a fresh retirement ring for the headless clock fallback.
             let (fallback_retired_tx, fallback_retired_rx) = spsc_ring::<RetiredAudioPayload>(64);
             let (fb_midi_tx, fb_midi_ctrl) = spawn_midi_out_thread(fallback_retired_rx);
-            let _ = midi_out_ctrl.send(MidiOutControl::Shutdown);
+            let _ = retry_midi_ctrl.send(MidiOutControl::Shutdown);
             return Self::spawn_headless_engine(
                 clock,
                 fb_midi_tx,
@@ -875,6 +920,7 @@ fn try_open_cpal_stream(
     clock: Arc<SharedClock>,
     midi_out_tx: Option<SyncSender<MidiOutMsg>>,
     retired_tx: SpscProducer<RetiredAudioPayload>,
+    prefer_fixed_buffer: bool,
 ) -> Option<(Stream, SpscProducer<AudioCommand>, u32, String)> {
     let host = cpal::default_host();
     let device = host.default_output_device()?;
@@ -882,7 +928,16 @@ fn try_open_cpal_stream(
     let sample_rate = supported.sample_rate();
     let channels = supported.channels() as usize;
     let sample_format = supported.sample_format();
-    let config: cpal::StreamConfig = supported.into();
+    let mut config: cpal::StreamConfig = supported.into();
+    if prefer_fixed_buffer {
+        if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
+            if (*min..=*max).contains(&256) {
+                config.buffer_size = cpal::BufferSize::Fixed(256);
+            } else if (*min..=*max).contains(&512) {
+                config.buffer_size = cpal::BufferSize::Fixed(512);
+            }
+        }
+    }
 
     let (tx, rx) = spsc_ring::<AudioCommand>(256);
     let err_clock = clock.clone();
