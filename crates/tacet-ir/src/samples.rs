@@ -137,10 +137,7 @@ impl ScoreDocument {
             }
             doc.parts[part].measures[m_idx].chords = chords
                 .into_iter()
-                .map(|(n, d, text)| AnchoredChordSymbol {
-                    beat_offset: Ratio::new(n, d),
-                    text: text.to_owned(),
-                })
+                .map(|(n, d, text)| AnchoredChordSymbol::new(Ratio::new(n, d), text))
                 .collect();
             doc.parts[part].measures[m_idx].lyrics = lyrics
                 .into_iter()
@@ -194,10 +191,8 @@ impl ScoreDocument {
         doc.push_event(part, 1, 0, TimedEvent::note(p(B, 0, 4), 8, 0));
         doc.push_event(part, 1, 0, TimedEvent::note(p(A, 0, 4), 8, 0));
         doc.push_event(part, 1, 0, TimedEvent::note(p(G, 0, 4), 8, 0));
-        doc.parts[part].measures[1].chords = vec![AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "Am7".to_owned(),
-        }];
+        doc.parts[part].measures[1].chords =
+            vec![AnchoredChordSymbol::new(Ratio::new(0, 1), "Am7")];
 
         // Measure 3: D7 — F#4 -> A4 -> C5 -> B4
         doc.alloc_measure(part);
@@ -205,20 +200,15 @@ impl ScoreDocument {
         doc.push_event(part, 2, 0, TimedEvent::note(p(A, 0, 4), 8, 0));
         doc.push_event(part, 2, 0, TimedEvent::note(p(C, 0, 5), 8, 0));
         doc.push_event(part, 2, 0, TimedEvent::note(p(B, 0, 4), 2, 0));
-        doc.parts[part].measures[2].chords = vec![AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "D7".to_owned(),
-        }];
+        doc.parts[part].measures[2].chords = vec![AnchoredChordSymbol::new(Ratio::new(0, 1), "D7")];
 
         // Measure 4: Gmaj7 — B4 dotted half + rest
         doc.alloc_measure(part);
         doc.push_event(part, 3, 0, TimedEvent::note(p(B, 0, 4), 2, 1));
         doc.push_event(part, 3, 0, TimedEvent::note(p(E, 0, 4), 8, 0));
         doc.push_event(part, 3, 0, TimedEvent::note(p(G, 0, 4), 8, 0));
-        doc.parts[part].measures[3].chords = vec![AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "Gmaj7".to_owned(),
-        }];
+        doc.parts[part].measures[3].chords =
+            vec![AnchoredChordSymbol::new(Ratio::new(0, 1), "Gmaj7")];
 
         // Measure 5: Cmaj7
         doc.alloc_measure(part);
@@ -226,10 +216,8 @@ impl ScoreDocument {
         doc.push_event(part, 4, 0, TimedEvent::note(p(G, 0, 4), 8, 0));
         doc.push_event(part, 4, 0, TimedEvent::note(p(F, 1, 4), 8, 0));
         doc.push_event(part, 4, 0, TimedEvent::note(p(E, 0, 4), 4, 0));
-        doc.parts[part].measures[4].chords = vec![AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "Cmaj7".to_owned(),
-        }];
+        doc.parts[part].measures[4].chords =
+            vec![AnchoredChordSymbol::new(Ratio::new(0, 1), "Cmaj7")];
 
         // Measure 6: F#m7b5
         doc.alloc_measure(part);
@@ -237,10 +225,8 @@ impl ScoreDocument {
         doc.push_event(part, 5, 0, TimedEvent::note(p(G, 0, 4), 4, 0));
         doc.push_event(part, 5, 0, TimedEvent::note(p(F, 1, 4), 4, 0));
         doc.push_event(part, 5, 0, TimedEvent::note(p(E, 0, 4), 4, 0));
-        doc.parts[part].measures[5].chords = vec![AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "F#m7b5".to_owned(),
-        }];
+        doc.parts[part].measures[5].chords =
+            vec![AnchoredChordSymbol::new(Ratio::new(0, 1), "F#m7b5")];
 
         // Measure 7: B7 (explicit D# accidental!)
         doc.alloc_measure(part);
@@ -249,20 +235,15 @@ impl ScoreDocument {
         doc.push_event(part, 6, 0, TimedEvent::note(p(F, 1, 4), 8, 0));
         doc.push_event(part, 6, 0, TimedEvent::note(p(A, 0, 4), 8, 0));
         doc.push_event(part, 6, 0, TimedEvent::note(p(G, 0, 4), 4, 0));
-        doc.parts[part].measures[6].chords = vec![AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "B7".to_owned(),
-        }];
+        doc.parts[part].measures[6].chords = vec![AnchoredChordSymbol::new(Ratio::new(0, 1), "B7")];
 
         // Measure 8: Em7 resolution
         doc.alloc_measure(part);
         let mut m8_e = TimedEvent::note(p(E, 0, 4), 1, 0);
         m8_e.articulations |= ArticulationSet::FERMATA;
         doc.push_event(part, 7, 0, m8_e);
-        doc.parts[part].measures[7].chords = vec![AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "Em7".to_owned(),
-        }];
+        doc.parts[part].measures[7].chords =
+            vec![AnchoredChordSymbol::new(Ratio::new(0, 1), "Em7")];
 
         doc
     }
@@ -492,10 +473,8 @@ impl ScoreDocument {
 
         for (m_idx, (chord_lbl, evs)) in bars.into_iter().enumerate() {
             doc.alloc_measure(part);
-            doc.parts[part].measures[m_idx].chords = vec![AnchoredChordSymbol {
-                beat_offset: Ratio::new(0, 1),
-                text: chord_lbl.to_owned(),
-            }];
+            doc.parts[part].measures[m_idx].chords =
+                vec![AnchoredChordSymbol::new(Ratio::new(0, 1), chord_lbl)];
             for (e_idx, (pairs, denom, dots, tie)) in evs.into_iter().enumerate() {
                 let notes: Vec<NoteData> = pairs
                     .into_iter()

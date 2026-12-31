@@ -15,15 +15,20 @@ pub use duration::{
     split_duration_into_standard_atoms, thirty_second, tuplet_duration, whole, MusicalDuration,
 };
 pub use model::{
-    AnchoredChordSymbol, ArticulationSet, DynamicMark, EventId, EventKind, GraceNote, LyricToken,
-    Measure, MeasureAttributes, MeasureId, MeasureRepeat, NavigationMark, NoteData, OrnamentSet,
-    Part, ScoreDocument, ScoreMetadata, ScoreSpanner, SlurRole, SpannerKind, TimedEvent, Voice,
+    standard_guitar_chord_fretboard, AnchoredChordSymbol, ArticulationSet, ChordFretboard,
+    DynamicMark, EventId, EventKind, GraceNote, GuitarHarmonicKind, GuitarSlideKind,
+    GuitarTechnique, LyricToken, Measure, MeasureAttributes, MeasureId, MeasureRepeat,
+    NavigationMark, NoteData, OrnamentSet, Part, ScoreDocument, ScoreMetadata, ScoreSpanner,
+    SlurRole, SpannerKind, TimedEvent, Voice,
 };
 pub use pitch::{DiatonicStep, IrError, Pitch};
 pub use theory::{
     drum_notation_spec, drum_pitch_for_staff_position, drum_pitch_from_unpitched_display,
-    resolve_guitar_tab_frets, transpose_chord_symbol, Clef, DrumHeadStyle, DrumNotationSpec,
-    FretPosition, KeySignature, TimeSignature, STANDARD_GUITAR_TUNING_MIDI,
+    resolve_guitar_tab_frets, resolve_guitar_tab_frets_for_tuning, transpose_chord_symbol, Clef,
+    DrumHeadStyle, DrumNotationSpec, FretPosition, KeySignature, TimeSignature,
+    BASS_4_STRING_TUNING_MIDI, BASS_5_STRING_TUNING_MIDI, DADGAD_GUITAR_TUNING_MIDI,
+    DROP_D_GUITAR_TUNING_MIDI, EB_STANDARD_GUITAR_TUNING_MIDI, OPEN_G_GUITAR_TUNING_MIDI,
+    SEVEN_STRING_GUITAR_TUNING_MIDI, STANDARD_GUITAR_TUNING_MIDI, UKULELE_4_STRING_TUNING_MIDI,
 };
 pub use transaction::{
     DirtySummary, DocumentHistory, EditOrigin, ScoreOp, ScoreTransaction, VoiceEventSpec,
@@ -304,10 +309,8 @@ mod tests {
     #[test]
     fn smart_transposition_updates_key_enharmonics_and_slash_chords() {
         let mut doc = ScoreDocument::sample_autumn_leaves_etude();
-        doc.parts[0].measures[0].chords = vec![AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "Cmaj7/G".to_owned(),
-        }];
+        doc.parts[0].measures[0].chords =
+            vec![AnchoredChordSymbol::new(Ratio::new(0, 1), "Cmaj7/G")];
         let mut hist = DocumentHistory::default();
         let m_count = doc.measure_count();
         hist.apply(
@@ -664,10 +667,7 @@ mod tests {
                     },
                     ScoreOp::SetChordSymbols {
                         measure: m0,
-                        chords: vec![AnchoredChordSymbol {
-                            beat_offset: Ratio::new(0, 1),
-                            text: "G#m7".to_owned(),
-                        }],
+                        chords: vec![AnchoredChordSymbol::new(Ratio::new(0, 1), "G#m7")],
                     },
                     ScoreOp::SetVerseLyrics {
                         measure: m0,
@@ -777,10 +777,9 @@ mod tests {
         assert!(blank.is_untouched_placeholder_rest_measure(0, 3, 0));
 
         // Adding a chord symbol or changing to pickup disqualifies placeholder status.
-        blank.parts[0].measures[0].chords.push(AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "Cmaj7".to_owned(),
-        });
+        blank.parts[0].measures[0]
+            .chords
+            .push(AnchoredChordSymbol::new(Ratio::new(0, 1), "Cmaj7"));
         assert!(!blank.is_untouched_placeholder_rest_measure(0, 0, 0));
 
         blank.parts[0].measures[1].is_pickup = true;

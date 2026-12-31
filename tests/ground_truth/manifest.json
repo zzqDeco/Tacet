@@ -1198,5 +1198,325 @@
     "license": "CC0 1.0 Public Domain (OpenScore Lieder)",
     "bytes": 11010,
     "sha256": "a41b932322ea90da33ffdbd3c818f3a874a501b3c526b01c57557bef539f6efc"
+  },
+  {
+    "filename": "120_w3c_71c_chords_frets.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 71c-ChordsFrets",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/71c-ChordsFrets.musicxml",
+    "license": "MIT (W3C MusicXML Test Suite)",
+    "bytes": 11218,
+    "sha256": "ceef5a595c5b8f623e965dd691e6cbe9e09bc6f8e695b888ac27c63b396e7933"
+  },
+  {
+    "filename": "121_w3c_71d_chords_frets_multistaff.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 71d-ChordsFrets-Multistaff",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/71d-ChordsFrets-Multistaff.musicxml",
+    "license": "MIT (W3C MusicXML Test Suite)",
+    "bytes": 8840,
+    "sha256": "25db454972074afc44cea407d902818e5a9e4f740052094ed12756b0bacfb940"
+  },
+  {
+    "filename": "122_w3c_71e_tab_staves.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 71e-TabStaves",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/71e-TabStaves.musicxml",
+    "license": "MIT (W3C MusicXML Test Suite)",
+    "bytes": 38580,
+    "sha256": "eb61292fba64189b3cc55688a5b2c3f8eac0bc3ed6fb63b7c888e2f43ef76c1b"
+  },
+  {
+    "filename": "123_w3c_71f_all_chord_types.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 71f-AllChordTypes",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/71f-AllChordTypes.musicxml",
+    "license": "MIT (W3C MusicXML Test Suite)",
+    "bytes": 16744,
+    "sha256": "867719721a5ab99468597576e2f2c6fa114609a7b895a312b4a7d6f0e3d23d7f"
+  },
+  {
+    "filename": "124_w3c_71g_multiple_chordnames.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 71g-MultipleChordnames",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/71g-MultipleChordnames.musicxml",
+    "license": "MIT (W3C MusicXML Test Suite)",
+    "bytes": 2613,
+    "sha256": "ad0b6292dfd54c8815ab467b9d75e3e4fd5f71ea339813fa4841bf08ba5504f0"
+  },
+  {
+    "filename": "125_w3c_73a_percussion.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 73a-Percussion",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/73a-Percussion.musicxml",
+    "license": "MIT (W3C MusicXML Test Suite)",
+    "bytes": 5529,
+    "sha256": "755137ada60c85f314e85ece2cd00cbc17102cda73dde0567191f249a7545e88"
+  },
+  {
+    "filename": "126_w3c_22a_noteheads.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 22a-Noteheads",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/22a-Noteheads.musicxml",
+    "license": "MIT (W3C MusicXML Test Suite)",
+    "bytes": 35784,
+    "sha256": "6cd9846cc8e03e7f4ad23e0cdbb51274d0e77f8ec56b5177e2c174b216dc9abe"
+  },
+  {
+    "filename": "127_w3c_32a_notations.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 32a-Notations",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/32a-Notations.musicxml",
+    "license": "MIT (W3C MusicXML Test Suite)",
+    "bytes": 46400,
+    "sha256": "9aef3fe055338c1d40016b5ca3a968395f486f3185fbe91f925e1a9f1c88f449"
+  },
+  {
+    "filename": "128_w3c_33h_spanners_glissando.musicxml",
+    "category": "W3C MusicXML 4.0 Spec",
+    "work": "W3C 33h-Spanners-Glissando",
+    "repo": "w3c-cg/musicxml-test-suite",
+    "path": "xmlFiles/33h-Spanners-Glissando.musicxml",
+    "license": "MIT (W3C MusicXML Test Suite)",
+    "bytes": 8518,
+    "sha256": "478c3c1e33081506a9c1bdde2556e160565f7dccc9ec604a35daad84f5d2ae11"
+  },
+  {
+    "filename": "129_tarrega_lagrima_prelude_tab.musicxml",
+    "category": "Guitar TAB & Techniques",
+    "work": "F. Tárrega — Lágrima (Prelude in E Major)",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 23198,
+    "sha256": "8c78e58b04391119a6f995c903b51bdc598fdb3511d4e027d137be19b7519684"
+  },
+  {
+    "filename": "130_tarrega_adelita_mazurka_tab.gp5",
+    "category": "Guitar TAB & Techniques",
+    "work": "F. Tárrega — Adelita (Mazurka, GP5)",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 2086,
+    "sha256": "71f73f870dfdb83c2ad99846672fedf4a11efb1952bb8f45dbebca093628bdc7"
+  },
+  {
+    "filename": "131_tarrega_estudio_e_minor_tab.gp",
+    "category": "Guitar TAB & Techniques",
+    "work": "F. Tárrega — Estudio in E minor (GP7)",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 2395,
+    "sha256": "a556ad9fd527a470bf9809a58bbeb54d87070bcb37776bd9b2840a82b02d4701"
+  },
+  {
+    "filename": "132_bach_bourree_bwv996_lute_tab.musicxml",
+    "category": "Guitar TAB & Techniques",
+    "work": "J.S. Bach — Bourrée in E minor, BWV 996",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 33078,
+    "sha256": "0e8557383b8bde2707221e15d8f312c9e8f948cf1d9c3a1e0a06d75f982142a1"
+  },
+  {
+    "filename": "133_bach_prelude_bwv999_d_minor_tab.gp5",
+    "category": "Guitar TAB & Techniques",
+    "work": "J.S. Bach — Prelude in D minor, BWV 999 (GP5)",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 2342,
+    "sha256": "744cdb6293ed6ce56d35c901a2451f75bbd678dc19f9f83beaff83f94dc630e3"
+  },
+  {
+    "filename": "134_sor_study_op35_no22_b_minor_tab.musicxml",
+    "category": "Guitar TAB & Techniques",
+    "work": "F. Sor — Study in B minor, Op. 35 No. 22",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 38703,
+    "sha256": "4d723ea4dbc72330be01c79cac00a211850619a6907af543b1e7ce2df16cc412"
+  },
+  {
+    "filename": "135_sor_andante_op60_no1_tab.gp",
+    "category": "Guitar TAB & Techniques",
+    "work": "F. Sor — Andante in C Major, Op. 60 No. 1 (GP7)",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 1844,
+    "sha256": "6aeec4927983b4e07b6a3bc4148355ae5c76c89c37205888103ea5436e6ef3ee"
+  },
+  {
+    "filename": "136_carcassi_estudio_op60_no3_a_major_tab.musicxml",
+    "category": "Guitar TAB & Techniques",
+    "work": "M. Carcassi — Estudio in A Major, Op. 60 No. 3",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 24958,
+    "sha256": "68d61c01c306a563570036eee79e5d8cfd7d26db4f419d72e46b17368921c859"
+  },
+  {
+    "filename": "137_carcassi_estudio_op60_no7_a_minor_tab.gp5",
+    "category": "Guitar TAB & Techniques",
+    "work": "M. Carcassi — Estudio in A minor, Op. 60 No. 7 (GP5)",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 2307,
+    "sha256": "167c9ed76cfbb9be066dc3087cbcffddd87e642d89f38edf7fc2983277e0d646"
+  },
+  {
+    "filename": "138_giuliani_allegro_op50_no13_tab.musicxml",
+    "category": "Guitar TAB & Techniques",
+    "work": "M. Giuliani — Allegro in A minor, Op. 50 No. 13",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 31895,
+    "sha256": "40a2f76d5af36c289dd8b46be01df4e528ccb1510a118eca8ac410b01d5950aa"
+  },
+  {
+    "filename": "139_aguado_lesson_a_minor_tab.gp",
+    "category": "Guitar TAB & Techniques",
+    "work": "D. Aguado — Lesson in A minor w/ Chord Frames (GP7)",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 1990,
+    "sha256": "439875df2a5beacea9b48effd6665afeb67b66f94043b0061f8bb34d236edc0b"
+  },
+  {
+    "filename": "140_sanz_canarios_6_8_tab.gp5",
+    "category": "Guitar TAB & Techniques",
+    "work": "G. Sanz — Canarios 6/8 (GP5)",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 2066,
+    "sha256": "ff8ab3787aa87acf3f62bc9275090f8ba1d72813f8ff31e3d4a844844b7819ad"
+  },
+  {
+    "filename": "141_greensleeves_capo3_chord_frames.gp",
+    "category": "Guitar TAB & Techniques",
+    "work": "Traditional — Greensleeves (Capo III & Diagrams, GP7)",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 2376,
+    "sha256": "e1d0b245ad808ff8f522015157751a03d135ca4e641bb59eeb22110cca574031"
+  },
+  {
+    "filename": "142_drop_d_celtic_fingerstyle_tab.gp5",
+    "category": "Guitar TAB & Techniques",
+    "work": "Drop-D Celtic Fingerstyle Air (GP5)",
+    "repo": "Tacet CC0 Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "CC0-1.0",
+    "bytes": 3594,
+    "sha256": "e9bcd63871ad94b3488042341a7098d8557f0bfcd9f7a260b89eed4a4ad353f3"
+  },
+  {
+    "filename": "143_dadgad_modal_air_tab.gp",
+    "category": "Guitar TAB & Techniques",
+    "work": "DADGAD Modal Air w/ Harmonics & Slides (GP7)",
+    "repo": "Tacet CC0 Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "CC0-1.0",
+    "bytes": 1431,
+    "sha256": "096dbe3c04ca802efdd4a3fb7aaea3a0d49a1ddcb6ba5fcd3e3088cbf0c8a12b"
+  },
+  {
+    "filename": "144_blues_bends_slides_lead_tab.gp5",
+    "category": "Guitar TAB & Techniques",
+    "work": "12-Bar Blues Bends & Slides Lead (GP5)",
+    "repo": "Tacet CC0 Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "CC0-1.0",
+    "bytes": 3635,
+    "sha256": "c9d76c1d505d981e46645bf3328c8284decd764aa12a294dab7f78a93e71ab18"
+  },
+  {
+    "filename": "145_palm_mute_harmonics_riff_tab.gp",
+    "category": "Guitar TAB & Techniques",
+    "work": "Palm Mute & Harmonics Rock Riff (Drop-D, GP7)",
+    "repo": "Tacet CC0 Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "CC0-1.0",
+    "bytes": 2020,
+    "sha256": "96d22f7a5be362e5e3e892fbc156a96bc649a1c0ad834e85b261e208fc2eda9c"
+  },
+  {
+    "filename": "146_bach_cello_suite1_4str_bass_tab.musicxml",
+    "category": "Bass TAB & Percussion",
+    "work": "J.S. Bach — Cello Suite No. 1 Prelude (4-String Bass TAB)",
+    "repo": "Tacet Public Domain Guitar Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "Public Domain / CC0",
+    "bytes": 41911,
+    "sha256": "f74827743cb8f2635d60bfed5081341999c041c0d5fd230983e62f69d1832f2b"
+  },
+  {
+    "filename": "147_funk_slap_deadnote_4str_bass.gp5",
+    "category": "Bass TAB & Percussion",
+    "work": "Funk Slap & Dead-Note 4-String Bass Groove (GP5)",
+    "repo": "Tacet CC0 Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "CC0-1.0",
+    "bytes": 2364,
+    "sha256": "076508f3dad2f987a2d893db9120ca691864fb8b1968214f5751ca4cbcdf92ee"
+  },
+  {
+    "filename": "148_rock_pop_halftime_drum_kit.musicxml",
+    "category": "Bass TAB & Percussion",
+    "work": "Rock/Pop Halftime Drum Kit Etude",
+    "repo": "Tacet CC0 Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "CC0-1.0",
+    "bytes": 42642,
+    "sha256": "5ffbefb705241e8d344658c690133e0d7f9e2e0f12eafe516c83ad9dbcf5fa42"
+  },
+  {
+    "filename": "149_jazz_swing_6_8_afro_drum_kit.gp5",
+    "category": "Bass TAB & Percussion",
+    "work": "Jazz Ride & 6/8 Afro-Cuban Drum Kit (GP5)",
+    "repo": "Tacet CC0 Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "CC0-1.0",
+    "bytes": 2290,
+    "sha256": "d6fa515488b4f11bdc9e7a54de28fa52091755ed560e8fb5439d8c9d05558ed7"
+  },
+  {
+    "filename": "150_funk_linear_ghost_drum_kit.gp",
+    "category": "Bass TAB & Percussion",
+    "work": "Funk Linear & Ghost-Note Drum Kit (GP7)",
+    "repo": "Tacet CC0 Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "CC0-1.0",
+    "bytes": 3325,
+    "sha256": "f672dac4af2d682205d502c9479ed562ddffb75848516271261fc8f618b8a79c"
+  },
+  {
+    "filename": "151_full_band_lead_rhythm_bass_drums.gp",
+    "category": "Bass TAB & Percussion",
+    "work": "Full 4-Piece Band (Lead + Rhythm + Bass + Drums, GP7)",
+    "repo": "Tacet CC0 Corpus",
+    "path": "examples/generate_guitar_drum_corpus.rs",
+    "license": "CC0-1.0",
+    "bytes": 4434,
+    "sha256": "9b0709a4fdb370fd667bbed17545a2522e6c15357f2e0c168712e02486d8d586"
   }
 ]

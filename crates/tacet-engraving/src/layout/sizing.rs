@@ -2,19 +2,40 @@ use std::collections::{BTreeMap, HashMap};
 
 use num_rational::Ratio;
 use tacet_ir::{
-    resolve_guitar_tab_frets, split_duration_into_standard_atoms, Clef, DiatonicStep, EventKind,
-    MusicalDuration, NoteData, OrnamentSet, ScoreDocument,
+    resolve_guitar_tab_frets_for_tuning, split_duration_into_standard_atoms,
+    standard_guitar_chord_fretboard, Clef, DiatonicStep, EventKind, MusicalDuration, NoteData,
+    OrnamentSet, ScoreDocument,
 };
 
 use crate::fonts::{smufl_glyph_bbox, EngravingMetrics};
 use crate::types::{DrawPrimitive, MusicFontTheme, PathCmdSp, RectSp};
 
 pub(super) const STAFF_HEIGHT_SP: f32 = 4.0;
-pub(crate) const TAB_STRING_COUNT: usize = 6;
 pub(crate) const TAB_LINE_STEP_SP: f32 = 1.35;
-pub(crate) const TAB_STAFF_HEIGHT_SP: f32 = (TAB_STRING_COUNT - 1) as f32 * TAB_LINE_STEP_SP;
+pub(crate) const TAB_STAFF_HEIGHT_SP: f32 = 5.0 * TAB_LINE_STEP_SP;
 pub(crate) const TAB_FRET_GLYPH_SCALE: f32 = 1.02;
 pub(super) const RIGHT_MARGIN_SP: f32 = 1.4;
+
+pub(crate) fn tab_staff_height_sp(string_count: usize) -> f32 {
+    (string_count.clamp(4, 8) - 1) as f32 * TAB_LINE_STEP_SP
+}
+
+pub(crate) fn staff_height_for_part_clef(clef: Clef, tab_strings: usize) -> f32 {
+    if clef.is_tab() {
+        tab_staff_height_sp(tab_strings)
+    } else {
+        STAFF_HEIGHT_SP
+    }
+}
+
+pub(crate) fn tab_string_y_for_count(
+    staff_top_y: f32,
+    string_1_to_n: u8,
+    string_count: usize,
+) -> f32 {
+    let max_s = string_count.clamp(4, 8) as u8;
+    staff_top_y + (string_1_to_n.clamp(1, max_s) - 1) as f32 * TAB_LINE_STEP_SP
+}
 
 pub(super) fn effective_upper_clef(
     doc: &ScoreDocument,
@@ -56,10 +77,6 @@ pub(crate) const fn staff_height_for_clef(clef: Clef) -> f32 {
     } else {
         STAFF_HEIGHT_SP
     }
-}
-
-pub(crate) fn tab_string_y(staff_top_y: f32, string_1_to_6: u8) -> f32 {
-    staff_top_y + (string_1_to_6.clamp(1, 6) - 1) as f32 * TAB_LINE_STEP_SP
 }
 
 #[derive(Debug, Clone)]
@@ -245,9 +262,34 @@ pub(super) fn size_measure(
                     .collect();
                 if !sorted_notes.is_empty() {
                     if clef.is_tab() {
-                        let frets = resolve_guitar_tab_frets(&raw_sounding_notes);
+                        let frets = resolve_guitar_tab_frets_for_tuning(
+                            &raw_sounding_notes,
+                            part.effective_string_tuning(),
+                            part.capo_fret,
+                        );
                         if frets.iter().any(|fp| fp.fret >= 10) {
                             w = w.max(2.35);
+                        }
+                        if raw_sounding_notes
+                            .iter()
+                            .any(|n| n.technique.harmonic.is_some())
+                        {
+                            w = w.max(2.95);
+                            left_pad = left_pad.max(0.42);
+                        }
+                        if raw_sounding_notes
+                            .iter()
+                            .any(|n| n.technique.slide.is_some())
+                        {
+                            w += 0.90;
+                        }
+                        if let Some(has_rel) = raw_sounding_notes
+                            .iter()
+                            .filter(|n| n.technique.bend_quarter_tones > 0)
+                            .map(|n| n.technique.bend_release)
+                            .reduce(|a, b| a || b)
+                        {
+                            w += if has_rel { 1.65 } else { 1.15 };
                         }
                     } else {
                         sorted_notes.sort_by_key(|(_, n)| n.pitch.staff_position(clef));
@@ -306,9 +348,28 @@ pub(super) fn size_measure(
                                     n
                                 })
                                 .collect();
-                            let frets = resolve_guitar_tab_frets(&tab_notes);
+                            let frets = resolve_guitar_tab_frets_for_tuning(
+                                &tab_notes,
+                                part.effective_string_tuning(),
+                                part.capo_fret,
+                            );
                             if frets.iter().any(|fp| fp.fret >= 10) {
                                 w = w.max(2.35);
+                            }
+                            if tab_notes.iter().any(|n| n.technique.harmonic.is_some()) {
+                                w = w.max(2.95);
+                                left_pad = left_pad.max(0.42);
+                            }
+                            if tab_notes.iter().any(|n| n.technique.slide.is_some()) {
+                                w += 0.90;
+                            }
+                            if let Some(has_rel) = tab_notes
+                                .iter()
+                                .filter(|n| n.technique.bend_quarter_tones > 0)
+                                .map(|n| n.technique.bend_release)
+                                .reduce(|a, b| a || b)
+                            {
+                                w += if has_rel { 1.65 } else { 1.15 };
                             }
                         }
                     }
@@ -338,9 +399,31 @@ pub(super) fn size_measure(
             }
         }
 
-        // Reserve horizontal space for chord symbols so consecutive chords on close beats never overlap.
+        // Reserve horizontal space for chord symbols (and fretboard diagrams when shown) so
+        // consecutive chords on close beats never collide.
         for chord in &measure.chords {
-            let cw = estimate_text_width_sp(&chord.text, 1.4) + 0.75;
+            let has_diag = chord.fretboard.is_some()
+                || (part.show_chord_diagrams
+                    && standard_guitar_chord_fretboard(&chord.text).is_some());
+            let mut cw = estimate_text_width_sp(&chord.text, 1.4) + 0.75;
+            if has_diag {
+                let diag_w = chord
+                    .fretboard
+                    .as_ref()
+                    .cloned()
+                    .or_else(|| standard_guitar_chord_fretboard(&chord.text))
+                    .map(|fb| {
+                        let n_str = fb.string_frets.len().clamp(4, 6);
+                        let gw = (n_str - 1) as f32 * 0.36 + 0.55;
+                        if fb.first_fret > 1 {
+                            gw + 1.05
+                        } else {
+                            gw
+                        }
+                    })
+                    .unwrap_or(2.4);
+                cw = cw.max(diag_w + 0.45);
+            }
             if let Some(slot_w) = slot_min_widths.get_mut(&chord.beat_offset) {
                 if cw > *slot_w {
                     *slot_w = cw;

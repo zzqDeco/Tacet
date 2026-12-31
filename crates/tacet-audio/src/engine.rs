@@ -559,8 +559,18 @@ impl AudioKernel {
                     self.synth.note_off_at(f_off, ch, ev.midi);
                     self.emit_midi_out(MidiOutMsg::NoteOff { ch, midi: ev.midi });
                 }
-                self.synth
-                    .note_on_at(f_off, ch, ev.midi, ev.velocity, dur_sec);
+                self.synth.note_on_articulated_at(
+                    f_off,
+                    ch,
+                    ev.midi,
+                    ev.velocity,
+                    dur_sec,
+                    ev.glide_semitones,
+                    ev.glide_release,
+                    ev.glide_delay_ratio,
+                    ev.palm_muted,
+                    ev.harmonic_pure,
+                );
                 self.emit_midi_out(MidiOutMsg::NoteOn {
                     ch,
                     midi: ev.midi,

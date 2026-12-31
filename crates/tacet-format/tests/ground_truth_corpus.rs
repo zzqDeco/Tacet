@@ -18,10 +18,13 @@ use num_rational::Ratio;
 use roxmltree::{Document, Node, ParsingOptions};
 use tacet_format::mxl_zip::extract_mxl_musicxml;
 use tacet_format::{
-    export_abc, export_musicxml, from_tacet_str, import_abc, import_musicxml, import_mxl,
-    to_tacet_string,
+    export_abc, export_musicxml, from_tacet_str, import_abc, import_guitar_pro, import_musicxml,
+    import_mxl, to_tacet_string,
 };
-use tacet_ir::{duration_to_quarters, Clef, DiatonicStep, Pitch, ScoreDocument};
+use tacet_ir::{
+    drum_pitch_from_unpitched_display, duration_to_quarters, Clef, DiatonicStep, Pitch,
+    ScoreDocument,
+};
 
 /// Canonical pitch-onset-duration tuple in quarter-note 1e-4 ticks:
 /// `(measure_idx, onset_ticks_1e4, dur_ticks_1e4, midi_pitch)`.
@@ -56,6 +59,10 @@ fn list_ground_truth_files() -> Vec<String> {
                 || name.ends_with(".musicxml")
                 || name.ends_with(".xml")
                 || name.ends_with(".abc")
+                || name.ends_with(".gp")
+                || name.ends_with(".gp3")
+                || name.ends_with(".gp4")
+                || name.ends_with(".gp5")
             {
                 Some(name)
             } else {
@@ -65,8 +72,8 @@ fn list_ground_truth_files() -> Vec<String> {
         .collect();
     names.sort();
     assert!(
-        names.len() >= 100,
-        "expected >= 100 Ground Truth works in tests/ground_truth, found {}",
+        names.len() >= 150,
+        "expected >= 150 Ground Truth works in tests/ground_truth, found {}",
         names.len()
     );
     names
@@ -157,6 +164,7 @@ fn extract_raw_musicxml_ground_truth(xml: &str) -> RawXmlGroundTruth {
                         let is_grace = child.children().any(|n| n.has_tag_name("grace"));
                         let is_rest = child.children().any(|n| n.has_tag_name("rest"));
                         let is_chord = child.children().any(|n| n.has_tag_name("chord"));
+                        let notehead_hint = child_text(child, "notehead");
                         let pitch_opt = if is_rest {
                             None
                         } else {
@@ -175,6 +183,28 @@ fn extract_raw_musicxml_ground_truth(xml: &str) -> RawXmlGroundTruth {
                                         .map(|o| o.clamp(-1, 9))
                                         .unwrap_or(4);
                                     Some(Pitch::new(step, alter, oct).to_midi())
+                                })
+                                .or_else(|| {
+                                    child
+                                        .children()
+                                        .find(|n| n.has_tag_name("unpitched"))
+                                        .and_then(|u| {
+                                            let step_ch =
+                                                child_text(u, "display-step")?.chars().next()?;
+                                            let step = DiatonicStep::from_char(step_ch)?;
+                                            let oct = child_text(u, "display-octave")
+                                                .and_then(|s| s.trim().parse::<i8>().ok())
+                                                .map(|o| o.clamp(-1, 9))
+                                                .unwrap_or(4);
+                                            Some(
+                                                drum_pitch_from_unpitched_display(
+                                                    step,
+                                                    oct,
+                                                    notehead_hint,
+                                                )
+                                                .to_midi(),
+                                            )
+                                        })
                                 })
                         };
 
@@ -316,6 +346,42 @@ fn full_120_work_ground_truth_corpus_exact_notes_and_roundtrips() {
                         let path = corpus_path(fname);
                         let raw_bytes =
                             std::fs::read(&path).map_err(|e| format!("{fname}: read: {e}"))?;
+
+                        if fname.ends_with(".gp")
+                            || fname.ends_with(".gp3")
+                            || fname.ends_with(".gp4")
+                            || fname.ends_with(".gp5")
+                        {
+                            let doc = import_guitar_pro(&raw_bytes)
+                                .map_err(|e| format!("{fname}: import_guitar_pro: {e}"))?;
+                            if doc.measure_count() == 0 || doc.parts.is_empty() {
+                                return Err(format!("{fname}: empty Guitar Pro score"));
+                            }
+                            let (orig_notes, orig_total) = extract_doc_note_multiset(&doc);
+                            if orig_total == 0 {
+                                return Err(format!("{fname}: 0 notes in Guitar Pro score"));
+                            }
+                            let tacet_txt = to_tacet_string(&doc)
+                                .map_err(|e| format!("{fname}: to_tacet: {e}"))?;
+                            let rt_tacet = from_tacet_str(&tacet_txt)
+                                .map_err(|e| format!("{fname}: from_tacet: {e}"))?;
+                            let (tacet_notes, _) = extract_doc_note_multiset(&rt_tacet);
+                            check_multiset_eq(
+                                &format!("{fname} GP .tacet roundtrip"),
+                                &orig_notes,
+                                &tacet_notes,
+                            )?;
+                            let exported_xml = export_musicxml(&doc);
+                            let rt_xml = import_musicxml(&exported_xml)
+                                .map_err(|e| format!("{fname}: GP rt_xml: {e}"))?;
+                            let (xml_notes, _) = extract_doc_note_multiset(&rt_xml);
+                            check_multiset_eq(
+                                &format!("{fname} GP MusicXML roundtrip"),
+                                &orig_notes,
+                                &xml_notes,
+                            )?;
+                            return Ok(orig_total);
+                        }
 
                         if fname.ends_with(".abc") {
                             let src = String::from_utf8(raw_bytes)

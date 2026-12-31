@@ -6,11 +6,14 @@ use num_rational::Ratio;
 use roxmltree::{Document, Node, ParsingOptions};
 use tacet_ir::{
     decompose_duration, decompose_tuplet, drum_notation_spec, drum_pitch_from_unpitched_display,
-    duration_from_denom_and_dots, resolve_guitar_tab_frets, split_duration_into_standard_atoms,
-    AnchoredChordSymbol, ArticulationSet, Clef, DiatonicStep, DrumHeadStyle, DynamicMark,
-    EventKind, FretPosition, GraceNote, KeySignature, LyricToken, MeasureAttributes, MeasureRepeat,
-    NavigationMark, NoteData, OrnamentSet, Pitch, ScoreDocument, ScoreMetadata, SlurRole,
-    SpannerKind, TimeSignature, TimedEvent, STANDARD_GUITAR_TUNING_MIDI,
+    duration_from_denom_and_dots, resolve_guitar_tab_frets_for_tuning,
+    split_duration_into_standard_atoms, AnchoredChordSymbol, ArticulationSet, ChordFretboard, Clef,
+    DiatonicStep, DrumHeadStyle, DynamicMark, EventKind, FretPosition, GraceNote,
+    GuitarHarmonicKind, GuitarSlideKind, GuitarTechnique, KeySignature, LyricToken,
+    MeasureAttributes, MeasureRepeat, NavigationMark, NoteData, OrnamentSet, Part, Pitch,
+    ScoreDocument, ScoreMetadata, SlurRole, SpannerKind, TimeSignature, TimedEvent,
+    BASS_4_STRING_TUNING_MIDI, BASS_5_STRING_TUNING_MIDI, SEVEN_STRING_GUITAR_TUNING_MIDI,
+    STANDARD_GUITAR_TUNING_MIDI,
 };
 
 use crate::mxl_zip::{extract_mxl_musicxml, write_mxl_archive};
@@ -117,7 +120,7 @@ fn write_unpitched_xml(out: &mut String, step: DiatonicStep, octave: i8) {
     let _ = writeln!(out, "        </unpitched>");
 }
 
-fn write_clef_xml(out: &mut String, clef: Clef) {
+fn write_clef_xml(out: &mut String, clef: Clef, part: &Part, is_first_measure: bool) {
     let (sign, line) = match clef {
         Clef::Treble => ("G", 2),
         Clef::Bass => ("F", 4),
@@ -130,17 +133,39 @@ fn write_clef_xml(out: &mut String, clef: Clef) {
     let _ = writeln!(out, "          <line>{line}</line>");
     let _ = writeln!(out, "        </clef>");
     if clef == Clef::Tab {
-        const TUNINGS: [(char, i8); 6] =
-            [('E', 2), ('A', 2), ('D', 3), ('G', 3), ('B', 3), ('E', 4)];
+        let tuning = part.effective_string_tuning();
+        let n_str = tuning.len();
         let _ = writeln!(out, "        <staff-details>");
-        let _ = writeln!(out, "          <staff-lines>6</staff-lines>");
-        for (idx, (st, oct)) in TUNINGS.iter().enumerate() {
-            let _ = writeln!(out, r#"          <staff-tuning line="{}">"#, idx + 1);
-            let _ = writeln!(out, "            <tuning-step>{st}</tuning-step>");
-            let _ = writeln!(out, "            <tuning-octave>{oct}</tuning-octave>");
+        let _ = writeln!(out, "          <staff-lines>{n_str}</staff-lines>");
+        // MusicXML line 1 = bottom (lowest string N), line N = top (highest string 1).
+        for (line_idx, &midi) in tuning.iter().rev().enumerate() {
+            let p = Pitch::from_midi_with_key(midi, KeySignature::new(0));
+            let _ = writeln!(out, r#"          <staff-tuning line="{}">"#, line_idx + 1);
+            let _ = writeln!(
+                out,
+                "            <tuning-step>{}</tuning-step>",
+                p.step.as_upper_char()
+            );
+            if p.alter != 0 {
+                let _ = writeln!(out, "            <tuning-alter>{}</tuning-alter>", p.alter);
+            }
+            let _ = writeln!(
+                out,
+                "            <tuning-octave>{}</tuning-octave>",
+                p.octave
+            );
             let _ = writeln!(out, "          </staff-tuning>");
         }
+        if part.capo_fret > 0 {
+            let _ = writeln!(out, "          <capo>{}</capo>", part.capo_fret);
+        }
         let _ = writeln!(out, "        </staff-details>");
+    } else if is_first_measure && clef == Clef::Percussion {
+        if let Some(lines) = part.staff_lines_override {
+            let _ = writeln!(out, "        <staff-details>");
+            let _ = writeln!(out, "          <staff-lines>{lines}</staff-lines>");
+            let _ = writeln!(out, "        </staff-details>");
+        }
     }
 }
 
@@ -247,7 +272,12 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                     );
                 }
                 if m_idx == 0 || attrs_chg.clef.is_some() {
-                    write_clef_xml(&mut out, attrs_chg.clef.unwrap_or(part.initial_clef));
+                    write_clef_xml(
+                        &mut out,
+                        attrs_chg.clef.unwrap_or(part.initial_clef),
+                        part,
+                        m_idx == 0,
+                    );
                 }
                 if m_idx == 0 && part.transposition_semitones != 0 {
                     let semi = part.transposition_semitones;
@@ -403,6 +433,12 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                 r#"      <direction placement="above"><direction-type><words font-style="italic" font-weight="bold">accel.</words></direction-type><direction-type><dashes type="start" number="1"/></direction-type></direction>"#
                             );
                         }
+                        SpannerKind::PalmMute => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="above"><direction-type><words font-style="italic" font-weight="bold">P.M.</words></direction-type><direction-type><dashes type="start" number="2"/></direction-type></direction>"#
+                            );
+                        }
                     }
                 }
             }
@@ -518,6 +554,39 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                     r#"        <kind text="{}">{kind_str}</kind>"#,
                                     xml_escape(&chord.text)
                                 );
+                                if let Some(fb) = &chord.fretboard {
+                                    let n_str = fb.string_frets.len().clamp(4, 8);
+                                    let _ = writeln!(out, "        <frame>");
+                                    let _ = writeln!(
+                                        out,
+                                        "          <frame-strings>{n_str}</frame-strings>"
+                                    );
+                                    let _ = writeln!(out, "          <frame-frets>4</frame-frets>");
+                                    if fb.first_fret > 1 {
+                                        let _ = writeln!(
+                                            out,
+                                            "          <first-fret>{}</first-fret>",
+                                            fb.first_fret
+                                        );
+                                    }
+                                    for (i, &fret_val) in
+                                        fb.string_frets.iter().take(n_str).enumerate()
+                                    {
+                                        if fret_val >= 0 {
+                                            let musicxml_str = n_str - i;
+                                            let abs_fret = if fret_val == 0 {
+                                                0
+                                            } else {
+                                                fb.first_fret.saturating_sub(1) + fret_val as u8
+                                            };
+                                            let _ = writeln!(
+                                                out,
+                                                "          <frame-note><string>{musicxml_str}</string><fret>{abs_fret}</fret></frame-note>"
+                                            );
+                                        }
+                                    }
+                                    let _ = writeln!(out, "        </frame>");
+                                }
                                 let _ = writeln!(out, "      </harmony>");
                             }
                         }
@@ -631,11 +700,23 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                             writeln!(out, "        <notehead>diamond</notehead>");
                                     }
                                 }
+                            } else if let Some(nd) = note_opt {
+                                if nd.technique.dead_note {
+                                    let _ = writeln!(out, "        <notehead>x</notehead>");
+                                } else if nd.technique.harmonic.is_some() {
+                                    let _ = writeln!(out, "        <notehead>diamond</notehead>");
+                                }
                             }
+                            let tech = note_opt.map(|n| n.technique).unwrap_or_default();
                             let fret_to_emit = note_opt.and_then(|n| n.fretted).or(resolved_fret);
+                            let has_technical = fret_to_emit.is_some()
+                                || tech.bend_quarter_tones > 0
+                                || tech.harmonic.is_some()
+                                || tech.hammer_pull;
                             let has_notations = note_tie_stop
                                 || note_tie_start
-                                || fret_to_emit.is_some()
+                                || has_technical
+                                || tech.slide.is_some()
                                 || (!is_chord_cont
                                     && (ev.slur != SlurRole::None
                                         || !ev.articulations.is_empty()
@@ -648,11 +729,68 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                 if note_tie_start {
                                     let _ = writeln!(out, r#"          <tied type="start"/>"#);
                                 }
-                                if let Some(fp) = fret_to_emit {
+                                if has_technical {
+                                    let only_string_fret = tech.bend_quarter_tones == 0
+                                        && tech.harmonic.is_none()
+                                        && !tech.hammer_pull;
+                                    if only_string_fret {
+                                        if let Some(fp) = fret_to_emit {
+                                            let _ = writeln!(
+                                                out,
+                                                "          <technical><string>{}</string><fret>{}</fret></technical>",
+                                                fp.string, fp.fret
+                                            );
+                                        }
+                                    } else {
+                                        let _ = writeln!(out, "          <technical>");
+                                        if let Some(fp) = fret_to_emit {
+                                            let _ = writeln!(
+                                                out,
+                                                "            <string>{}</string><fret>{}</fret>",
+                                                fp.string, fp.fret
+                                            );
+                                        }
+                                        if tech.bend_quarter_tones > 0 {
+                                            let alter = (tech.bend_quarter_tones as f32) * 0.5;
+                                            let _ = writeln!(out, "            <bend>");
+                                            let _ = writeln!(
+                                                out,
+                                                "              <bend-alter>{alter}</bend-alter>"
+                                            );
+                                            if tech.bend_release {
+                                                let _ = writeln!(out, "              <release/>");
+                                            }
+                                            let _ = writeln!(out, "            </bend>");
+                                        }
+                                        if let Some(hm) = tech.harmonic {
+                                            match hm {
+                                                GuitarHarmonicKind::Natural => {
+                                                    let _ = writeln!(
+                                                        out,
+                                                        "            <harmonic><natural/></harmonic>"
+                                                    );
+                                                }
+                                                GuitarHarmonicKind::Artificial => {
+                                                    let _ = writeln!(
+                                                        out,
+                                                        "            <harmonic><artificial/></harmonic>"
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        if tech.hammer_pull {
+                                            let _ = writeln!(
+                                                out,
+                                                r#"            <hammer-on type="start">H</hammer-on>"#
+                                            );
+                                        }
+                                        let _ = writeln!(out, "          </technical>");
+                                    }
+                                }
+                                if tech.slide.is_some() {
                                     let _ = writeln!(
                                         out,
-                                        "          <technical><string>{}</string><fret>{}</fret></technical>",
-                                        fp.string, fp.fret
+                                        r#"          <slide type="start" line-type="solid"/>"#
                                     );
                                 }
                                 if !is_chord_cont {
@@ -755,6 +893,9 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                     );
                                 }
                             }
+                            if tech.palm_mute {
+                                let _ = writeln!(out, "        <play><mute>palm</mute></play>");
+                            }
                             let _ = writeln!(out, "      </note>");
                         };
 
@@ -762,7 +903,13 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                         EventKind::Rest => emit_single_note(&mut out, None, None, 0, false),
                         EventKind::Note(n) => {
                             let resolved = if eff_clef == Clef::Tab {
-                                resolve_guitar_tab_frets(&[*n]).into_iter().next()
+                                resolve_guitar_tab_frets_for_tuning(
+                                    &[*n],
+                                    part.effective_string_tuning(),
+                                    part.capo_fret,
+                                )
+                                .into_iter()
+                                .next()
                             } else {
                                 None
                             };
@@ -770,7 +917,11 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                         }
                         EventKind::Chord(notes) => {
                             let resolved = if eff_clef == Clef::Tab {
-                                resolve_guitar_tab_frets(notes)
+                                resolve_guitar_tab_frets_for_tuning(
+                                    notes,
+                                    part.effective_string_tuning(),
+                                    part.capo_fret,
+                                )
                             } else {
                                 Vec::new()
                             };
@@ -818,6 +969,12 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                             let _ = writeln!(
                                 out,
                                 r#"      <direction placement="above"><direction-type><dashes type="stop" number="1"/></direction-type></direction>"#
+                            );
+                        }
+                        SpannerKind::PalmMute => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="above"><direction-type><dashes type="stop" number="2"/></direction-type></direction>"#
                             );
                         }
                     }
@@ -994,7 +1151,9 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
 
         let mut set_staff_clef = vec![false; staff_count];
         let mut pending_next_clef: Vec<Option<Clef>> = vec![None; staff_count];
-        let mut staff_tunings: Vec<[u8; 6]> = vec![STANDARD_GUITAR_TUNING_MIDI; staff_count];
+        let mut staff_tunings: Vec<Vec<u8>> =
+            vec![STANDARD_GUITAR_TUNING_MIDI.to_vec(); staff_count];
+        let mut staff_capos: Vec<u8> = vec![0; staff_count];
         let mut divisions: u32 = 4;
         let mut active_volta: Option<u8> = None;
         let mut open_wedge: Vec<Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)>> =
@@ -1004,6 +1163,8 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
         let mut open_ottava: Vec<Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)>> =
             vec![None; staff_count];
         let mut open_tempo_span: Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)> = None;
+        let mut open_palm_mute: Vec<Option<(tacet_ir::MeasureId, Ratio<u32>)>> =
+            vec![None; staff_count];
 
         for (m_idx, m_node) in part_node
             .children()
@@ -1157,11 +1318,15 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 .unwrap_or(1)
                                 .saturating_sub(1)
                                 .min(staff_count - 1);
+                            let sp_idx = staff_part_indices[s_idx];
+                            let parsed_lines = child_text(sd, "staff-lines")
+                                .and_then(|s| s.trim().parse::<usize>().ok());
+                            let mut parsed_tunings: Vec<(usize, u8)> = Vec::new();
                             for tn in sd.children().filter(|n| n.has_tag_name("staff-tuning")) {
                                 if let Some(line) = tn
                                     .attribute("line")
                                     .and_then(|s| s.trim().parse::<usize>().ok())
-                                    .filter(|&l| (1..=6).contains(&l))
+                                    .filter(|&l| (1..=8).contains(&l))
                                 {
                                     if let Some(step) = child_text(tn, "tuning-step")
                                         .and_then(|s| s.chars().next())
@@ -1173,11 +1338,46 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                         let oct = child_text(tn, "tuning-octave")
                                             .and_then(|s| s.trim().parse::<i8>().ok())
                                             .unwrap_or(3);
-                                        // MusicXML line 1 = bottom string (string 6), line 6 = top string (string 1).
-                                        staff_tunings[s_idx][6 - line] =
-                                            Pitch::new(step, alter, oct).to_midi();
+                                        parsed_tunings
+                                            .push((line, Pitch::new(step, alter, oct).to_midi()));
                                     }
                                 }
+                            }
+                            let eff_clef_here = doc.effective_clef(sp_idx, m_idx);
+                            if eff_clef_here == Clef::Percussion {
+                                if let Some(lines) = parsed_lines.filter(|&l| l == 1) {
+                                    doc.parts[sp_idx].staff_lines_override = Some(lines as u8);
+                                }
+                            } else if eff_clef_here == Clef::Tab || !parsed_tunings.is_empty() {
+                                let max_t_line =
+                                    parsed_tunings.iter().map(|&(l, _)| l).max().unwrap_or(0);
+                                let n_str = parsed_lines
+                                    .unwrap_or(if max_t_line > 0 { max_t_line } else { 6 })
+                                    .clamp(4, 8);
+                                let mut tuning_vec: Vec<u8> = match n_str {
+                                    4 => BASS_4_STRING_TUNING_MIDI.to_vec(),
+                                    5 => BASS_5_STRING_TUNING_MIDI.to_vec(),
+                                    7 => SEVEN_STRING_GUITAR_TUNING_MIDI.to_vec(),
+                                    8 => vec![64, 59, 55, 50, 45, 40, 35, 30],
+                                    _ => STANDARD_GUITAR_TUNING_MIDI.to_vec(),
+                                };
+                                for (line, midi) in parsed_tunings {
+                                    if line >= 1 && line <= n_str {
+                                        // MusicXML line 1 = bottom (lowest string N), line N = top (highest string 1).
+                                        tuning_vec[n_str - line] = midi;
+                                    }
+                                }
+                                staff_tunings[s_idx] = tuning_vec.clone();
+                                if tuning_vec.as_slice() != STANDARD_GUITAR_TUNING_MIDI {
+                                    doc.parts[sp_idx].string_tuning = Some(tuning_vec);
+                                }
+                            }
+                            if let Some(capo) = child_text(sd, "capo")
+                                .and_then(|s| s.trim().parse::<u8>().ok())
+                                .filter(|&c| c > 0)
+                            {
+                                staff_capos[s_idx] = capo.min(12);
+                                doc.parts[sp_idx].capo_fret = capo.min(12);
                             }
                         }
                         if let Some(tr_node) =
@@ -1371,27 +1571,45 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 _ => {}
                             }
                         }
-                        let dashes_type = child
-                            .descendants()
-                            .find(|n| n.has_tag_name("dashes"))
-                            .and_then(|d| d.attribute("type"));
-                        let tempo_word_kind = child
+                        let dashes_node = child.descendants().find(|n| n.has_tag_name("dashes"));
+                        let dashes_type = dashes_node.and_then(|d| d.attribute("type"));
+                        let dashes_num = dashes_node.and_then(|d| d.attribute("number"));
+                        let word_text_lo = child
                             .descendants()
                             .find(|n| n.has_tag_name("words"))
                             .and_then(|w| w.text())
-                            .and_then(|t| {
-                                let lo = t.trim().to_ascii_lowercase();
-                                if lo.starts_with("rit") || lo.starts_with("rall") {
-                                    Some(SpannerKind::Ritardando)
-                                } else if lo.starts_with("accel") {
-                                    Some(SpannerKind::Accelerando)
-                                } else {
-                                    None
-                                }
-                            });
+                            .map(|t| t.trim().to_ascii_lowercase());
+                        let is_pm_word = word_text_lo.as_deref().is_some_and(|lo| {
+                            lo.starts_with("p.m") || lo == "pm" || lo.starts_with("palm mute")
+                        });
+                        let tempo_word_kind = word_text_lo.as_deref().and_then(|lo| {
+                            if lo.starts_with("rit") || lo.starts_with("rall") {
+                                Some(SpannerKind::Ritardando)
+                            } else if lo.starts_with("accel") {
+                                Some(SpannerKind::Accelerando)
+                            } else {
+                                None
+                            }
+                        });
                         let top_p_idx = staff_part_indices[0];
                         let top_m_id = doc.parts[top_p_idx].measures[m_idx].id;
-                        if let Some(kind) = tempo_word_kind {
+                        if is_pm_word {
+                            if dashes_type == Some("start") {
+                                open_palm_mute[dir_staff] = Some((cur_m_id, cur_beat));
+                            } else {
+                                let end_b =
+                                    doc.effective_time(target_p_idx, m_idx).measure_duration();
+                                doc.add_spanner(
+                                    SpannerKind::PalmMute,
+                                    target_p_idx,
+                                    cur_m_id,
+                                    cur_beat,
+                                    cur_m_id,
+                                    end_b,
+                                    false,
+                                );
+                            }
+                        } else if let Some(kind) = tempo_word_kind {
                             if dashes_type == Some("start") {
                                 open_tempo_span = Some((kind, top_m_id, cur_beat));
                             } else {
@@ -1401,7 +1619,24 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 );
                             }
                         } else if dashes_type == Some("stop") {
-                            if let Some((kind, sm, sb)) = open_tempo_span.take() {
+                            if dashes_num == Some("2") || open_palm_mute[dir_staff].is_some() {
+                                if let Some((sm, sb)) = open_palm_mute[dir_staff].take() {
+                                    let end_b = if cur_beat > Ratio::new(0, 1) {
+                                        cur_beat
+                                    } else {
+                                        doc.effective_time(target_p_idx, m_idx).measure_duration()
+                                    };
+                                    doc.add_spanner(
+                                        SpannerKind::PalmMute,
+                                        target_p_idx,
+                                        sm,
+                                        sb,
+                                        cur_m_id,
+                                        end_b,
+                                        false,
+                                    );
+                                }
+                            } else if let Some((kind, sm, sb)) = open_tempo_span.take() {
                                 let end_b = if cur_beat > Ratio::new(0, 1) {
                                     cur_beat
                                 } else {
@@ -1452,6 +1687,42 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 let kind_val = kind_node.and_then(|k| k.text()).unwrap_or("");
                                 format!("{root_step}{acc}{}", short_chord_kind(kind_val))
                             });
+                        let fretboard = child
+                            .children()
+                            .find(|n| n.has_tag_name("frame"))
+                            .and_then(|fr| {
+                                let n_str = child_text(fr, "frame-strings")
+                                    .and_then(|s| s.trim().parse::<usize>().ok())
+                                    .unwrap_or(6)
+                                    .clamp(4, 8);
+                                let first_fret = child_text(fr, "first-fret")
+                                    .and_then(|s| s.trim().parse::<u8>().ok())
+                                    .unwrap_or(1)
+                                    .max(1);
+                                let mut string_frets = vec![-1i8; n_str];
+                                let mut any_note = false;
+                                for fnote in fr.children().filter(|n| n.has_tag_name("frame-note"))
+                                {
+                                    let s = child_text(fnote, "string")
+                                        .and_then(|s| s.trim().parse::<usize>().ok())
+                                        .filter(|&v| v >= 1 && v <= n_str);
+                                    let f = child_text(fnote, "fret")
+                                        .and_then(|s| s.trim().parse::<i32>().ok());
+                                    if let (Some(sv), Some(fv)) = (s, f) {
+                                        let idx = n_str - sv;
+                                        let rel = if fv <= 0 {
+                                            0
+                                        } else if first_fret > 1 && fv >= first_fret as i32 {
+                                            (fv - first_fret as i32 + 1).clamp(1, 5) as i8
+                                        } else {
+                                            fv.clamp(1, 5) as i8
+                                        };
+                                        string_frets[idx] = rel;
+                                        any_note = true;
+                                    }
+                                }
+                                any_note.then(|| ChordFretboard::new(first_fret, string_frets))
+                            });
                         let beat_offset =
                             Ratio::new(cursor_divs.max(0) as u32, divisions.max(1) * 4);
                         doc.parts[staff_part_indices[0]].measures[m_idx]
@@ -1459,6 +1730,7 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             .push(AnchoredChordSymbol {
                                 beat_offset,
                                 text: label,
+                                fretboard,
                             });
                     }
                     "barline" => {
@@ -1522,16 +1794,16 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                             .unwrap_or_else(|| "1".to_owned());
 
                         let is_rest = child.children().any(|n| n.has_tag_name("rest"));
-                        let technical_fret: Option<FretPosition> = child
-                            .children()
-                            .find(|n| n.has_tag_name("notations"))
-                            .and_then(|not| not.children().find(|n| n.has_tag_name("technical")))
-                            .and_then(|tech| {
+                        let notations_node = child.children().find(|n| n.has_tag_name("notations"));
+                        let technical_node = notations_node
+                            .and_then(|not| not.children().find(|n| n.has_tag_name("technical")));
+                        let technical_fret: Option<FretPosition> =
+                            technical_node.and_then(|tech| {
                                 let s = child_text(tech, "string")?
                                     .trim()
                                     .parse::<u8>()
                                     .ok()
-                                    .filter(|&v| (1..=6).contains(&v))?;
+                                    .filter(|&v| (1..=8).contains(&v))?;
                                 let f = child_text(tech, "fret")?
                                     .trim()
                                     .parse::<u8>()
@@ -1540,6 +1812,74 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 Some(FretPosition::new(s, f))
                             });
                         let notehead_hint = child_text(child, "notehead");
+                        let part_is_perc = doc.effective_clef(target_p_idx, m_idx)
+                            == Clef::Percussion
+                            || doc.parts[target_p_idx].effective_midi_channel(target_p_idx) == 9;
+                        let mut imported_technique = GuitarTechnique::default();
+                        let mut tech_hopo_start = false;
+                        let mut tech_hopo_stop = false;
+                        if let Some(tech) = technical_node {
+                            if let Some(bend) = tech.children().find(|n| n.has_tag_name("bend")) {
+                                if let Some(alter) = child_text(bend, "bend-alter")
+                                    .and_then(|s| s.trim().parse::<f32>().ok())
+                                {
+                                    let q = (alter.abs() * 2.0).round() as u8;
+                                    if q > 0 {
+                                        imported_technique.bend_quarter_tones = q.min(12);
+                                    }
+                                }
+                                if bend.children().any(|n| n.has_tag_name("release")) {
+                                    imported_technique.bend_release = true;
+                                }
+                            }
+                            if let Some(hm) = tech.children().find(|n| n.has_tag_name("harmonic")) {
+                                imported_technique.harmonic =
+                                    Some(if hm.children().any(|n| n.has_tag_name("artificial")) {
+                                        GuitarHarmonicKind::Artificial
+                                    } else {
+                                        GuitarHarmonicKind::Natural
+                                    });
+                            }
+                            for hp in tech.children().filter(|n| {
+                                n.has_tag_name("hammer-on") || n.has_tag_name("pull-off")
+                            }) {
+                                match hp.attribute("type") {
+                                    Some("start") => {
+                                        imported_technique.hammer_pull = true;
+                                        tech_hopo_start = true;
+                                    }
+                                    Some("stop") => {
+                                        tech_hopo_stop = true;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if let Some(not) = notations_node {
+                            if not.children().any(|n| {
+                                n.has_tag_name("slide") && n.attribute("type") == Some("start")
+                            }) {
+                                imported_technique.slide = Some(GuitarSlideKind::LegatoUp);
+                            }
+                        }
+                        if !part_is_perc {
+                            if let Some(nh) = notehead_hint.as_deref() {
+                                let lo = nh.trim().to_ascii_lowercase();
+                                if lo == "x" || lo == "cross" {
+                                    imported_technique.dead_note = true;
+                                } else if lo == "diamond" && imported_technique.harmonic.is_none() {
+                                    imported_technique.harmonic = Some(GuitarHarmonicKind::Natural);
+                                }
+                            }
+                        }
+                        if child
+                            .children()
+                            .find(|n| n.has_tag_name("play"))
+                            .and_then(|pl| child_text(pl, "mute"))
+                            .is_some_and(|m| m.trim().eq_ignore_ascii_case("palm"))
+                        {
+                            imported_technique.palm_mute = true;
+                        }
                         let pitch_opt = if is_rest {
                             None
                         } else {
@@ -1580,9 +1920,10 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 })
                                 .or_else(|| {
                                     technical_fret.map(|fp| {
-                                        let open = staff_tunings[staff_idx]
-                                            [(fp.string.clamp(1, 6) - 1) as usize];
-                                        let midi = open.saturating_add(fp.fret).min(127);
+                                        let midi = fp.midi_pitch_with_tuning(
+                                            &staff_tunings[staff_idx],
+                                            staff_capos[staff_idx],
+                                        );
                                         Pitch::from_midi_with_key(
                                             midi,
                                             doc.effective_key(target_p_idx, m_idx),
@@ -1594,6 +1935,7 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                         let make_imported_note = |pitch: Pitch, tie: bool| -> NoteData {
                             let mut nd = NoteData::with_tie(pitch, tie);
                             nd.fretted = technical_fret;
+                            nd.technique = imported_technique;
                             nd
                         };
 
@@ -1821,8 +2163,8 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                         if let Some(notations) =
                             child.children().find(|n| n.has_tag_name("notations"))
                         {
-                            let mut has_start = false;
-                            let mut has_stop = false;
+                            let mut has_start = tech_hopo_start;
+                            let mut has_stop = tech_hopo_stop;
                             for sl in notations.children().filter(|n| n.has_tag_name("slur")) {
                                 match sl.attribute("type") {
                                     Some("start") => has_start = true,
@@ -1991,6 +2333,11 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
 
             if m_idx == 0 {
                 set_initial_meta = true;
+            }
+            for &sp_idx in &staff_part_indices {
+                doc.parts[sp_idx].measures[m_idx]
+                    .chords
+                    .sort_by_key(|c| c.beat_offset);
             }
 
             // Attach any trailing end-of-measure after-grace notes (Nachschlag / trill terminations)

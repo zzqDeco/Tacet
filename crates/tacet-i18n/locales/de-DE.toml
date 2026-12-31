@@ -564,6 +564,20 @@ table = [
 ]
 
 [[manual.sections]]
+heading = "Direkte Gitarren-TAB-Eingabe & Guitar Pro"
+table = [
+    ["↑ / ↓", "Aktiven Saitencursor in der Tabulatur (4–8 Saiten) nach oben / unten bewegen"],
+    ["0 – 9 (zweistellig 0–29)", "Bund direkt auf der aktiven Saite eingeben (380-ms-Fenster; ersetzt Pausen oder stapelt Akkorde)"],
+    ["⇧↑ / ⇧↓", "Bund auf der aktiven Saite um +1 / −1 Halbton verschieben"],
+    ["⌫ / Entf", "Note nur auf der aktiven Saite löschen (wird bei letzter Saite zur Pause)"],
+    ["B / ⇧B", "Bend-Intervall durchschalten (1/2 → full → 1½ → aus) / Release umschalten"],
+    ["S / H", "Slide durchschalten (auf / ab / legato) / Hammer-On & Pull-Off (H/P) umschalten"],
+    ["X / O / M", "Dead Note (✕) / Flageolett (<12> nat.→künstl.) / Palm Mute (P.M.) umschalten"],
+    ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6", "Notenwert setzen (Ganze / Halbe / Viertel / Achtel / Sechzehntel)"],
+    ["⌘O Guitar Pro importieren", "Nativer Import für .gp (GP7/GP8) & .gp3/.gp4/.gp5 (Stimmungen, Kapo, Griffbilder & Schlagzeug)"],
+]
+
+[[manual.sections]]
 heading = "Befehlspalette, Doppelansicht, Stimmen & MIDI (v0.5–v0.6)"
 paragraphs = [
     "Drücken Sie ⌘K (oder / auf der Partitur), um die Befehlspalette zu öffnen: Dynamikgabeln, Pedal, Oktavierungslinien, Verzierungen (inkl. Tremolo & Glissando), Studienziffern, Auftakt, D.C./D.S./Coda, mehrstrophige Texte, GM-Instrumente und intelligente Transposition.",

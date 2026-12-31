@@ -17,8 +17,8 @@ use tacet_engraving::{
     measure_embedded_text_bbox_sp, paginate_score, paginate_score_with_view, render_to_pdf,
     render_to_svg, MusicFontTheme, NotationViewMode, PageLayoutConfig,
 };
-use tacet_format::{import_abc, import_musicxml, import_mxl};
-use tacet_ir::{duration_to_quarters, ScoreDocument};
+use tacet_format::{import_abc, import_guitar_pro, import_musicxml, import_mxl};
+use tacet_ir::{duration_to_quarters, Clef, ScoreDocument};
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/ground_truth")
@@ -34,6 +34,10 @@ fn list_ground_truth_files() -> Vec<String> {
                 || name.ends_with(".musicxml")
                 || name.ends_with(".xml")
                 || name.ends_with(".abc")
+                || name.ends_with(".gp")
+                || name.ends_with(".gp3")
+                || name.ends_with(".gp4")
+                || name.ends_with(".gp5")
             {
                 Some(name)
             } else {
@@ -43,8 +47,8 @@ fn list_ground_truth_files() -> Vec<String> {
         .collect();
     names.sort();
     assert!(
-        names.len() >= 100,
-        "expected >= 100 Ground Truth works, found {}",
+        names.len() >= 150,
+        "expected >= 150 Ground Truth works, found {}",
         names.len()
     );
     names
@@ -53,7 +57,13 @@ fn list_ground_truth_files() -> Vec<String> {
 fn load_ground_truth(name: &str) -> ScoreDocument {
     let path = corpus_dir().join(name);
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {name}: {e}"));
-    if name.ends_with(".mxl") {
+    if name.ends_with(".gp")
+        || name.ends_with(".gp3")
+        || name.ends_with(".gp4")
+        || name.ends_with(".gp5")
+    {
+        import_guitar_pro(&bytes).unwrap_or_else(|e| panic!("import_guitar_pro {name}: {e}"))
+    } else if name.ends_with(".mxl") {
         import_mxl(&bytes).unwrap_or_else(|e| panic!("import_mxl {name}: {e}"))
     } else if name.ends_with(".abc") {
         let s = String::from_utf8(bytes).expect("utf8 abc");
@@ -182,9 +192,14 @@ fn ground_truth_120_works_pass_zero_collision_engraving_and_pagination_audit() {
                         acc_q += duration_to_quarters(doc.effective_measure_duration(m_idx));
                     }
 
-                    // 4. Jianpu & synchronized Dual View audit (including A4 pagination) on EVERY work
-                    //    (single-staff AND multi-part piano, chamber, choral, and orchestral scores!).
-                    for mode in [NotationViewMode::Jianpu, NotationViewMode::Dual] {
+                    // 4. Jianpu, Dual View & (on TAB works) synchronized StaffTab View audit
+                    //    across BOTH continuous and paginated A4 layouts!
+                    let has_tab_part = doc.parts.iter().any(|p| p.initial_clef == Clef::Tab);
+                    let mut view_modes = vec![NotationViewMode::Jianpu, NotationViewMode::Dual];
+                    if has_tab_part {
+                        view_modes.push(NotationViewMode::StaffTab);
+                    }
+                    for mode in view_modes {
                         let eng_v =
                             engrave_score_with_view(&doc, MusicFontTheme::Bravura, 96.0, mode);
                         let v_violations = audit_engraved_score_with_measurer(

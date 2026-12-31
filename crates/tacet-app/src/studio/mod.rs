@@ -206,6 +206,10 @@ pub struct TacetStudio {
     pub(crate) last_paper_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub(crate) active_drag: Option<ActiveNoteDrag>,
     pub(crate) hover_ghost: Option<GhostNotePreview>,
+    /// Active 1-indexed guitar/bass TAB string cursor (`1..=N`) for direct canvas fret entry.
+    pub(crate) active_tab_string: u8,
+    /// Short 380 ms two-digit fret accumulator `(pressed_at, event_id, string, first_digit)` for `10..=29`.
+    pub(crate) tab_digit_accumulator: Option<(std::time::Instant, tacet_ir::EventId, u8, u8)>,
 
     pub(crate) audio: AudioEngine,
     pub(super) midi: MidiInputBridge,
@@ -630,6 +634,8 @@ impl TacetStudio {
             last_paper_bounds: Arc::new(Mutex::new(None)),
             active_drag: None,
             hover_ghost: None,
+            active_tab_string: 1,
+            tab_digit_accumulator: None,
             audio,
             midi,
             midi_out_ports,

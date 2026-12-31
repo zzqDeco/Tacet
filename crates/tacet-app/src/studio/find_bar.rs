@@ -367,10 +367,12 @@ mod tests {
         doc.parts[0].measures[2]
             .lyrics
             .push(LyricToken::new(0, "春眠", false, 1));
-        doc.parts[0].measures[3].chords.push(AnchoredChordSymbol {
-            beat_offset: num_rational::Ratio::new(0, 1),
-            text: "Gbmaj7".to_owned(),
-        });
+        doc.parts[0].measures[3]
+            .chords
+            .push(AnchoredChordSymbol::new(
+                num_rational::Ratio::new(0, 1),
+                "Gbmaj7",
+            ));
 
         let dialect = LilyRelativeDialect;
 

@@ -387,10 +387,10 @@ fn build_pairwise_covering_score(masks: &[u16]) -> ScoreDocument {
             };
         }
         if has(F_HARMONY) {
-            m.chords.push(AnchoredChordSymbol {
-                beat_offset: Ratio::new(0, 1),
-                text: chord_labels[idx % chord_labels.len()].to_owned(),
-            });
+            m.chords.push(AnchoredChordSymbol::new(
+                Ratio::new(0, 1),
+                chord_labels[idx % chord_labels.len()],
+            ));
         }
         if has(F_LYRIC) {
             m.lyrics.push(LyricToken::new(

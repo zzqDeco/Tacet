@@ -31,6 +31,13 @@ struct PianoVoice {
     restrike_sec: f32,
     /// Remaining auto-release countdown in seconds (used for scrubbing/preview notes).
     auto_release_after: f32,
+    /// Real-time guitar pitch bend / slide glide parameters (Copy POD, zero allocation).
+    glide_semitones: f32,
+    glide_release: bool,
+    glide_delay_sec: f32,
+    glide_duration_sec: f32,
+    palm_muted: bool,
+    harmonic_pure: bool,
     phases: [f32; 8],
     unison_phases: [f32; 2],
     hammer_rng: u32,
@@ -54,6 +61,12 @@ impl Default for PianoVoice {
             restrike_damping: false,
             restrike_sec: 0.0,
             auto_release_after: 0.0,
+            glide_semitones: 0.0,
+            glide_release: false,
+            glide_delay_sec: 0.0,
+            glide_duration_sec: 0.1,
+            palm_muted: false,
+            harmonic_pure: false,
             phases: [0.0; 8],
             unison_phases: [0.0; 2],
             hammer_rng: 1,
@@ -253,6 +266,32 @@ impl BuiltinPianoSynth {
     }
 
     pub fn note_on_ch(&mut self, channel: u8, midi: u8, velocity: u8, duration_sec: f32) {
+        self.note_on_articulated(
+            channel,
+            midi,
+            velocity,
+            duration_sec,
+            0.0,
+            false,
+            0.0,
+            false,
+            false,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_on_articulated(
+        &mut self,
+        channel: u8,
+        midi: u8,
+        velocity: u8,
+        duration_sec: f32,
+        glide_semitones: f32,
+        glide_release: bool,
+        glide_delay_ratio: f32,
+        palm_muted: bool,
+        harmonic_pure: bool,
+    ) {
         let ch = channel.min(15);
 
         // Same-pitch re-strike damping: smoothly crossfade any existing vibration on this key
@@ -318,6 +357,13 @@ impl BuiltinPianoSynth {
             0.22 * vel.powf(1.22)
         };
 
+        let delay_sec = (auto_release * glide_delay_ratio.clamp(0.0, 0.85)).max(0.0);
+        let glide_dur = if glide_release {
+            (auto_release * 0.80).max(0.06)
+        } else {
+            (auto_release * (0.85 - glide_delay_ratio.clamp(0.0, 0.70))).max(0.04)
+        };
+
         self.voices[slot] = PianoVoice {
             active: true,
             channel: ch,
@@ -332,6 +378,12 @@ impl BuiltinPianoSynth {
             restrike_damping: false,
             restrike_sec: 0.0,
             auto_release_after: auto_release,
+            glide_semitones,
+            glide_release,
+            glide_delay_sec: delay_sec,
+            glide_duration_sec: glide_dur,
+            palm_muted,
+            harmonic_pure,
             phases: [0.0; 8],
             unison_phases: [0.0; 2],
             hammer_rng: seed,
@@ -457,25 +509,52 @@ impl BuiltinPianoSynth {
                 // Fast 3.5ms hammer attack + two-stage string decay (prompt transfer + singing aftersound).
                 let midi_norm = ((v.midi as f32 - 21.0) / 87.0).clamp(0.0, 1.0);
                 let attack = (v.age_sec / 0.0035).min(1.0);
-                let fast_decay = (-v.age_sec * (2.4 + midi_norm * 3.0)).exp();
-                let slow_decay = (-v.age_sec * (0.45 + midi_norm * 0.95)).exp();
+                let pm_decay_mult = if v.palm_muted { 2.8 } else { 1.0 };
+                let fast_decay = (-v.age_sec * (2.4 + midi_norm * 3.0) * pm_decay_mult).exp();
+                let slow_decay = (-v.age_sec * (0.45 + midi_norm * 0.95) * pm_decay_mult).exp();
                 let decay = 0.38 * fast_decay + 0.62 * slow_decay;
                 let env = attack * decay * release_env * restrike_env * v.velocity_gain;
+
+                // Zero-allocation real-time guitar pitch-bend / slide glide factor.
+                let eff_base_freq =
+                    if v.glide_semitones.abs() > 1e-4 && v.age_sec >= v.glide_delay_sec {
+                        let u = ((v.age_sec - v.glide_delay_sec) / v.glide_duration_sec.max(0.02))
+                            .clamp(0.0, 1.0);
+                        let shape = if v.glide_release {
+                            let s = if u < 0.5 { u * 2.0 } else { (1.0 - u) * 2.0 };
+                            s * s * (3.0 - 2.0 * s)
+                        } else {
+                            u * u * (3.0 - 2.0 * u)
+                        };
+                        let semi = v.glide_semitones * shape;
+                        v.base_freq * 2.0f32.powf(semi / 12.0)
+                    } else {
+                        v.base_freq
+                    };
 
                 let inharmonicity = 0.00026 + midi_norm * 0.00022;
                 let vel_bright = 0.48 + 0.52 * v.velocity_norm;
                 let mut sample = 0.0f32;
                 for (idx, amp) in PARTIAL_AMPS.iter().enumerate() {
                     let n = (idx + 1) as f32;
-                    let partial_freq = v.base_freq * n * (1.0 + inharmonicity * n * n).sqrt();
+                    let partial_freq = eff_base_freq * n * (1.0 + inharmonicity * n * n).sqrt();
                     if partial_freq >= nyquist_guard {
                         continue;
                     }
-                    let partial_damp = (-v.age_sec * (n - 1.0) * (1.55 + midi_norm * 1.15)).exp();
+                    let mut partial_damp =
+                        (-v.age_sec * (n - 1.0) * (1.55 + midi_norm * 1.15)).exp();
+                    if v.palm_muted && idx > 0 {
+                        partial_damp *= (-v.age_sec * n * 10.0).exp() * 0.45;
+                    }
+                    let harmonic_wt = if v.harmonic_pure && idx >= 2 {
+                        0.14
+                    } else {
+                        1.0
+                    };
                     let bright = vel_bright.powi((idx / 2) as i32);
                     v.phases[idx] = (v.phases[idx] + two_pi * partial_freq * dt) % two_pi;
                     let main_sin = v.phases[idx].sin();
-                    let tone = if idx < 2 && v.midi >= 45 {
+                    let tone = if idx < 2 && v.midi >= 45 && !v.harmonic_pure {
                         let unison_freq = partial_freq * 1.00048; // ~+0.83 cents bichord warmth
                         v.unison_phases[idx] =
                             (v.unison_phases[idx] + two_pi * unison_freq * dt) % two_pi;
@@ -483,7 +562,7 @@ impl BuiltinPianoSynth {
                     } else {
                         main_sin
                     };
-                    sample += tone * (*amp) * bright * partial_damp;
+                    sample += tone * (*amp) * harmonic_wt * bright * partial_damp;
                 }
 
                 // Soft felt-hammer strike transient (first 8ms, scaled by velocity^1.5).
@@ -544,6 +623,22 @@ pub trait SynthBackend: Send + 'static {
         velocity: u8,
         duration_sec: f32,
     );
+    #[allow(clippy::too_many_arguments)]
+    fn note_on_articulated(
+        &mut self,
+        frame_offset: u16,
+        channel: u8,
+        midi: u8,
+        velocity: u8,
+        duration_sec: f32,
+        _glide_semitones: f32,
+        _glide_release: bool,
+        _glide_delay_ratio: f32,
+        _palm_muted: bool,
+        _harmonic_pure: bool,
+    ) {
+        self.note_on_ch(frame_offset, channel, midi, velocity, duration_sec);
+    }
     fn note_off_ch(&mut self, frame_offset: u16, channel: u8, midi: u8);
     fn program_change(&mut self, frame_offset: u16, channel: u8, program: u8);
     fn control_change(&mut self, frame_offset: u16, channel: u8, controller: u8, value: u8);
@@ -567,6 +662,33 @@ impl SynthBackend for BuiltinPianoSynth {
         duration_sec: f32,
     ) {
         BuiltinPianoSynth::note_on_ch(self, channel, midi, velocity, duration_sec);
+    }
+
+    fn note_on_articulated(
+        &mut self,
+        _frame_offset: u16,
+        channel: u8,
+        midi: u8,
+        velocity: u8,
+        duration_sec: f32,
+        glide_semitones: f32,
+        glide_release: bool,
+        glide_delay_ratio: f32,
+        palm_muted: bool,
+        harmonic_pure: bool,
+    ) {
+        BuiltinPianoSynth::note_on_articulated(
+            self,
+            channel,
+            midi,
+            velocity,
+            duration_sec,
+            glide_semitones,
+            glide_release,
+            glide_delay_ratio,
+            palm_muted,
+            harmonic_pure,
+        );
     }
 
     fn note_off_ch(&mut self, _frame_offset: u16, channel: u8, midi: u8) {
@@ -1038,6 +1160,34 @@ impl ActiveSynth {
     ) {
         self.0
             .note_on_ch(frame_offset, channel, midi, velocity, duration_sec);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_on_articulated_at(
+        &mut self,
+        frame_offset: u16,
+        channel: u8,
+        midi: u8,
+        velocity: u8,
+        duration_sec: f32,
+        glide_semitones: f32,
+        glide_release: bool,
+        glide_delay_ratio: f32,
+        palm_muted: bool,
+        harmonic_pure: bool,
+    ) {
+        self.0.note_on_articulated(
+            frame_offset,
+            channel,
+            midi,
+            velocity,
+            duration_sec,
+            glide_semitones,
+            glide_release,
+            glide_delay_ratio,
+            palm_muted,
+            harmonic_pure,
+        );
     }
 
     pub fn note_off(&mut self, midi: u8) {

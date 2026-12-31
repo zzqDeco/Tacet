@@ -14,7 +14,9 @@ use tacet_audio::{compile_score_timeline, expand_playback_measure_order};
 use tacet_authoring_api::{DialectContext, TextDialect};
 use tacet_dialects::LilyRelativeDialect;
 use tacet_engraving::{audit_engraved_score, engrave_score, DrawPrimitive, MusicFontTheme};
-use tacet_format::{export_musicxml, from_tacet_str, import_abc, import_musicxml, import_mxl};
+use tacet_format::{
+    export_musicxml, from_tacet_str, import_abc, import_guitar_pro, import_musicxml, import_mxl,
+};
 use tacet_ir::{
     transpose_chord_symbol, Clef, DiatonicStep, EventId, EventKind, KeySignature, Pitch,
     ScoreDocument, TimeSignature,
@@ -197,6 +199,11 @@ fn load_document(
     content: Option<&str>,
 ) -> Result<ScoreDocument, String> {
     match format.to_ascii_lowercase().as_str() {
+        "gp" | "gp3" | "gp4" | "gp5" => {
+            let p = path.ok_or_else(|| "gp requires path".to_owned())?;
+            let bytes = std::fs::read(p).map_err(|e| format!("read {p}: {e}"))?;
+            import_guitar_pro(&bytes).map_err(|e| e.to_string())
+        }
         "mxl" => {
             let p = path.ok_or_else(|| "mxl requires path".to_owned())?;
             let bytes = std::fs::read(p).map_err(|e| format!("read {p}: {e}"))?;

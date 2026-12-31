@@ -566,10 +566,7 @@ pub fn import_abc(input: &str) -> Result<ScoreDocument, FormatError> {
                 {
                     doc.parts[part_idx].measures[m_idx]
                         .chords
-                        .push(AnchoredChordSymbol {
-                            beat_offset,
-                            text: chord_text,
-                        });
+                        .push(AnchoredChordSymbol::new(beat_offset, chord_text));
                 }
                 continue;
             }

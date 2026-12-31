@@ -1142,14 +1142,8 @@ pub fn build_visual_torture_score() -> ScoreDocument {
         volta: None,
     };
     doc.parts[p0].measures[0].chords = vec![
-        AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "Cm7".to_owned(),
-        },
-        AnchoredChordSymbol {
-            beat_offset: Ratio::new(1, 2),
-            text: "F7".to_owned(),
-        },
+        AnchoredChordSymbol::new(Ratio::new(0, 1), "Cm7"),
+        AnchoredChordSymbol::new(Ratio::new(1, 2), "F7"),
     ];
     let trip8 = tuplet_duration(8, 0, 3, 2);
     doc.push_event(
@@ -1343,14 +1337,8 @@ pub fn build_visual_torture_score() -> ScoreDocument {
         volta: Some(1),
     };
     doc.parts[p0].measures[1].chords = vec![
-        AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "Bbmaj7".to_owned(),
-        },
-        AnchoredChordSymbol {
-            beat_offset: Ratio::new(1, 2),
-            text: "Eb7".to_owned(),
-        },
+        AnchoredChordSymbol::new(Ratio::new(0, 1), "Bbmaj7"),
+        AnchoredChordSymbol::new(Ratio::new(1, 2), "Eb7"),
     ];
     doc.push_event(
         p0,
@@ -1580,10 +1568,7 @@ pub fn build_visual_torture_score() -> ScoreDocument {
         end: false,
         volta: Some(2),
     };
-    doc.parts[p0].measures[2].chords = vec![AnchoredChordSymbol {
-        beat_offset: Ratio::new(0, 1),
-        text: "Gm7".to_owned(),
-    }];
+    doc.parts[p0].measures[2].chords = vec![AnchoredChordSymbol::new(Ratio::new(0, 1), "Gm7")];
     doc.push_event(
         p0,
         2,

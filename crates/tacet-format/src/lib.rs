@@ -2,6 +2,7 @@
 
 pub mod abc;
 pub mod canonical;
+pub mod guitar_pro;
 pub mod midi;
 pub mod musicxml;
 pub mod mxl_zip;
@@ -22,6 +23,7 @@ pub enum FormatError {
 
 pub use abc::{export_abc, import_abc};
 pub use canonical::{from_tacet_str, to_tacet_string};
+pub use guitar_pro::{export_gp, export_gp5, import_guitar_pro};
 pub use midi::{export_midi, import_midi};
 pub use musicxml::{export_musicxml, export_mxl, import_musicxml, import_mxl};
 
@@ -726,5 +728,464 @@ K:G
         let drum_mid_rt = import_midi(&drum_mid).expect("re-import drum MIDI");
         assert_eq!(drum_mid_rt.parts[0].initial_clef, Clef::Percussion);
         assert_eq!(drum_mid_rt.parts[0].midi_channel, Some(9));
+    }
+
+    #[test]
+    fn guitar_techniques_tunings_capo_and_chord_diagrams_roundtrip_tacet_and_musicxml() {
+        use num_rational::Ratio;
+        use tacet_ir::{
+            standard_guitar_chord_fretboard, AnchoredChordSymbol, Clef, EventKind, FretPosition,
+            GuitarHarmonicKind, GuitarSlideKind, GuitarTechnique, KeySignature, NoteData,
+            ScoreMetadata, SlurRole, SpannerKind, TimeSignature, TimedEvent,
+            BASS_4_STRING_TUNING_MIDI, DROP_D_GUITAR_TUNING_MIDI,
+        };
+
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Guitar Techniques Roundtrip".to_owned(),
+            composer: "Tacet".to_owned(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 112,
+        });
+        let p_gtr = doc.add_part("gtr", "Lead Guitar", Clef::Tab);
+        doc.parts[p_gtr].string_tuning = Some(DROP_D_GUITAR_TUNING_MIDI.to_vec());
+        doc.parts[p_gtr].capo_fret = 2;
+        doc.parts[p_gtr].show_chord_diagrams = true;
+        let m0 = doc.alloc_measure(p_gtr);
+
+        let fb_am = standard_guitar_chord_fretboard("Am").expect("Am diagram");
+        doc.parts[p_gtr].measures[0].chords = vec![AnchoredChordSymbol::with_fretboard(
+            Ratio::new(0, 1),
+            "Am",
+            fb_am.clone(),
+        )];
+
+        let key = KeySignature::new(0);
+        let mk = |s: u8, f: u8, tech: GuitarTechnique| {
+            let p = FretPosition::new(s, f).pitch_in_key_with_tuning(
+                key,
+                &DROP_D_GUITAR_TUNING_MIDI,
+                2,
+            );
+            let mut nd = NoteData::with_fret(p, s, f, false);
+            nd.technique = tech;
+            nd
+        };
+
+        let mut ev0 = TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 4), 4, 0);
+        ev0.kind = EventKind::Note(mk(
+            2,
+            8,
+            GuitarTechnique {
+                bend_quarter_tones: 4,
+                bend_release: true,
+                ..Default::default()
+            },
+        ));
+        let mut ev1 = TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 4), 4, 0);
+        ev1.kind = EventKind::Note(mk(
+            1,
+            12,
+            GuitarTechnique {
+                harmonic: Some(GuitarHarmonicKind::Natural),
+                ..Default::default()
+            },
+        ));
+        let mut ev2 = TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 4), 4, 0);
+        ev2.kind = EventKind::Note(mk(
+            3,
+            5,
+            GuitarTechnique {
+                slide: Some(GuitarSlideKind::LegatoUp),
+                hammer_pull: true,
+                ..Default::default()
+            },
+        ));
+        ev2.slur = SlurRole::Start;
+        let mut ev3 = TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 4), 4, 0);
+        ev3.kind = EventKind::Note(mk(
+            6,
+            0,
+            GuitarTechnique {
+                dead_note: true,
+                palm_mute: true,
+                ..Default::default()
+            },
+        ));
+        ev3.slur = SlurRole::End;
+        for ev in [ev0, ev1, ev2, ev3] {
+            doc.push_event(p_gtr, 0, 0, ev);
+        }
+        doc.add_spanner(
+            SpannerKind::PalmMute,
+            p_gtr,
+            m0,
+            Ratio::new(0, 1),
+            m0,
+            Ratio::new(1, 1),
+            false,
+        );
+
+        let p_bass = doc.add_part("bass", "Electric Bass", Clef::Tab);
+        doc.parts[p_bass].string_tuning = Some(BASS_4_STRING_TUNING_MIDI.to_vec());
+        doc.alloc_measure(p_bass);
+        let bp =
+            FretPosition::new(4, 0).pitch_in_key_with_tuning(key, &BASS_4_STRING_TUNING_MIDI, 0);
+        let mut bev = TimedEvent::note(bp, 1, 0);
+        bev.kind = EventKind::Note(NoteData::with_fret(bp, 4, 0, false));
+        doc.push_event(p_bass, 0, 0, bev);
+
+        // 1. Canonical `.tacet` round-trip
+        let txt = to_tacet_string(&doc).expect("serialize .tacet");
+        let rt = from_tacet_str(&txt).expect("parse .tacet");
+        assert_eq!(
+            rt.parts[0].string_tuning.as_deref(),
+            Some(&DROP_D_GUITAR_TUNING_MIDI[..])
+        );
+        assert_eq!(rt.parts[0].capo_fret, 2);
+        assert!(rt.parts[0].show_chord_diagrams);
+        assert_eq!(
+            rt.parts[0].measures[0].chords[0].fretboard,
+            Some(fb_am.clone())
+        );
+        assert_eq!(
+            rt.parts[1].string_tuning.as_deref(),
+            Some(&BASS_4_STRING_TUNING_MIDI[..])
+        );
+        assert_eq!(rt.spanners.len(), 1);
+        assert_eq!(rt.spanners[0].kind, SpannerKind::PalmMute);
+        let rt_evs = &rt.parts[0].measures[0].voices[0].events;
+        if let EventKind::Note(n0) = &rt.events[rt_evs[0]].kind {
+            assert_eq!(n0.technique.bend_quarter_tones, 4);
+            assert!(n0.technique.bend_release);
+        } else {
+            panic!("expected note 0");
+        }
+        if let EventKind::Note(n1) = &rt.events[rt_evs[1]].kind {
+            assert_eq!(n1.technique.harmonic, Some(GuitarHarmonicKind::Natural));
+        } else {
+            panic!("expected note 1");
+        }
+        if let EventKind::Note(n2) = &rt.events[rt_evs[2]].kind {
+            assert_eq!(n2.technique.slide, Some(GuitarSlideKind::LegatoUp));
+            assert!(n2.technique.hammer_pull);
+        } else {
+            panic!("expected note 2");
+        }
+        if let EventKind::Note(n3) = &rt.events[rt_evs[3]].kind {
+            assert!(n3.technique.dead_note);
+            assert!(n3.technique.palm_mute);
+        } else {
+            panic!("expected note 3");
+        }
+
+        // 2. MusicXML 4.0 round-trip
+        let xml = export_musicxml(&doc);
+        assert!(xml.contains("<capo>2</capo>"));
+        assert!(xml.contains("<staff-lines>4</staff-lines>"));
+        assert!(xml.contains("<bend-alter>2</bend-alter>"));
+        assert!(xml.contains("<release/>"));
+        assert!(xml.contains("<harmonic><natural/></harmonic>"));
+        assert!(xml.contains("<frame-strings>6</frame-strings>"));
+        let xrt = import_musicxml(&xml).expect("re-import MusicXML");
+        assert_eq!(xrt.parts[0].capo_fret, 2);
+        assert_eq!(
+            xrt.parts[0].string_tuning.as_deref(),
+            Some(&DROP_D_GUITAR_TUNING_MIDI[..])
+        );
+        assert_eq!(
+            xrt.parts[1].string_tuning.as_deref(),
+            Some(&BASS_4_STRING_TUNING_MIDI[..])
+        );
+        assert_eq!(xrt.parts[0].measures[0].chords[0].fretboard, Some(fb_am));
+        let xevs = &xrt.parts[0].measures[0].voices[0].events;
+        if let EventKind::Note(n0) = &xrt.events[xevs[0]].kind {
+            assert_eq!(n0.technique.bend_quarter_tones, 4);
+            assert!(n0.technique.bend_release);
+        } else {
+            panic!("expected xml note 0");
+        }
+        if let EventKind::Note(n1) = &xrt.events[xevs[1]].kind {
+            assert_eq!(n1.technique.harmonic, Some(GuitarHarmonicKind::Natural));
+        } else {
+            panic!("expected xml note 1");
+        }
+        if let EventKind::Note(n3) = &xrt.events[xevs[3]].kind {
+            assert!(n3.technique.dead_note);
+            assert!(n3.technique.palm_mute);
+        } else {
+            panic!("expected xml note 3");
+        }
+        assert!(xrt
+            .spanners
+            .iter()
+            .any(|sp| sp.kind == SpannerKind::PalmMute));
+    }
+
+    #[test]
+    fn guitar_pro_gp7_gp5_gp4_gp3_multitrack_techniques_and_negative_bounds() {
+        use num_rational::Ratio;
+        use tacet_ir::{
+            standard_guitar_chord_fretboard, AnchoredChordSymbol, Clef, EventKind, FretPosition,
+            GuitarHarmonicKind, GuitarSlideKind, GuitarTechnique, KeySignature, NoteData,
+            ScoreMetadata, TimeSignature, TimedEvent, BASS_4_STRING_TUNING_MIDI,
+            DROP_D_GUITAR_TUNING_MIDI,
+        };
+
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "GP Full-Band Fixture".to_owned(),
+            composer: "Tacet QA".to_owned(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 118,
+        });
+        let p_gtr = doc.add_part("gtr", "Lead Guitar", Clef::Tab);
+        doc.parts[p_gtr].string_tuning = Some(DROP_D_GUITAR_TUNING_MIDI.to_vec());
+        doc.parts[p_gtr].capo_fret = 2;
+        doc.parts[p_gtr].show_chord_diagrams = true;
+        doc.parts[p_gtr].gm_program = Some(29);
+        doc.alloc_measure(p_gtr);
+
+        let fb_am = standard_guitar_chord_fretboard("Am").expect("Am");
+        doc.parts[p_gtr].measures[0].chords = vec![AnchoredChordSymbol::with_fretboard(
+            Ratio::new(0, 1),
+            "Am",
+            fb_am.clone(),
+        )];
+        let key = KeySignature::new(0);
+        let mk_gtr = |s: u8, f: u8, tech: GuitarTechnique| {
+            let p = FretPosition::new(s, f).pitch_in_key_with_tuning(
+                key,
+                &DROP_D_GUITAR_TUNING_MIDI,
+                2,
+            );
+            let mut nd = NoteData::with_fret(p, s, f, false);
+            nd.technique = tech;
+            let mut ev = TimedEvent::note(p, 4, 0);
+            ev.kind = EventKind::Note(nd);
+            ev
+        };
+        doc.push_event(
+            p_gtr,
+            0,
+            0,
+            mk_gtr(
+                2,
+                8,
+                GuitarTechnique {
+                    bend_quarter_tones: 4,
+                    bend_release: true,
+                    ..Default::default()
+                },
+            ),
+        );
+        doc.push_event(
+            p_gtr,
+            0,
+            0,
+            mk_gtr(
+                1,
+                12,
+                GuitarTechnique {
+                    harmonic: Some(GuitarHarmonicKind::Natural),
+                    ..Default::default()
+                },
+            ),
+        );
+        doc.push_event(
+            p_gtr,
+            0,
+            0,
+            mk_gtr(
+                3,
+                5,
+                GuitarTechnique {
+                    slide: Some(GuitarSlideKind::LegatoUp),
+                    hammer_pull: true,
+                    ..Default::default()
+                },
+            ),
+        );
+        doc.push_event(
+            p_gtr,
+            0,
+            0,
+            mk_gtr(
+                6,
+                0,
+                GuitarTechnique {
+                    dead_note: true,
+                    palm_mute: true,
+                    ..Default::default()
+                },
+            ),
+        );
+
+        let p_bass = doc.add_part("bass", "4-Str Bass", Clef::Tab);
+        doc.parts[p_bass].string_tuning = Some(BASS_4_STRING_TUNING_MIDI.to_vec());
+        doc.parts[p_bass].gm_program = Some(33);
+        doc.alloc_measure(p_bass);
+        let bp =
+            FretPosition::new(4, 3).pitch_in_key_with_tuning(key, &BASS_4_STRING_TUNING_MIDI, 0);
+        let mut bev = TimedEvent::note(bp, 1, 0);
+        bev.kind = EventKind::Note(NoteData::with_fret(bp, 4, 3, false));
+        doc.push_event(p_bass, 0, 0, bev);
+
+        let p_drums = doc.add_part("drums", "Drum Kit", Clef::Percussion);
+        doc.parts[p_drums].midi_channel = Some(9);
+        doc.alloc_measure(p_drums);
+        for drum_midi in [36u8, 38, 42, 46] {
+            doc.push_event(
+                p_drums,
+                0,
+                0,
+                TimedEvent::note(Pitch::from_midi_with_key(drum_midi, key), 4, 0),
+            );
+        }
+
+        // 1. GP7/GP8 `.gp` (PKZIP + Content/score.gpif) round-trip
+        let gp_zip = export_gp(&doc).expect("export .gp");
+        assert_eq!(&gp_zip[0..4], b"PK\x03\x04");
+        let rt_gp = import_guitar_pro(&gp_zip).expect("import .gp");
+        assert_eq!(rt_gp.meta.title, "GP Full-Band Fixture");
+        assert_eq!(rt_gp.parts.len(), 3);
+        assert_eq!(rt_gp.parts[0].initial_clef, Clef::Tab);
+        assert_eq!(rt_gp.parts[0].capo_fret, 2);
+        assert_eq!(
+            rt_gp.parts[0].string_tuning.as_deref(),
+            Some(&DROP_D_GUITAR_TUNING_MIDI[..])
+        );
+        assert_eq!(
+            rt_gp.parts[0].measures[0].chords[0].fretboard,
+            Some(fb_am.clone())
+        );
+        assert_eq!(
+            rt_gp.parts[1].string_tuning.as_deref(),
+            Some(&BASS_4_STRING_TUNING_MIDI[..])
+        );
+        assert_eq!(rt_gp.parts[2].initial_clef, Clef::Percussion);
+        assert_eq!(rt_gp.parts[2].midi_channel, Some(9));
+        let gp_e0 = &rt_gp.events[rt_gp.parts[0].measures[0].voices[0].events[0]];
+        if let EventKind::Note(n) = &gp_e0.kind {
+            assert_eq!(n.technique.bend_quarter_tones, 4);
+            assert!(n.technique.bend_release);
+        } else {
+            panic!("expected GP7 bend note");
+        }
+        let gp_e3 = &rt_gp.events[rt_gp.parts[0].measures[0].voices[0].events[3]];
+        if let EventKind::Note(n) = &gp_e3.kind {
+            assert!(n.technique.dead_note && n.technique.palm_mute);
+        } else {
+            panic!("expected GP7 dead+pm note");
+        }
+
+        // 2. Binary GP5.10 `.gp5` round-trip
+        let gp5_bytes = export_gp5(&doc);
+        let rt_gp5 = import_guitar_pro(&gp5_bytes).expect("import .gp5");
+        assert_eq!(rt_gp5.meta.title, "GP Full-Band Fixture");
+        assert_eq!(rt_gp5.parts.len(), 3);
+        assert_eq!(rt_gp5.parts[0].capo_fret, 2);
+        assert_eq!(
+            rt_gp5.parts[0].string_tuning.as_deref(),
+            Some(&DROP_D_GUITAR_TUNING_MIDI[..])
+        );
+        assert_eq!(rt_gp5.parts[0].measures[0].chords[0].fretboard, Some(fb_am));
+        assert_eq!(
+            rt_gp5.parts[1].string_tuning.as_deref(),
+            Some(&BASS_4_STRING_TUNING_MIDI[..])
+        );
+        assert_eq!(rt_gp5.parts[2].initial_clef, Clef::Percussion);
+        let g5_e1 = &rt_gp5.events[rt_gp5.parts[0].measures[0].voices[0].events[1]];
+        if let EventKind::Note(n) = &g5_e1.kind {
+            assert_eq!(n.technique.harmonic, Some(GuitarHarmonicKind::Natural));
+        } else {
+            panic!("expected GP5 harmonic note");
+        }
+
+        // 3. Minimal valid GP3 & GP4 binary headers parse cleanly
+        let build_minimal_gp3_or_gp4 = |ver: &str, is_gp4: bool| -> Vec<u8> {
+            let mut b = Vec::new();
+            let vb = ver.as_bytes();
+            b.push(vb.len() as u8);
+            b.extend_from_slice(vb);
+            b.extend(std::iter::repeat_n(0u8, 30 - vb.len()));
+            // 8 strings (title..instructions)
+            for idx in 0..8 {
+                let s = if idx == 0 { "Legacy GP" } else { "" };
+                b.extend_from_slice(&((s.len() + 1) as i32).to_le_bytes());
+                b.push(s.len() as u8);
+                b.extend_from_slice(s.as_bytes());
+            }
+            b.extend_from_slice(&0i32.to_le_bytes()); // notices
+            b.push(0); // triplet feel
+            if is_gp4 {
+                b.extend_from_slice(&0i32.to_le_bytes()); // lyric track
+                for _ in 0..5 {
+                    b.extend_from_slice(&1i32.to_le_bytes());
+                    b.extend_from_slice(&0i32.to_le_bytes());
+                }
+            }
+            b.extend_from_slice(&120i32.to_le_bytes()); // tempo
+            b.extend_from_slice(&0i32.to_le_bytes()); // key
+            if is_gp4 {
+                b.push(0); // octave
+            }
+            for _ in 0..64 {
+                b.extend_from_slice(&25i32.to_le_bytes());
+                b.extend_from_slice(&[13, 8, 0, 0, 0, 0, 0, 0]);
+            }
+            b.extend_from_slice(&1i32.to_le_bytes()); // 1 measure
+            b.extend_from_slice(&1i32.to_le_bytes()); // 1 track
+                                                      // Measure 0 header: 4/4
+            b.push(0x03);
+            b.push(4);
+            b.push(4);
+            // Track 0 header
+            b.push(0x00);
+            let tn = b"Guitar";
+            b.push(tn.len() as u8);
+            b.extend_from_slice(tn);
+            b.extend(std::iter::repeat_n(0u8, 40 - tn.len()));
+            b.extend_from_slice(&6i32.to_le_bytes());
+            for midi in [64i32, 59, 55, 50, 45, 40, 40] {
+                b.extend_from_slice(&midi.to_le_bytes());
+            }
+            b.extend_from_slice(&1i32.to_le_bytes());
+            b.extend_from_slice(&1i32.to_le_bytes());
+            b.extend_from_slice(&2i32.to_le_bytes());
+            b.extend_from_slice(&24i32.to_le_bytes());
+            b.extend_from_slice(&0i32.to_le_bytes());
+            b.extend_from_slice(&[0u8; 4]);
+            // Measure 0, Track 0: 1 whole note on string 1 fret 5
+            b.extend_from_slice(&1i32.to_le_bytes()); // 1 beat
+            b.push(0x00); // bflags
+            b.push((-2i8) as u8); // whole
+            b.push(1u8 << 6); // string 1
+            b.push(0x20); // nflags (type + fret)
+            b.push(1); // normal
+            b.push(5); // fret 5
+            b
+        };
+        for (ver, is_gp4) in [
+            ("FICHIER GUITAR PRO v3.00", false),
+            ("FICHIER GUITAR PRO v4.06", true),
+        ] {
+            let parsed = import_guitar_pro(&build_minimal_gp3_or_gp4(ver, is_gp4))
+                .unwrap_or_else(|e| panic!("import {ver} failed: {e}"));
+            assert_eq!(parsed.meta.title, "Legacy GP");
+            assert_eq!(parsed.measure_count(), 1);
+            let ev0 = &parsed.events[parsed.parts[0].measures[0].voices[0].events[0]];
+            if let EventKind::Note(n) = &ev0.kind {
+                assert_eq!(n.fretted, Some(FretPosition::new(1, 5)));
+            } else {
+                panic!("expected fretted note from {ver}");
+            }
+        }
+
+        // 4. Negative / truncated / malformed Guitar Pro inputs return clean errors without panicking
+        assert!(import_guitar_pro(b"").is_err());
+        assert!(import_guitar_pro(b"not a guitar pro file").is_err());
+        assert!(import_guitar_pro(&gp5_bytes[..40]).is_err());
+        assert!(import_guitar_pro(&gp_zip[..16]).is_err());
     }
 }

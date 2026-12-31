@@ -1,6 +1,6 @@
-# Tacet 120-Work Authoritative Ground Truth Corpus
+# Tacet 152-Work Authoritative Ground Truth Corpus
 
-Contains **120 verbatim, unmodified** public-domain / CC0 / W3C normative reference scores (3292.3 KiB total), stratified across **7 musical & technical categories** and indexed in [`manifest.json`](manifest.json) with SHA-256 checksums.
+Contains **152 verbatim, unmodified** public-domain / CC0 / W3C normative reference scores (3732.8 KiB total), stratified across **9 musical & technical categories** (including Guitar Pro `.gp`/`.gp5`, N-string Guitar/Bass TAB, Chord Diagrams, and Drum Kit Percussion) and indexed in [`manifest.json`](manifest.json) with SHA-256 checksums.
 
 ## Category Breakdown
 
@@ -11,10 +11,12 @@ Contains **120 verbatim, unmodified** public-domain / CC0 / W3C normative refere
 | String Quartets & Chamber | 18 | `OpenScore/StringQuartets, cuthbertLab/music21` |
 | Art Songs & Lieder | 27 | `OpenScore/Lieder, cuthbertLab/music21` |
 | Lead Sheets & Chords | 6 | `cuthbertLab/music21` |
-| W3C MusicXML 4.0 Spec | 17 | `w3c-cg/musicxml-test-suite` |
+| W3C MusicXML 4.0 Spec | 26 | `w3c-cg/musicxml-test-suite` |
 | Canonical ABC Corpora | 18 | `cuthbertLab/music21` |
+| Guitar TAB & Techniques | 17 | `Tacet CC0 Corpus, Tacet Public Domain Guitar Corpus` |
+| Bass TAB & Percussion | 6 | `Tacet CC0 Corpus, Tacet Public Domain Guitar Corpus` |
 
-## Complete Corpus Index (120 Works)
+## Complete Corpus Index (152 Works)
 
 | File | Category | Work | Upstream | Size | SHA-256 (12) |
 |---|---|---|---|---:|---|
@@ -138,3 +140,35 @@ Contains **120 verbatim, unmodified** public-domain / CC0 / W3C normative refere
 | `117_bach_bwv117_4.mxl` | Baroque & Renaissance | J.S. Bach — Chorale BWV117.4 | `cuthbertLab/music21` | 4606 B | `5c1af0ac5abe` |
 | `118_lied_faur_lc6772888.mxl` | Art Songs & Lieder | OpenScore Lied — Fauré: 3_Barcarolle | `OpenScore/Lieder` | 9577 B | `c65bbd329ea1` |
 | `119_lied_faur_lc6141092.mxl` | Art Songs & Lieder | OpenScore Lied — Fauré: 3_Spleen | `OpenScore/Lieder` | 11010 B | `a41b932322ea` |
+| `120_w3c_71c_chords_frets.musicxml` | W3C MusicXML 4.0 Spec | W3C 71c-ChordsFrets | `w3c-cg/musicxml-test-suite` | 11218 B | `ceef5a595c5b` |
+| `121_w3c_71d_chords_frets_multistaff.musicxml` | W3C MusicXML 4.0 Spec | W3C 71d-ChordsFrets-Multistaff | `w3c-cg/musicxml-test-suite` | 8840 B | `25db45497207` |
+| `122_w3c_71e_tab_staves.musicxml` | W3C MusicXML 4.0 Spec | W3C 71e-TabStaves | `w3c-cg/musicxml-test-suite` | 38580 B | `eb61292fba64` |
+| `123_w3c_71f_all_chord_types.musicxml` | W3C MusicXML 4.0 Spec | W3C 71f-AllChordTypes | `w3c-cg/musicxml-test-suite` | 16744 B | `867719721a5a` |
+| `124_w3c_71g_multiple_chordnames.musicxml` | W3C MusicXML 4.0 Spec | W3C 71g-MultipleChordnames | `w3c-cg/musicxml-test-suite` | 2613 B | `ad0b6292dfd5` |
+| `125_w3c_73a_percussion.musicxml` | W3C MusicXML 4.0 Spec | W3C 73a-Percussion | `w3c-cg/musicxml-test-suite` | 5529 B | `755137ada60c` |
+| `126_w3c_22a_noteheads.musicxml` | W3C MusicXML 4.0 Spec | W3C 22a-Noteheads | `w3c-cg/musicxml-test-suite` | 35784 B | `6cd9846cc8e0` |
+| `127_w3c_32a_notations.musicxml` | W3C MusicXML 4.0 Spec | W3C 32a-Notations | `w3c-cg/musicxml-test-suite` | 46400 B | `9aef3fe05533` |
+| `128_w3c_33h_spanners_glissando.musicxml` | W3C MusicXML 4.0 Spec | W3C 33h-Spanners-Glissando | `w3c-cg/musicxml-test-suite` | 8518 B | `478c3c1e3308` |
+| `129_tarrega_lagrima_prelude_tab.musicxml` | Guitar TAB & Techniques | F. Tárrega — Lágrima (Prelude in E Major) | `Tacet Public Domain Guitar Corpus` | 23198 B | `8c78e58b0439` |
+| `130_tarrega_adelita_mazurka_tab.gp5` | Guitar TAB & Techniques | F. Tárrega — Adelita (Mazurka, GP5) | `Tacet Public Domain Guitar Corpus` | 2086 B | `71f73f870dfd` |
+| `131_tarrega_estudio_e_minor_tab.gp` | Guitar TAB & Techniques | F. Tárrega — Estudio in E minor (GP7) | `Tacet Public Domain Guitar Corpus` | 2395 B | `a556ad9fd527` |
+| `132_bach_bourree_bwv996_lute_tab.musicxml` | Guitar TAB & Techniques | J.S. Bach — Bourrée in E minor, BWV 996 | `Tacet Public Domain Guitar Corpus` | 33078 B | `0e8557383b8b` |
+| `133_bach_prelude_bwv999_d_minor_tab.gp5` | Guitar TAB & Techniques | J.S. Bach — Prelude in D minor, BWV 999 (GP5) | `Tacet Public Domain Guitar Corpus` | 2342 B | `744cdb6293ed` |
+| `134_sor_study_op35_no22_b_minor_tab.musicxml` | Guitar TAB & Techniques | F. Sor — Study in B minor, Op. 35 No. 22 | `Tacet Public Domain Guitar Corpus` | 38703 B | `4d723ea4dbc7` |
+| `135_sor_andante_op60_no1_tab.gp` | Guitar TAB & Techniques | F. Sor — Andante in C Major, Op. 60 No. 1 (GP7) | `Tacet Public Domain Guitar Corpus` | 1844 B | `6aeec4927983` |
+| `136_carcassi_estudio_op60_no3_a_major_tab.musicxml` | Guitar TAB & Techniques | M. Carcassi — Estudio in A Major, Op. 60 No. 3 | `Tacet Public Domain Guitar Corpus` | 24958 B | `68d61c01c306` |
+| `137_carcassi_estudio_op60_no7_a_minor_tab.gp5` | Guitar TAB & Techniques | M. Carcassi — Estudio in A minor, Op. 60 No. 7 (GP5) | `Tacet Public Domain Guitar Corpus` | 2307 B | `167c9ed76cfb` |
+| `138_giuliani_allegro_op50_no13_tab.musicxml` | Guitar TAB & Techniques | M. Giuliani — Allegro in A minor, Op. 50 No. 13 | `Tacet Public Domain Guitar Corpus` | 31895 B | `40a2f76d5af3` |
+| `139_aguado_lesson_a_minor_tab.gp` | Guitar TAB & Techniques | D. Aguado — Lesson in A minor w/ Chord Frames (GP7) | `Tacet Public Domain Guitar Corpus` | 1990 B | `439875df2a5b` |
+| `140_sanz_canarios_6_8_tab.gp5` | Guitar TAB & Techniques | G. Sanz — Canarios 6/8 (GP5) | `Tacet Public Domain Guitar Corpus` | 2066 B | `ff8ab3787aa8` |
+| `141_greensleeves_capo3_chord_frames.gp` | Guitar TAB & Techniques | Traditional — Greensleeves (Capo III & Diagrams, GP7) | `Tacet Public Domain Guitar Corpus` | 2376 B | `e1d0b245ad80` |
+| `142_drop_d_celtic_fingerstyle_tab.gp5` | Guitar TAB & Techniques | Drop-D Celtic Fingerstyle Air (GP5) | `Tacet CC0 Corpus` | 3594 B | `e9bcd63871ad` |
+| `143_dadgad_modal_air_tab.gp` | Guitar TAB & Techniques | DADGAD Modal Air w/ Harmonics & Slides (GP7) | `Tacet CC0 Corpus` | 1431 B | `096dbe3c04ca` |
+| `144_blues_bends_slides_lead_tab.gp5` | Guitar TAB & Techniques | 12-Bar Blues Bends & Slides Lead (GP5) | `Tacet CC0 Corpus` | 3635 B | `c9d76c1d505d` |
+| `145_palm_mute_harmonics_riff_tab.gp` | Guitar TAB & Techniques | Palm Mute & Harmonics Rock Riff (Drop-D, GP7) | `Tacet CC0 Corpus` | 2020 B | `96d22f7a5be3` |
+| `146_bach_cello_suite1_4str_bass_tab.musicxml` | Bass TAB & Percussion | J.S. Bach — Cello Suite No. 1 Prelude (4-String Bass TAB) | `Tacet Public Domain Guitar Corpus` | 41911 B | `f74827743cb8` |
+| `147_funk_slap_deadnote_4str_bass.gp5` | Bass TAB & Percussion | Funk Slap & Dead-Note 4-String Bass Groove (GP5) | `Tacet CC0 Corpus` | 2364 B | `076508f3dad2` |
+| `148_rock_pop_halftime_drum_kit.musicxml` | Bass TAB & Percussion | Rock/Pop Halftime Drum Kit Etude | `Tacet CC0 Corpus` | 42642 B | `5ffbefb70524` |
+| `149_jazz_swing_6_8_afro_drum_kit.gp5` | Bass TAB & Percussion | Jazz Ride & 6/8 Afro-Cuban Drum Kit (GP5) | `Tacet CC0 Corpus` | 2290 B | `d6fa515488b4` |
+| `150_funk_linear_ghost_drum_kit.gp` | Bass TAB & Percussion | Funk Linear & Ghost-Note Drum Kit (GP7) | `Tacet CC0 Corpus` | 3325 B | `f672dac4af2d` |
+| `151_full_band_lead_rhythm_bass_drums.gp` | Bass TAB & Percussion | Full 4-Piece Band (Lead + Rhythm + Bass + Drums, GP7) | `Tacet CC0 Corpus` | 4434 B | `9b0709a4fdb3` |
