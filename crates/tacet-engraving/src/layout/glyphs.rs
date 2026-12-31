@@ -1,10 +1,10 @@
 use smufl::Glyph;
 use tacet_ir::{ArticulationSet, Clef, DrumHeadStyle, EventId, KeySignature, TimeSignature};
 
-use crate::fonts::{smufl_metadata, time_sig_digit_glyph, EngravingMetrics};
+use crate::fonts::{smufl_glyph_bbox, smufl_metadata, time_sig_digit_glyph, EngravingMetrics};
 use crate::types::{ColorRole, DrawPrimitive, MusicFontTheme, PathCmdSp, PointSp, RectSp};
 
-use super::sizing::{staff_pos_to_y, STAFF_HEIGHT_SP, TAB_STAFF_HEIGHT_SP};
+use super::sizing::{staff_pos_to_y, STAFF_HEIGHT_SP, TAB_FRET_GLYPH_SCALE, TAB_STAFF_HEIGHT_SP};
 
 /// Builds a tapered cubic-Bézier ribbon for musical ties and slurs (thick at midpoint, pointed at tips).
 pub(crate) fn build_tapered_arc(
@@ -137,6 +137,84 @@ pub(super) fn draw_clef(
     });
 }
 
+pub(super) fn draw_guitar_octave_treble_clef(
+    primitives: &mut Vec<DrawPrimitive>,
+    x: f32,
+    staff_top_y: f32,
+    scale: f32,
+) {
+    primitives.push(DrawPrimitive::SmuflGlyph {
+        pos_sp: PointSp::new(x, staff_pos_to_y(staff_top_y, 2)),
+        glyph: Glyph::GClef8Vb,
+        codepoint: Glyph::GClef8Vb.codepoint(),
+        scale,
+        role: ColorRole::Ink,
+        event_id: None,
+    });
+}
+
+pub(super) fn fingering_digit_glyph(digit: u8) -> Glyph {
+    match digit {
+        0 => Glyph::Fingering0,
+        1 => Glyph::Fingering1,
+        2 => Glyph::Fingering2,
+        3 => Glyph::Fingering3,
+        4 => Glyph::Fingering4,
+        5 => Glyph::Fingering5,
+        6 => Glyph::Fingering6,
+        7 => Glyph::Fingering7,
+        8 => Glyph::Fingering8,
+        _ => Glyph::Fingering9,
+    }
+}
+
+/// Emits a guitar TAB fret numeral (`0..=29`) as pure SMuFL lining-figure glyphs
+/// (`Glyph::Fingering0..=Fingering9`), optically centered horizontally on `col_cx` and
+/// vertically on string line `sy` with `0.000 sp` drift across GPUI, SVG, PNG, and PDF.
+/// Returns the exact ink horizontal span `(ink_left, ink_right)` in `StaffSpaces`.
+pub(super) fn emit_tab_fret_numeral(
+    primitives: &mut Vec<DrawPrimitive>,
+    font_theme: MusicFontTheme,
+    fret: u8,
+    col_cx: f32,
+    sy: f32,
+    event_id: EventId,
+) -> (f32, f32) {
+    let fret_str = fret.to_string();
+    let mut digits: Vec<(Glyph, RectSp)> = Vec::with_capacity(fret_str.len());
+    for ch in fret_str.chars() {
+        let d = ch.to_digit(10).unwrap_or(0) as u8;
+        let glyph = fingering_digit_glyph(d);
+        let bb = smufl_glyph_bbox(
+            font_theme,
+            glyph.codepoint(),
+            PointSp::new(0.0, 0.0),
+            TAB_FRET_GLYPH_SCALE,
+        )
+        .unwrap_or(RectSp::new(0.0, -1.0, 0.65, 1.0));
+        digits.push((glyph, bb));
+    }
+    let gap = 0.12f32;
+    let total_w: f32 = digits.iter().map(|(_, bb)| bb.w).sum::<f32>()
+        + gap * (digits.len().saturating_sub(1) as f32);
+    let ink_l = col_cx - total_w * 0.5;
+    let mut cur_x = ink_l;
+    for (glyph, bb) in digits {
+        let gx = cur_x - bb.x;
+        let gy = sy - (bb.y + bb.h * 0.5);
+        primitives.push(DrawPrimitive::SmuflGlyph {
+            pos_sp: PointSp::new(gx, gy),
+            glyph,
+            codepoint: glyph.codepoint(),
+            scale: TAB_FRET_GLYPH_SCALE,
+            role: ColorRole::Ink,
+            event_id: Some(event_id),
+        });
+        cur_x += bb.w + gap;
+    }
+    (ink_l, ink_l + total_w)
+}
+
 pub(super) fn draw_key_signature(
     primitives: &mut Vec<DrawPrimitive>,
     key: KeySignature,
@@ -185,28 +263,31 @@ pub(super) fn draw_time_signature_for_clef(
     x: f32,
     staff_top_y: f32,
 ) {
-    let draw_number = |primitives: &mut Vec<DrawPrimitive>, val: u8, y: f32| {
-        let s = val.to_string();
+    let (scale, col_step, y_num, y_den) = if clef.is_tab() {
+        (1.28, 1.45, staff_top_y + 2.05, staff_top_y + 4.70)
+    } else {
+        (1.0, 1.15, staff_top_y + 1.0, staff_top_y + 3.0)
+    };
+    let num_s = ts.num.to_string();
+    let den_s = ts.den.to_string();
+    let max_cols = num_s.len().max(den_s.len());
+    let draw_number = |primitives: &mut Vec<DrawPrimitive>, s: &str, y: f32| {
+        let row_offset = (max_cols - s.len()) as f32 * col_step * 0.5;
         for (idx, ch) in s.chars().enumerate() {
             let d = ch.to_digit(10).unwrap_or(4) as u8;
             let glyph = time_sig_digit_glyph(d);
             primitives.push(DrawPrimitive::SmuflGlyph {
-                pos_sp: PointSp::new(x + (idx as f32) * 1.15, y),
+                pos_sp: PointSp::new(x + row_offset + (idx as f32) * col_step, y),
                 glyph,
                 codepoint: glyph.codepoint(),
-                scale: 1.0,
+                scale,
                 role: ColorRole::Ink,
                 event_id: None,
             });
         }
     };
-    let (y_num, y_den) = if clef.is_tab() {
-        (staff_top_y + 2.15, staff_top_y + 4.60)
-    } else {
-        (staff_top_y + 1.0, staff_top_y + 3.0)
-    };
-    draw_number(primitives, ts.num, y_num);
-    draw_number(primitives, ts.den, y_den);
+    draw_number(primitives, &num_s, y_num);
+    draw_number(primitives, &den_s, y_den);
 }
 
 pub(super) fn drum_notehead_glyph(style: DrumHeadStyle, base_denom: u32) -> Glyph {

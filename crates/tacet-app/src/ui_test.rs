@@ -3295,6 +3295,53 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                 }
                 assert_systems_fit_inside_paper(&studio, window, cx, "stage27a-guitar-tab-edited");
 
+                // 27A-dual: Directly switch the Clef::Tab Guitar TAB tab into Staff+TAB dual view
+                // and verify both GClef8Vb + 6-string TAB clef render cleanly with live CoreText audit.
+                studio.update(cx, |s, cx| {
+                    s.execute_palette_command("view_staff_tab", window, cx);
+                });
+                assert_cond(
+                    studio.read(cx).notation_view == tacet_engraving::NotationViewMode::StaffTab,
+                    "stage 27A palette 'view_staff_tab' on Clef::Tab must activate StaffTab dual view",
+                );
+                {
+                    let vp_w: f32 = window.viewport_size().width.into();
+                    let eng = studio.update(cx, |s, _| s.ensure_engraved(vp_w));
+                    let has_g8vb = eng.systems[0].primitives.iter().any(|p| {
+                        matches!(
+                            p,
+                            tacet_engraving::DrawPrimitive::SmuflGlyph {
+                                codepoint: '\u{E052}', // SMuFL gClef8vb
+                                ..
+                            }
+                        )
+                    });
+                    let has_tab_clef = eng.systems[0].primitives.iter().any(|p| {
+                        matches!(
+                            p,
+                            tacet_engraving::DrawPrimitive::SmuflGlyph {
+                                codepoint: '\u{E06D}', // SMuFL 6stringTabClef
+                                ..
+                            }
+                        )
+                    });
+                    assert_cond(
+                        has_g8vb && has_tab_clef,
+                        format!(
+                            "stage 27A StaffTab on Clef::Tab must render both GClef8Vb ({has_g8vb}) and 6-string TAB clef ({has_tab_clef})"
+                        ),
+                    );
+                }
+                assert_systems_fit_inside_paper(
+                    &studio,
+                    window,
+                    cx,
+                    "stage27a-guitar-tab-staff-tab",
+                );
+                studio.update(cx, |s, cx| {
+                    s.execute_palette_command("view_staff", window, cx);
+                });
+
                 // 27B: Synchronized Staff + Guitar TAB Dual View + lower TAB HitTarget click
                 studio.update(cx, |s, cx| {
                     s.load_preset(SamplePreset::AutumnLeaves, window, cx);

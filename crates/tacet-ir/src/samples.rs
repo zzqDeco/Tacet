@@ -320,16 +320,17 @@ impl ScoreDocument {
     }
 
     /// Sample 4: 8-measure 6-String Acoustic Guitar Tablature ("Spanish Romance Study (TAB)")
-    /// in E minor / G major (`3/4`, `Clef::Tab`, Nylon Guitar GM 24) showcasing explicit string/fret
-    /// fingerings across all 6 strings, beamed eighth-note arpeggios, multi-string chords, and ties.
+    /// in E minor / G major (`9/8`, `Clef::Tab`, Nylon Guitar GM 24) showcasing explicit string/fret
+    /// fingerings across all 6 strings, compound `[3+3+3]` beamed eighth-note arpeggios, multi-string
+    /// chords, and per-string ties across a system break.
     pub fn sample_acoustic_guitar_tab() -> Self {
         let key = KeySignature::new(1); // G major / E minor
         let mut doc = ScoreDocument::new(ScoreMetadata {
             title: "Spanish Romance Study (TAB)".to_owned(),
             composer: "Tacet Guitar Workshop".to_owned(),
             initial_key: key,
-            initial_time: TimeSignature::new(3, 4),
-            initial_tempo_bpm: 104,
+            initial_time: TimeSignature::new(9, 8),
+            initial_tempo_bpm: 132,
         });
         let part = doc.add_part("guitar", "Acoustic Guitar", Clef::Tab);
         doc.parts[part].gm_program = Some(24); // Acoustic Guitar (nylon)
@@ -339,7 +340,9 @@ impl ScoreDocument {
             NoteData::with_fret(fp.pitch_in_key(key), s, f, tie)
         };
         let make_ev = |notes: Vec<NoteData>, denom: u32, dots: u8, tie: bool| -> TimedEvent {
-            let kind = if notes.len() == 1 {
+            let kind = if notes.is_empty() {
+                EventKind::Rest
+            } else if notes.len() == 1 {
                 EventKind::Note(notes[0])
             } else {
                 EventKind::Chord(notes)
@@ -361,10 +364,10 @@ impl ScoreDocument {
             ev
         };
 
-        // 8 bars of 3/4 (6 eighth notes per bar or chordal cadence).
+        // 8 bars of authentic 9/8 (`[3 + 3 + 3]` beamed eighth arpeggios + tied 6-string Em cadence).
         type BarSpec = (&'static str, Vec<(Vec<(u8, u8)>, u32, u8, bool)>);
         let bars: Vec<BarSpec> = vec![
-            // M1: Em — bass E2 (6:0) + high B4 (1:7), arpeggiating strings 2 & 3
+            // M1: Em — bass E2 (6:0) + high B4 (1:7), arpeggiating strings 1-2-3 in 9/8
             (
                 "Em",
                 vec![
@@ -374,91 +377,116 @@ impl ScoreDocument {
                     (vec![(1, 7)], 8, 0, false),
                     (vec![(2, 0)], 8, 0, false),
                     (vec![(3, 0)], 8, 0, false),
+                    (vec![(1, 7)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
                 ],
             ),
-            // M2: Em — descending melody 1:7 -> 1:5 -> 1:3
+            // M2: Em — descending melody 1:7 -> 1:5 -> 1:3 on compound beats 1, 2, 3
             (
                 "Em",
                 vec![
                     (vec![(6, 0), (1, 7)], 8, 0, false),
                     (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
                     (vec![(1, 5)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
                     (vec![(3, 0)], 8, 0, false),
                     (vec![(1, 3)], 8, 0, false),
                     (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
                 ],
             ),
-            // M3: Em -> B7 lead-in (1:3 -> 1:2 -> 1:0)
+            // M3: Em — descending 1:3 -> 1:2 -> 1:0
             (
                 "Em",
                 vec![
                     (vec![(6, 0), (1, 3)], 8, 0, false),
                     (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
                     (vec![(1, 2)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
                     (vec![(3, 0)], 8, 0, false),
                     (vec![(1, 0)], 8, 0, false),
                     (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
                 ],
             ),
-            // M4: Em climbing up to 12th fret harmonic/high E5 (double-digit fret test!)
+            // M4: Em — climbing 1:0 -> 1:3 -> 1:7
             (
                 "Em",
                 vec![
                     (vec![(6, 0), (1, 0)], 8, 0, false),
                     (vec![(2, 0)], 8, 0, false),
-                    (vec![(1, 7)], 8, 0, false),
                     (vec![(3, 0)], 8, 0, false),
-                    (vec![(1, 12)], 8, 0, false),
+                    (vec![(1, 3)], 8, 0, false),
                     (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
+                    (vec![(1, 7)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
                 ],
             ),
-            // M5: Am — bass A2 (5:0) + high C5 (1:8) -> B4 (1:7) -> A4 (1:5)
+            // M5: Em — high 12th-fret climax 1:12 -> 1:10 -> 1:8 (double-digit frets)
+            (
+                "Em",
+                vec![
+                    (vec![(6, 0), (1, 12)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
+                    (vec![(1, 10)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
+                    (vec![(1, 8)], 8, 0, false),
+                    (vec![(2, 0)], 8, 0, false),
+                    (vec![(3, 0)], 8, 0, false),
+                ],
+            ),
+            // M6: Am — barre V position 5:0 + 1:8 -> 1:7 -> 1:5
             (
                 "Am",
                 vec![
                     (vec![(5, 0), (1, 8)], 8, 0, false),
                     (vec![(2, 5)], 8, 0, false),
+                    (vec![(3, 5)], 8, 0, false),
                     (vec![(1, 7)], 8, 0, false),
+                    (vec![(2, 5)], 8, 0, false),
                     (vec![(3, 5)], 8, 0, false),
                     (vec![(1, 5)], 8, 0, false),
                     (vec![(2, 5)], 8, 0, false),
+                    (vec![(3, 5)], 8, 0, false),
                 ],
             ),
-            // M6: B7 — bass B2 (5:2) + D#3 (4:1) + F#4 (1:2) -> A4 (1:5) -> G4 (1:3)
+            // M7: B7 arpeggio (6/8) -> tied 6-string Em dotted-quarter chord (3/8) = 9/8
             (
                 "B7",
                 vec![
                     (vec![(5, 2), (4, 1), (1, 2)], 8, 0, false),
                     (vec![(2, 0)], 8, 0, false),
-                    (vec![(1, 5)], 8, 0, false),
                     (vec![(3, 2)], 8, 0, false),
-                    (vec![(1, 3)], 8, 0, false),
+                    (vec![(1, 5)], 8, 0, false),
                     (vec![(2, 0)], 8, 0, false),
-                ],
-            ),
-            // M7: G -> C -> Em pickup chord tied cleanly into M8 Em resolution!
-            (
-                "G",
-                vec![
-                    (vec![(6, 3), (3, 0), (2, 0), (1, 3)], 4, 0, false),
-                    (vec![(5, 3), (4, 2), (2, 1), (1, 0)], 4, 0, false),
+                    (vec![(3, 2)], 8, 0, false),
                     (
                         vec![(6, 0), (5, 2), (4, 2), (3, 0), (2, 0), (1, 0)],
                         4,
-                        0,
+                        1,
                         true,
                     ),
                 ],
             ),
-            // M8: Em final full 6-string guitar voicing (dotted half)
+            // M8: Tied 6-string Em arrival (dotted half = 6/8) + dotted-quarter rest (3/8) = 9/8
             (
                 "Em",
-                vec![(
-                    vec![(6, 0), (5, 2), (4, 2), (3, 0), (2, 0), (1, 0)],
-                    2,
-                    1,
-                    false,
-                )],
+                vec![
+                    (
+                        vec![(6, 0), (5, 2), (4, 2), (3, 0), (2, 0), (1, 0)],
+                        2,
+                        1,
+                        false,
+                    ),
+                    (vec![], 4, 1, false),
+                ],
             ),
         ];
 

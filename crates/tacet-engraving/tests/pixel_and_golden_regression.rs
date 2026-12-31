@@ -410,6 +410,8 @@ fn audit_staff_system_pixel_layers(
     let mut accidentals: Vec<&DrawPrimitive> = Vec::new();
     let mut articulations: Vec<&DrawPrimitive> = Vec::new();
     let mut noteheads_and_curves: Vec<&DrawPrimitive> = Vec::new();
+    let mut tab_fret_items: Vec<(i32, i32, &DrawPrimitive)> = Vec::new();
+    let mut non_digit_tab_ink: Vec<&DrawPrimitive> = Vec::new();
 
     for prim in &sys.primitives {
         match prim {
@@ -421,6 +423,7 @@ fn audit_staff_system_pixel_layers(
                 ));
             }
             DrawPrimitive::Rect { rect_sp, role, .. } => {
+                non_digit_tab_ink.push(prim);
                 // Exclude grand-staff inter-part vertical barlines (`h > 6.5`) from text-vs-ink checks,
                 // matching the geometric auditor's cross-staff allowance for centered RH dynamics/lyrics.
                 if !(*role == ColorRole::Ink && rect_sp.w < 0.35 && rect_sp.h > 6.5) {
@@ -430,10 +433,27 @@ fn audit_staff_system_pixel_layers(
             DrawPrimitive::FilledPath { .. } => {
                 staff_notation_ink.push(prim);
                 noteheads_and_curves.push(prim);
+                non_digit_tab_ink.push(prim);
             }
-            DrawPrimitive::SmuflGlyph { glyph, .. } => {
+            DrawPrimitive::SmuflGlyph { glyph, pos_sp, .. } => {
                 staff_notation_ink.push(prim);
                 match glyph {
+                    Glyph::Fingering0
+                    | Glyph::Fingering1
+                    | Glyph::Fingering2
+                    | Glyph::Fingering3
+                    | Glyph::Fingering4
+                    | Glyph::Fingering5
+                    | Glyph::Fingering6
+                    | Glyph::Fingering7
+                    | Glyph::Fingering8
+                    | Glyph::Fingering9 => {
+                        tab_fret_items.push((
+                            (pos_sp.y * 4.0).round() as i32,
+                            (pos_sp.x * 20.0).round() as i32,
+                            prim,
+                        ));
+                    }
                     Glyph::NoteheadBlack
                     | Glyph::NoteheadHalf
                     | Glyph::NoteheadWhole
@@ -448,6 +468,7 @@ fn audit_staff_system_pixel_layers(
                     | Glyph::NoteheadDiamondWhole => {
                         noteheads.push(prim);
                         noteheads_and_curves.push(prim);
+                        non_digit_tab_ink.push(prim);
                     }
                     Glyph::AccidentalSharp
                     | Glyph::AccidentalFlat
@@ -455,6 +476,7 @@ fn audit_staff_system_pixel_layers(
                     | Glyph::AccidentalDoubleSharp
                     | Glyph::AccidentalDoubleFlat => {
                         accidentals.push(prim);
+                        non_digit_tab_ink.push(prim);
                     }
                     Glyph::FermataAbove
                     | Glyph::ArticStaccatoAbove
@@ -464,8 +486,11 @@ fn audit_staff_system_pixel_layers(
                     | Glyph::ArticTenutoAbove
                     | Glyph::ArticTenutoBelow => {
                         articulations.push(prim);
+                        non_digit_tab_ink.push(prim);
                     }
-                    _ => {}
+                    _ => {
+                        non_digit_tab_ink.push(prim);
+                    }
                 }
             }
         }
@@ -479,6 +504,19 @@ fn audit_staff_system_pixel_layers(
             even_text.push(p);
         } else {
             odd_text.push(p);
+        }
+    }
+
+    tab_fret_items.sort_by_key(|(yb, xb, _)| (*yb, *xb));
+    let mut all_tab_frets = Vec::with_capacity(tab_fret_items.len());
+    let mut even_tab_frets = Vec::new();
+    let mut odd_tab_frets = Vec::new();
+    for (idx, (_, _, p)) in tab_fret_items.into_iter().enumerate() {
+        all_tab_frets.push(p);
+        if idx % 2 == 0 {
+            even_tab_frets.push(p);
+        } else {
+            odd_tab_frets.push(p);
         }
     }
 
@@ -541,6 +579,30 @@ fn audit_staff_system_pixel_layers(
         "NoteheadsAndCurves",
         &pm_nhc,
     );
+    if !all_tab_frets.is_empty() {
+        let pm_tab_all = raster(&all_tab_frets);
+        let pm_tab_other = raster(&non_digit_tab_ink);
+        let pm_tab_even = raster(&even_tab_frets);
+        let pm_tab_odd = raster(&odd_tab_frets);
+        assert_disjoint_pixmap_pair(
+            name,
+            sys.system_idx,
+            px_per_sp,
+            "TabFretDigits",
+            &pm_tab_all,
+            "NonDigitTabInk",
+            &pm_tab_other,
+        );
+        assert_disjoint_pixmap_pair(
+            name,
+            sys.system_idx,
+            px_per_sp,
+            "EvenTabFretDigits",
+            &pm_tab_even,
+            "OddTabFretDigits",
+            &pm_tab_odd,
+        );
+    }
 }
 
 /// Verifies every `HitTarget::Note` in the rendered full SVG bitmap contains crisp, non-blank,
@@ -1145,7 +1207,6 @@ fn jianpu_and_dual_golden_png_ssim_and_pixel_regression() {
     let transposing = build_transposing_ensemble_fixture();
     let multirest = build_transposing_multirest_fixture();
     let guitar_tab = ScoreDocument::sample_acoustic_guitar_tab();
-    let guitar_staff_tab = make_guitar_staff_tab_fixture();
     let drum_groove = ScoreDocument::sample_drum_kit_groove();
 
     let cases: [(&Path, &str, &ScoreDocument, EngraveOptions, f32); 10] = [
@@ -1232,7 +1293,7 @@ fn jianpu_and_dual_golden_png_ssim_and_pixel_regression() {
         (
             golden_staff_dir.as_path(),
             "staff_tab_dual_romance_bravura",
-            &guitar_staff_tab,
+            &guitar_tab,
             EngraveOptions {
                 view_mode: NotationViewMode::StaffTab,
                 collapse_multimeasure_rests: false,
@@ -1324,23 +1385,233 @@ fn jianpu_and_dual_golden_png_ssim_and_pixel_regression() {
     }
 }
 
-fn make_guitar_staff_tab_fixture() -> ScoreDocument {
-    let mut doc = ScoreDocument::sample_acoustic_guitar_tab();
-    doc.meta.title = "Spanish Romance Study (Staff + TAB)".to_owned();
-    doc.parts[0].initial_clef = Clef::Treble;
-    // Standard classical guitar treble notation is written 1 octave higher than sounding pitch (-12 semitones).
-    doc.parts[0].transposition_semitones = -12;
-    for ev in doc.events.values_mut() {
-        match &mut ev.kind {
-            EventKind::Rest => {}
-            EventKind::Note(n) => n.pitch = n.pitch.transpose_octaves(1),
-            EventKind::Chord(notes) => {
-                for n in notes {
-                    n.pitch = n.pitch.transpose_octaves(1);
-                }
-            }
-        }
+/// Comprehensive Guitar TAB stress fixture covering all 6 strings, 1- & 2-digit frets (`0..24`),
+/// whole/half/dotted-half/quarter/dotted-quarter/unbeamed-8th/dotted-8th/16th/beamed-8th & 16th,
+/// rests, a 6-string tied chord across a system break, same-string & cross-string slurs, dynamics,
+/// lyrics, chords, repeats + 1st/2nd voltas, and a mid-system time signature change (`4/4 -> 6/8`).
+fn build_guitar_tab_torture_fixture() -> ScoreDocument {
+    let key = KeySignature::new(1); // E minor / G major
+    let mut doc = ScoreDocument::new(ScoreMetadata {
+        title: "Guitar TAB Torture & Edge-Case Suite".to_owned(),
+        composer: "Tacet Visual QA".to_owned(),
+        initial_key: key,
+        initial_time: TimeSignature::new(4, 4),
+        initial_tempo_bpm: 112,
+    });
+    let p = doc.add_part("gtr", "Acoustic Guitar", Clef::Tab);
+    doc.parts[p].gm_program = Some(24);
+    for _ in 0..8 {
+        doc.alloc_measure(p);
     }
+
+    let fn_note = |s: u8, f: u8, tie: bool| -> NoteData {
+        let fp = tacet_ir::FretPosition::new(s, f);
+        NoteData::with_fret(fp.pitch_in_key(key), s, f, tie)
+    };
+    let mk_ev = |pairs: &[(u8, u8)],
+                 denom: u32,
+                 dots: u8,
+                 tie: bool,
+                 slur: SlurRole,
+                 dyn_m: Option<DynamicMark>|
+     -> TimedEvent {
+        let notes: Vec<NoteData> = pairs.iter().map(|&(s, f)| fn_note(s, f, tie)).collect();
+        let kind = if notes.is_empty() {
+            EventKind::Rest
+        } else if notes.len() == 1 {
+            EventKind::Note(notes[0])
+        } else {
+            EventKind::Chord(notes)
+        };
+        let mut ev = TimedEvent {
+            duration: tacet_ir::duration_from_denom_and_dots(denom, dots),
+            dots,
+            kind,
+            articulations: ArticulationSet::empty(),
+            ornaments: OrnamentSet::empty(),
+            grace_notes: Vec::new(),
+            dynamic: dyn_m,
+            tie_to_next: false,
+            slur,
+        };
+        if tie {
+            ev.set_all_ties(true);
+        }
+        ev
+    };
+
+    // M1: Repeat start, chords, unbeamed dotted-8th + 16th + quarter rest + half note (bottom-aligned stem)
+    doc.parts[p].measures[0].repeat.start = true;
+    doc.parts[p].measures[0].chords = vec![tacet_ir::AnchoredChordSymbol {
+        beat_offset: Ratio::new(0, 1),
+        text: "Em".to_owned(),
+    }];
+    doc.push_event(
+        p,
+        0,
+        0,
+        mk_ev(
+            &[(6, 0)],
+            8,
+            1,
+            false,
+            SlurRole::None,
+            Some(DynamicMark::MP),
+        ),
+    );
+    doc.push_event(
+        p,
+        0,
+        0,
+        mk_ev(&[(5, 2)], 16, 0, false, SlurRole::None, None),
+    );
+    doc.push_event(p, 0, 0, TimedEvent::rest(4, 0));
+    doc.push_event(
+        p,
+        0,
+        0,
+        mk_ev(&[(4, 2), (3, 0)], 2, 0, false, SlurRole::None, None),
+    );
+    doc.parts[p].measures[0].lyrics = vec![
+        LyricToken::new(0, "Al", true, 1),
+        LyricToken::new(3, "ways", false, 1),
+    ];
+
+    // M2: Same-string hammer-on slur (1:5 -> 1:7), double-digit frets (1:12, 1:15, 1:19, 1:24), beamed 16ths
+    doc.parts[p].measures[1].chords = vec![tacet_ir::AnchoredChordSymbol {
+        beat_offset: Ratio::new(0, 1),
+        text: "Am7".to_owned(),
+    }];
+    doc.push_event(
+        p,
+        1,
+        0,
+        mk_ev(&[(1, 5)], 8, 0, false, SlurRole::Start, None),
+    );
+    doc.push_event(p, 1, 0, mk_ev(&[(1, 7)], 8, 0, false, SlurRole::End, None));
+    doc.push_event(
+        p,
+        1,
+        0,
+        mk_ev(&[(1, 12)], 16, 0, false, SlurRole::None, None),
+    );
+    doc.push_event(
+        p,
+        1,
+        0,
+        mk_ev(&[(2, 15)], 16, 0, false, SlurRole::None, None),
+    );
+    doc.push_event(
+        p,
+        1,
+        0,
+        mk_ev(&[(1, 19)], 16, 0, false, SlurRole::None, None),
+    );
+    doc.push_event(
+        p,
+        1,
+        0,
+        mk_ev(&[(1, 24)], 16, 0, false, SlurRole::None, None),
+    );
+    // Cross-string slur (3:10 -> 1:12) on quarters
+    doc.push_event(
+        p,
+        1,
+        0,
+        mk_ev(&[(3, 10)], 4, 0, false, SlurRole::Start, None),
+    );
+    doc.push_event(p, 1, 0, mk_ev(&[(1, 12)], 4, 0, false, SlurRole::End, None));
+
+    // M3: Volta 1 + repeat end, unbeamed 8th + 8th rest + dotted quarter + unbeamed 8th + quarter
+    doc.parts[p].measures[2].repeat = MeasureRepeat {
+        start: false,
+        end: true,
+        volta: Some(1),
+    };
+    doc.parts[p].measures[2].chords = vec![tacet_ir::AnchoredChordSymbol {
+        beat_offset: Ratio::new(0, 1),
+        text: "B7".to_owned(),
+    }];
+    doc.push_event(
+        p,
+        2,
+        0,
+        mk_ev(
+            &[(5, 2)],
+            8,
+            0,
+            false,
+            SlurRole::None,
+            Some(DynamicMark::MF),
+        ),
+    );
+    doc.push_event(p, 2, 0, TimedEvent::rest(8, 0));
+    doc.push_event(
+        p,
+        2,
+        0,
+        mk_ev(&[(4, 1), (3, 2)], 4, 1, false, SlurRole::None, None),
+    );
+    doc.push_event(p, 2, 0, mk_ev(&[(2, 0)], 8, 0, false, SlurRole::None, None));
+    doc.push_event(p, 2, 0, mk_ev(&[(1, 2)], 4, 0, false, SlurRole::None, None));
+
+    // M4: Volta 2 + whole note (1/1, stemless)
+    doc.parts[p].measures[3].repeat = MeasureRepeat {
+        start: false,
+        end: false,
+        volta: Some(2),
+    };
+    doc.push_event(
+        p,
+        3,
+        0,
+        mk_ev(
+            &[(6, 0), (3, 0), (2, 0), (1, 0)],
+            1,
+            0,
+            false,
+            SlurRole::None,
+            None,
+        ),
+    );
+
+    // M5: Mid-system time change to 6/8 with [3+3] compound beaming
+    doc.parts[p].measures[4].attributes_change = Some(MeasureAttributes {
+        clef: None,
+        key: None,
+        time: Some(TimeSignature::new(6, 8)),
+        tempo_bpm: None,
+    });
+    doc.parts[p].measures[4].chords = vec![tacet_ir::AnchoredChordSymbol {
+        beat_offset: Ratio::new(0, 1),
+        text: "Cmaj7".to_owned(),
+    }];
+    for (s, f) in [(5, 3), (4, 2), (3, 0), (2, 0), (1, 0), (2, 0)] {
+        doc.push_event(p, 4, 0, mk_ev(&[(s, f)], 8, 0, false, SlurRole::None, None));
+    }
+
+    // M6: 6-string tied Em chord on beat 2 crossing into M7 (cross-barline or cross-system!)
+    let em6 = [(6, 0), (5, 2), (4, 2), (3, 0), (2, 0), (1, 0)];
+    doc.push_event(
+        p,
+        5,
+        0,
+        mk_ev(&[(6, 3), (1, 3)], 4, 1, false, SlurRole::None, None),
+    );
+    doc.push_event(p, 5, 0, mk_ev(&em6, 4, 1, true, SlurRole::None, None));
+
+    // M7: Tied 6-string Em arrival + re-tied 6-string Em chord so BOTH M6->M7 and M7->M8 have 6-string ties!
+    doc.push_event(p, 6, 0, mk_ev(&em6, 4, 1, false, SlurRole::None, None));
+    doc.push_event(p, 6, 0, mk_ev(&em6, 4, 1, true, SlurRole::None, None));
+
+    // M8: Final 6-string tied Em dotted half (6/8)
+    doc.push_event(
+        p,
+        7,
+        0,
+        mk_ev(&em6, 2, 1, false, SlurRole::None, Some(DynamicMark::FF)),
+    );
+
     doc
 }
 
@@ -1446,19 +1717,234 @@ fn guitar_tab_staff_tab_and_percussion_pixel_aesthetics_zero_collision() {
     let opt = deterministic_usvg_options();
 
     let guitar_tab = ScoreDocument::sample_acoustic_guitar_tab();
-    let guitar_staff_tab = make_guitar_staff_tab_fixture();
+    let guitar_torture = build_guitar_tab_torture_fixture();
+    let minuet = ScoreDocument::sample_minuet_two_part();
     let drum_groove = ScoreDocument::sample_drum_kit_groove();
     let rock_quartet = build_rock_quartet_fixture();
+    let compound_6_8 = build_compound_6_8_fixture();
 
-    let cases: [(&str, &ScoreDocument, NotationViewMode); 4] = [
+    let count_beam_quads_in_x = |sys: &EngravedSystem, x0: f32, x1: f32| -> usize {
+        sys.primitives
+            .iter()
+            .filter(|pr| {
+                if let DrawPrimitive::FilledPath {
+                    commands,
+                    role: ColorRole::Ink,
+                    ..
+                } = pr
+                {
+                    if commands.len() == 5
+                        && matches!(commands[0], PathCmdSp::MoveTo(_))
+                        && matches!(commands[1], PathCmdSp::LineTo(_))
+                        && matches!(commands[2], PathCmdSp::LineTo(_))
+                        && matches!(commands[3], PathCmdSp::LineTo(_))
+                        && matches!(commands[4], PathCmdSp::Close)
+                    {
+                        if let (PathCmdSp::MoveTo(p0), PathCmdSp::LineTo(p1)) =
+                            (commands[0], commands[1])
+                        {
+                            return p0.x >= x0 - 0.5
+                                && p1.x <= x1 + 0.5
+                                && (p1.x - p0.x).abs() > 1.2;
+                        }
+                    }
+                }
+                false
+            })
+            .count()
+    };
+
+    // Compound beaming invariants: 6/8 M1 must have >= 2 beamed groups ([3+3]);
+    // authentic 9/8 Spanish Romance M1 must have >= 3 beamed groups ([3+3+3]).
+    let eng_6_8 = engrave_score_with_view(
+        &compound_6_8,
+        MusicFontTheme::Bravura,
+        78.0,
+        NotationViewMode::Staff,
+    );
+    let m0_6_8 = eng_6_8.systems[0]
+        .measure_frame(0, 0)
+        .expect("6/8 M1 frame");
+    let beams_6_8 = count_beam_quads_in_x(
+        &eng_6_8.systems[0],
+        m0_6_8.bounds_sp.x,
+        m0_6_8.bounds_sp.x + m0_6_8.bounds_sp.w,
+    );
+    assert!(
+        beams_6_8 >= 2,
+        "compound 6/8 M1 must group 6 eighth notes into >= 2 beams ([3+3]), got {beams_6_8}"
+    );
+
+    let eng_rom_tab = engrave_score_with_view(
+        &guitar_tab,
+        MusicFontTheme::Bravura,
+        88.0,
+        NotationViewMode::Staff,
+    );
+    let m0_rom = eng_rom_tab.systems[0]
+        .measure_frame(0, 0)
+        .expect("Romance M1 frame");
+    let beams_rom = count_beam_quads_in_x(
+        &eng_rom_tab.systems[0],
+        m0_rom.bounds_sp.x,
+        m0_rom.bounds_sp.x + m0_rom.bounds_sp.w,
+    );
+    assert!(
+        beams_rom >= 3,
+        "authentic 9/8 Spanish Romance M1 must group 9 eighth notes into >= 3 beams ([3+3+3]), got {beams_rom}"
+    );
+
+    // Native Clef::Tab in StaffTab dual view must render GClef8Vb + 6-string TAB clef + key signature.
+    let eng_rom_dual = engrave_score_with_view(
+        &guitar_tab,
+        MusicFontTheme::Bravura,
+        88.0,
+        NotationViewMode::StaffTab,
+    );
+    assert!(
+        eng_rom_dual.systems[0].primitives.iter().any(|p| matches!(
+            p,
+            DrawPrimitive::SmuflGlyph {
+                glyph: Glyph::GClef8Vb,
+                ..
+            }
+        )),
+        "Clef::Tab in StaffTab must render octave-down treble clef (GClef8Vb)"
+    );
+    assert!(
+        eng_rom_dual.systems[0].primitives.iter().any(|p| matches!(
+            p,
+            DrawPrimitive::SmuflGlyph {
+                glyph: Glyph::_6StringTabClef,
+                ..
+            }
+        )),
+        "Clef::Tab in StaffTab must render synchronized 6-string TAB strip"
+    );
+    assert!(
+        eng_rom_dual.systems[0].primitives.iter().any(|p| matches!(
+            p,
+            DrawPrimitive::SmuflGlyph {
+                glyph: Glyph::AccidentalSharp,
+                ..
+            }
+        )),
+        "E minor / G major guitar TAB in StaffTab must render key signature sharp on upper 5-line staff"
+    );
+
+    // Cross-system 6-string tie completeness: at a width that splits M6->M7 or M7->M8 across systems,
+    // verify >= 6 outgoing tie arcs at end of the outgoing system AND >= 6 incoming tie arcs on arrival.
+    let count_tie_arcs = |sys: &EngravedSystem| -> usize {
+        sys.primitives
+            .iter()
+            .filter(|pr| {
+                matches!(
+                    pr,
+                    DrawPrimitive::FilledPath {
+                        commands,
+                        role: ColorRole::Ink,
+                        ..
+                    } if commands.len() == 4
+                        && commands
+                            .iter()
+                            .filter(|c| matches!(c, PathCmdSp::CubicTo { .. }))
+                            .count()
+                            == 2
+                )
+            })
+            .count()
+    };
+    let eng_torture_split = engrave_score_with_view(
+        &guitar_torture,
+        MusicFontTheme::Bravura,
+        74.0,
+        NotationViewMode::Staff,
+    );
+    assert!(
+        eng_torture_split.systems.len() >= 2,
+        "guitar torture fixture at 74sp should break into >= 2 systems"
+    );
+    // Find a system boundary between M6->M7 (bar 5->6) or M7->M8 (bar 6->7) — or force one on Romance!
+    let rom_split = engrave_score_with_view(
+        &guitar_tab,
+        MusicFontTheme::Bravura,
+        88.0,
+        NotationViewMode::Staff,
+    );
+    let m7_sys_idx = rom_split
+        .systems
+        .iter()
+        .position(|s| s.measure_range.contains(&6))
+        .expect("M7 system");
+    let m8_sys_idx = rom_split
+        .systems
+        .iter()
+        .position(|s| s.measure_range.contains(&7))
+        .expect("M8 system");
+    if m7_sys_idx != m8_sys_idx {
+        let out_arcs = count_tie_arcs(&rom_split.systems[m7_sys_idx]);
+        let in_arcs = count_tie_arcs(&rom_split.systems[m8_sys_idx]);
+        assert!(
+            out_arcs >= 6 && in_arcs >= 6,
+            "6-string tied chord across system break must emit >= 6 outgoing ({out_arcs}) and >= 6 incoming ({in_arcs}) per-string corridor tie arcs"
+        );
+    } else {
+        let arcs = count_tie_arcs(&rom_split.systems[m7_sys_idx]);
+        assert!(
+            arcs >= 6,
+            "6-string tied chord must emit >= 6 distinct per-string corridor tie arcs, got {arcs}"
+        );
+    }
+    // Also guarantee a forced cross-system 6-string tie check on guitar_torture (M6->M7 & M7->M8 both tied).
+    let mut verified_cross_system_6_ties = false;
+    for w_sp in [60.0f32, 68.0, 74.0, 80.0, 88.0] {
+        let eng = engrave_score_with_view(
+            &guitar_torture,
+            MusicFontTheme::Bravura,
+            w_sp,
+            NotationViewMode::Staff,
+        );
+        for pair in eng.systems.windows(2) {
+            let last_m = pair[0].measure_range.end.saturating_sub(1);
+            if last_m == 5 || last_m == 6 {
+                let out_arcs = count_tie_arcs(&pair[0]);
+                let in_arcs = count_tie_arcs(&pair[1]);
+                assert!(
+                    out_arcs >= 6 && in_arcs >= 6,
+                    "guitar_torture (width {w_sp}sp) 6-string tie across M{}->M{} must emit >= 6 outgoing ({out_arcs}) and >= 6 incoming ({in_arcs}) tie arcs",
+                    last_m + 1,
+                    last_m + 2
+                );
+                verified_cross_system_6_ties = true;
+            }
+        }
+    }
+    assert!(
+        verified_cross_system_6_ties,
+        "must verify at least one cross-system 6-string tie split on guitar_torture"
+    );
+
+    let cases: [(&str, &ScoreDocument, NotationViewMode); 8] = [
         ("guitar-tab", &guitar_tab, NotationViewMode::Staff),
+        ("guitar-staff-tab", &guitar_tab, NotationViewMode::StaffTab),
         (
-            "guitar-staff-tab",
-            &guitar_staff_tab,
+            "guitar-torture-tab",
+            &guitar_torture,
+            NotationViewMode::Staff,
+        ),
+        (
+            "guitar-torture-staff-tab",
+            &guitar_torture,
             NotationViewMode::StaffTab,
         ),
+        ("minuet-staff-tab", &minuet, NotationViewMode::StaffTab),
         ("drum-groove", &drum_groove, NotationViewMode::Staff),
         ("rock-quartet", &rock_quartet, NotationViewMode::Staff),
+        (
+            "rock-quartet-staff-tab",
+            &rock_quartet,
+            NotationViewMode::StaffTab,
+        ),
     ];
 
     for theme in [MusicFontTheme::Bravura, MusicFontTheme::Petaluma] {
