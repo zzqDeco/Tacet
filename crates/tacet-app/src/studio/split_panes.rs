@@ -6,19 +6,20 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    canvas, div, point, prelude::*, px, AnyElement, Bounds, Context, CursorStyle, ExternalPaths,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Window,
+    canvas, div, point, prelude::*, px, AnyElement, Bounds, Context, ExternalPaths, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Window,
 };
 use serde::{Deserialize, Serialize};
 use tacet_audio::PlaybackSnapshot;
 use tacet_i18n::bundle;
+use tacet_ui::{ChromeMetrics, SplitDivider, StyledRadiusExt, StyledTypographyExt};
 
 use crate::score_canvas::ScoreSystemElement;
 use crate::studio::actions::{AuthoringMode, HeaderEditField};
 use crate::studio::canvas_input;
 use crate::studio::TacetStudio;
 use crate::tab::EditorTab;
-use crate::theme::prefers_serif_latin;
+use crate::theme::{StudioThemeAppExt, UiTheme};
 
 /// Orientation of the two-pane split workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -403,7 +404,7 @@ impl TacetStudio {
             return div().flex_1().into_any_element();
         };
         let is_focused = self.split_direction.is_none() || self.focused_pane == pane_idx;
-        let palette = self.theme.palette();
+        let colors = UiTheme::get(cx).colors;
         let tab_view = self.tabs[tab_idx].view.clone();
         let tab_group_id = self.tabs[tab_idx].buffer_group_id;
         let playing_this_buffer =
@@ -524,7 +525,7 @@ impl TacetStudio {
                 let sys_elem = ScoreSystemElement {
                     system: sys_arc,
                     font_theme: self.theme.music_font_theme(),
-                    palette,
+                    colors,
                     px_per_sp: tab_px_per_sp,
                     active_measure_frame,
                     selected_measure_frames,
@@ -648,15 +649,14 @@ impl TacetStudio {
             }
 
             let b = bundle(self.locale);
-            let title_serif = prefers_serif_latin(&doc_title);
             let composer_display = if doc_composer.is_empty() {
                 b.sidebar.untitled_composer.clone()
             } else {
                 doc_composer
             };
-            let composer_serif = prefers_serif_latin(&composer_display);
             let key_label = b.key_display(doc_key.display_name());
-            let key_serif = prefers_serif_latin(&key_label);
+            let meter_label = doc_time.to_string();
+            let tempo_label = format!("♩= {doc_bpm}");
 
             let title_node = if is_focused && self.header_edit == Some(HeaderEditField::Title) {
                 div()
@@ -672,13 +672,11 @@ impl TacetStudio {
                     .id(("hdr-title", pane_idx))
                     .px_3()
                     .py_0p5()
-                    .rounded_md()
+                    .radius_sm()
                     .cursor_pointer()
-                    .hover(|st| st.bg(palette.hover_bg))
-                    .text_2xl()
-                    .when(title_serif, |el| el.font_family("Georgia"))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(palette.text_primary)
+                    .hover(|st| st.bg(colors.interactive.hover_bg))
+                    .ui_editorial_title(&doc_title)
+                    .text_color(colors.text.primary)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -708,11 +706,11 @@ impl TacetStudio {
                     .id(("hdr-composer", pane_idx))
                     .px_1p5()
                     .py_0p5()
-                    .rounded_sm()
+                    .radius_xs()
                     .cursor_pointer()
-                    .hover(|st| st.bg(palette.hover_bg))
-                    .when(composer_serif, |el| el.font_family("Georgia").italic())
-                    .text_color(palette.text_muted)
+                    .hover(|st| st.bg(colors.interactive.hover_bg))
+                    .ui_editorial_meta(&composer_display)
+                    .text_color(colors.text.muted)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -731,11 +729,14 @@ impl TacetStudio {
                 .id(("hdr-key", pane_idx))
                 .px_1p5()
                 .py_0p5()
-                .rounded_sm()
+                .radius_xs()
                 .cursor_pointer()
-                .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                .when(key_serif, |el| el.font_family("Georgia").italic())
-                .text_color(palette.text_muted)
+                .hover(|st| {
+                    st.bg(colors.interactive.hover_bg)
+                        .text_color(colors.text.primary)
+                })
+                .ui_editorial_meta(&key_label)
+                .text_color(colors.text.muted)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -763,12 +764,14 @@ impl TacetStudio {
                 .id(("hdr-meter", pane_idx))
                 .px_1p5()
                 .py_0p5()
-                .rounded_sm()
+                .radius_xs()
                 .cursor_pointer()
-                .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                .font_family("Georgia")
-                .italic()
-                .text_color(palette.text_muted)
+                .hover(|st| {
+                    st.bg(colors.interactive.hover_bg)
+                        .text_color(colors.text.primary)
+                })
+                .ui_editorial_meta(&meter_label)
+                .text_color(colors.text.muted)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -789,7 +792,7 @@ impl TacetStudio {
                         this.cycle_time_signature(false, window, cx);
                     }),
                 )
-                .child(doc_time.to_string());
+                .child(meter_label);
 
             let tempo_node = if is_focused && self.header_edit == Some(HeaderEditField::Tempo) {
                 div()
@@ -805,12 +808,14 @@ impl TacetStudio {
                     .id(("hdr-tempo", pane_idx))
                     .px_1p5()
                     .py_0p5()
-                    .rounded_sm()
+                    .radius_xs()
                     .cursor_pointer()
-                    .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                    .font_family("Georgia")
-                    .italic()
-                    .text_color(palette.text_muted)
+                    .hover(|st| {
+                        st.bg(colors.interactive.hover_bg)
+                            .text_color(colors.text.primary)
+                    })
+                    .ui_editorial_meta(&tempo_label)
+                    .text_color(colors.text.muted)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -832,7 +837,7 @@ impl TacetStudio {
                             this.step_tempo(delta, window, cx);
                         }),
                     )
-                    .child(format!("♩= {doc_bpm}"))
+                    .child(tempo_label)
                     .into_any_element()
             };
 
@@ -850,8 +855,7 @@ impl TacetStudio {
                         .flex_row()
                         .items_center()
                         .gap_1()
-                        .text_sm()
-                        .text_color(palette.text_muted)
+                        .text_color(colors.text.muted)
                         .child(composer_node)
                         .child("·")
                         .child(key_node)
@@ -870,15 +874,15 @@ impl TacetStudio {
             div()
                 .relative()
                 .w_full()
-                .max_w(px(1160.0))
+                .max_w(px(ChromeMetrics::SCORE_PAPER_MAX_W))
                 .mx_auto()
                 .px_8()
                 .py_8()
-                .rounded_xl()
+                .radius_lg()
                 .shadow_md()
-                .bg(palette.page_bg)
+                .bg(colors.surface.paper_bg)
                 .border_1()
-                .border_color(palette.border)
+                .border_color(colors.border.default)
                 .overflow_x_hidden()
                 .flex()
                 .flex_col()
@@ -983,37 +987,22 @@ impl TacetStudio {
         direction: SplitDirection,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let palette = self.theme.palette();
-        let is_horiz = direction == SplitDirection::Horizontal;
-        div()
-            .id("split-divider")
-            .flex_none()
-            .when(is_horiz, |el| {
-                el.w(px(4.0)).h_full().cursor(CursorStyle::ResizeLeftRight)
-            })
-            .when(!is_horiz, |el| {
-                el.h(px(4.0)).w_full().cursor(CursorStyle::ResizeUpDown)
-            })
-            .bg(if self.split_dragging {
-                palette.accent
+        SplitDivider::new(
+            "split-divider",
+            direction == SplitDirection::Horizontal,
+            self.split_dragging,
+        )
+        .on_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            if ev.click_count >= 2 {
+                this.split_ratio = 0.5;
+                this.split_dragging = false;
+                this.session_dirty = true;
+                cx.notify();
             } else {
-                palette.border
-            })
-            .hover(|st| st.bg(palette.accent.opacity(0.7)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    if ev.click_count >= 2 {
-                        this.split_ratio = 0.5;
-                        this.split_dragging = false;
-                        this.session_dirty = true;
-                        cx.notify();
-                    } else {
-                        this.split_dragging = true;
-                        cx.notify();
-                    }
-                }),
-            )
+                this.split_dragging = true;
+                cx.notify();
+            }
+        }))
     }
 }

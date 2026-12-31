@@ -7,6 +7,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ShapedLine, SharedString,
     Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
+use tacet_ui::{StyledRadiusExt, TypographyTokens};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme::StudioTheme;
@@ -185,16 +186,16 @@ impl InlineTextInput {
     /// Synchronously shapes `self.content` and updates horizontal scroll so `bounds_for_range`
     /// (macOS IME candidate popup) and cursor tracking are always exact even before the next paint.
     pub(crate) fn sync_layout_and_scroll(&mut self, width: Pixels, window: &Window) {
-        let palette = self.theme.palette();
+        let colors = self.theme.tokens().colors;
         let content_empty = self.content.is_empty();
         let (display_text, text_color) = if content_empty {
-            (self.placeholder.clone(), palette.text_muted.opacity(0.62))
+            (self.placeholder.clone(), colors.text.subtle)
         } else {
-            (self.content.clone(), palette.text_primary)
+            (self.content.clone(), colors.text.primary)
         };
         let mut font = window.text_style().font();
         if self.monospace && self.content.is_ascii() {
-            font.family = "Menlo".into();
+            font.family = TypographyTokens::FONT_MONO.into();
         }
         let run = TextRun {
             len: display_text.len(),
@@ -853,7 +854,7 @@ impl Element for InlineTextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let palette = input.theme.palette();
+        let colors = input.theme.tokens().colors;
         let content = input.content.clone();
         let content_empty = content.is_empty();
         let selected_range = input.safe_byte_range(&input.selected_range);
@@ -863,14 +864,14 @@ impl Element for InlineTextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content_empty {
-            (input.placeholder.clone(), palette.text_muted.opacity(0.62))
+            (input.placeholder.clone(), colors.text.subtle)
         } else {
-            (content, palette.text_primary)
+            (content, colors.text.primary)
         };
 
         let mut font = style.font();
         if use_mono {
-            font.family = "Menlo".into();
+            font.family = TypographyTokens::FONT_MONO.into();
         }
         let run = TextRun {
             len: display_text.len(),
@@ -893,7 +894,7 @@ impl Element for InlineTextElement {
                     TextRun {
                         len: m_end - m_start,
                         underline: Some(UnderlineStyle {
-                            color: Some(palette.accent),
+                            color: Some(colors.text.accent),
                             thickness: px(1.5),
                             wavy: false,
                         }),
@@ -958,7 +959,7 @@ impl Element for InlineTextElement {
                 None,
                 Some(fill(
                     Bounds::new(point(cx_px, glyph_top), size(px(1.5), glyph_h)),
-                    palette.accent,
+                    colors.text.accent,
                 )),
             )
         } else {
@@ -970,9 +971,9 @@ impl Element for InlineTextElement {
                 .clamp(bounds.left(), bounds.right())
                 .max(sx0);
             let sel_color = if input.focus_handle.is_focused(window) {
-                palette.accent.opacity(0.24)
+                colors.score.note_halo_bg
             } else {
-                palette.accent.opacity(0.14)
+                colors.interactive.selected_bg
             };
             (
                 Some(fill(
@@ -1041,7 +1042,7 @@ impl Element for InlineTextElement {
 
 impl Render for InlineTextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.theme.palette();
+        let colors = self.theme.tokens().colors;
         let is_focused = self.focus_handle.is_focused(window);
         let line_h = (self.font_size_px + 7.0).round();
         let base = div()
@@ -1085,13 +1086,13 @@ impl Render for InlineTextInput {
         } else {
             base.px_2p5()
                 .py_1()
-                .rounded_md()
-                .bg(palette.ribbon_bg)
+                .radius_sm()
+                .bg(colors.surface.input_bg)
                 .border_1()
                 .border_color(if is_focused {
-                    palette.accent
+                    colors.border.focus
                 } else {
-                    palette.border
+                    colors.border.default
                 })
                 .child(InlineTextElement { input: cx.entity() })
         }

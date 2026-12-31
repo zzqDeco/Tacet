@@ -8,8 +8,12 @@ use tacet_authoring_api::{DialectContext, TextDialect};
 use tacet_i18n::bundle;
 use tacet_ir::ScoreDocument;
 
+use tacet_ui::{
+    BadgeTone, ChromeDivider, ChromeMetrics, ControlSize, IconButton, IconSize, PillBadge,
+    SearchHeader, StyledRadiusExt, StyledTypographyExt, UiIcon, UiTheme,
+};
+
 use crate::studio::TacetStudio;
-use crate::ui_icons::{ui_icon, UiIcon};
 
 /// A single matched location inside a `ScoreDocument`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,7 +242,7 @@ impl TacetStudio {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let palette = self.theme.palette();
+        let colors = UiTheme::get(cx).colors;
         let b = bundle(self.locale);
         let input_state = self.find_input.read(cx);
         let q = input_state.content.to_string();
@@ -256,19 +260,63 @@ impl TacetStudio {
             .get(self.find_active_idx)
             .map(|h| h.summary.clone());
 
+        let mut search_header = SearchHeader::new(self.find_input.clone())
+            .height(ChromeMetrics::FIND_BAR_ROW_H)
+            .pad_x(10.0)
+            .gap(6.0)
+            .leading_icon(UiIcon::Search, IconSize::Md, has_hits);
+        if !counter_text.is_empty() {
+            search_header =
+                search_header.trailing(PillBadge::new(counter_text).tone(if has_hits {
+                    BadgeTone::Neutral
+                } else {
+                    BadgeTone::Warning
+                }));
+        }
+        search_header = search_header
+            .trailing(ChromeDivider::vertical(16.0))
+            .trailing(
+                IconButton::new("find-prev-btn", UiIcon::ChevronUp)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.find_prev_match(window, cx);
+                    })),
+            )
+            .trailing(
+                IconButton::new("find-next-btn", UiIcon::ChevronDown)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.find_next_match(window, cx);
+                    })),
+            )
+            .trailing(
+                IconButton::new("find-close-btn", UiIcon::Close)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_find_in_score(window, cx);
+                    })),
+            );
+
         div()
             .id("find-in-score-bar")
             .absolute()
-            .top(if self.focus_mode { px(16.0) } else { px(68.0) })
+            .top(if self.focus_mode {
+                px(ChromeMetrics::FIND_BAR_TOP_FOCUS)
+            } else {
+                px(ChromeMetrics::FIND_BAR_TOP_NORMAL)
+            })
             .right(px(20.0))
-            .w(px(388.0))
-            .rounded_lg()
-            .bg(palette.popover_bg)
+            .w(px(ChromeMetrics::FIND_BAR_W))
+            .radius_md()
+            .bg(colors.surface.elevated_bg)
             .border_1()
             .border_color(if input_focused {
-                palette.accent.opacity(0.6)
+                colors.border.focus
             } else {
-                palette.border
+                colors.border.default
             })
             .shadow_lg()
             .overflow_hidden()
@@ -278,141 +326,27 @@ impl TacetStudio {
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.stop_propagation()),
             )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(36.0))
-                    .px_2p5()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(if has_hits {
-                                palette.accent
-                            } else {
-                                palette.text_muted
-                            })
-                            .child(ui_icon(UiIcon::Search, 14.0)),
-                    )
-                    .child(self.find_input.clone())
-                    .when(!counter_text.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .h(px(20.0))
-                                .px_1p5()
-                                .rounded(px(4.0))
-                                .bg(if has_hits {
-                                    palette.pill_bg.opacity(0.75)
-                                } else {
-                                    palette.warn_fg.opacity(0.14)
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.5))
-                                .line_height(px(12.0))
-                                .whitespace_nowrap()
-                                .text_color(if has_hits {
-                                    palette.text_muted
-                                } else {
-                                    palette.warn_fg
-                                })
-                                .child(counter_text),
-                        )
-                    })
-                    .child(div().flex_none().w(px(1.0)).h(px(16.0)).bg(palette.border))
-                    .child(
-                        div()
-                            .id("find-prev-btn")
-                            .flex_none()
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(palette.text_muted)
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.find_prev_match(window, cx);
-                                }),
-                            )
-                            .child(ui_icon(UiIcon::ChevronUp, 13.0)),
-                    )
-                    .child(
-                        div()
-                            .id("find-next-btn")
-                            .flex_none()
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(palette.text_muted)
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.find_next_match(window, cx);
-                                }),
-                            )
-                            .child(ui_icon(UiIcon::ChevronDown, 13.0)),
-                    )
-                    .child(
-                        div()
-                            .id("find-close-btn")
-                            .flex_none()
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(palette.text_muted)
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.close_find_in_score(window, cx);
-                                }),
-                            )
-                            .child(ui_icon(UiIcon::Close, 12.0)),
-                    ),
-            )
+            .child(search_header)
             .when_some(active_summary, |el, summary| {
                 el.child(
                     div()
                         .w_full()
-                        .h(px(24.0))
+                        .h(px(ChromeMetrics::FIND_SUMMARY_H))
                         .px_2p5()
                         .border_t_1()
-                        .border_color(palette.border.opacity(0.8))
+                        .border_color(colors.border.subtle)
                         .flex()
                         .flex_row()
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .text_size(px(11.5))
-                        .line_height(px(14.0))
-                        .text_color(palette.text_muted)
+                        .ui_micro()
+                        .text_color(colors.text.muted)
                         .child(div().flex_1().truncate().child(summary))
                         .child(
                             div()
                                 .flex_none()
-                                .text_color(palette.text_muted.opacity(0.75))
+                                .text_color(colors.text.subtle)
                                 .child("↵ · ⇧↵"),
                         ),
                 )

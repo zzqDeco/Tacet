@@ -14,12 +14,16 @@ use tacet_authoring_api::ScoreSelection;
 use tacet_i18n::bundle;
 use tacet_ir::ScoreDocument;
 
+use tacet_ui::{
+    apply_dragging_opacity, clamp_popover_origin, ui_icon, ChromeMetrics, ContextMenuItem,
+    ControlSize, DotTone, IconButton, IconSize, ListItem, MenuDivider, PopoverSurface, RowDensity,
+    SectionHeader, StatusDot, StyledRadiusExt, StyledTypographyExt, UiIcon, UiTheme,
+};
+
 use crate::cli::load_score_from_path;
 use crate::studio::actions::SamplePreset;
 use crate::studio::TacetStudio;
 use crate::tab::{compute_disambiguated_tab_titles, EditorTab, TabViewConfig};
-use crate::theme::StudioTheme;
-use crate::ui_icons::{render_dirty_dot, render_kbd_badge, ui_icon, UiIcon};
 
 const MAX_CLOSED_TABS: usize = 20;
 
@@ -48,32 +52,31 @@ pub(crate) struct ActiveTabDrag {
 /// Floating semi-transparent drag ghost shown while dragging a tab pill.
 struct DraggedTabPreview {
     title: SharedString,
-    theme: StudioTheme,
 }
 
 impl Render for DraggedTabPreview {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.theme.palette();
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = UiTheme::get(cx).colors;
         div()
             .px_2p5()
             .py_1()
-            .rounded_md()
-            .bg(palette.popover_bg.opacity(0.95))
+            .radius_sm()
+            .bg(colors.surface.elevated_translucent_bg)
             .border_1()
-            .border_color(palette.accent)
+            .border_color(colors.text.accent)
             .shadow_md()
             .flex()
             .flex_row()
             .items_center()
             .gap_1p5()
-            .text_xs()
+            .ui_caption()
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(palette.text_primary)
+            .text_color(colors.text.primary)
             .child(
                 div()
                     .flex_none()
-                    .text_color(palette.accent)
-                    .child(ui_icon(UiIcon::MusicNote, 13.0)),
+                    .text_color(colors.text.accent)
+                    .child(ui_icon(UiIcon::MusicNote, IconSize::Sm)),
             )
             .child(self.title.clone())
     }
@@ -84,20 +87,19 @@ struct TabTooltipView {
     primary_line: SharedString,
     badges: SharedString,
     meta_line: SharedString,
-    theme: StudioTheme,
 }
 
 impl Render for TabTooltipView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.theme.palette();
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = UiTheme::get(cx).colors;
         div()
             .max_w(px(440.0))
             .px_2p5()
             .py_1p5()
-            .rounded_md()
-            .bg(palette.popover_bg)
+            .radius_md()
+            .bg(colors.surface.elevated_bg)
             .border_1()
-            .border_color(palette.border)
+            .border_color(colors.border.default)
             .shadow_lg()
             .flex()
             .flex_col()
@@ -110,24 +112,24 @@ impl Render for TabTooltipView {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .ui_caption()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(palette.text_primary)
+                            .text_color(colors.text.primary)
                             .child(self.primary_line.clone()),
                     )
                     .when(!self.badges.is_empty(), |el| {
                         el.child(
                             div()
-                                .text_xs()
-                                .text_color(palette.accent)
+                                .ui_caption()
+                                .text_color(colors.text.accent)
                                 .child(self.badges.clone()),
                         )
                     }),
             )
             .child(
                 div()
-                    .text_xs()
-                    .text_color(palette.text_muted)
+                    .ui_caption()
+                    .text_color(colors.text.muted)
                     .child(self.meta_line.clone()),
             )
     }
@@ -921,7 +923,7 @@ impl TacetStudio {
         is_focused_pane: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let palette = self.theme.palette();
+        let colors = UiTheme::get(cx).colors;
         let b = bundle(self.locale);
         let display_titles = compute_disambiguated_tab_titles(&self.tabs, self.locale);
         let pane_tab_indices: Vec<usize> = self
@@ -975,9 +977,7 @@ impl TacetStudio {
                 tab.document.meta.initial_tempo_bpm,
             )
             .into();
-            let tooltip_theme = self.theme;
             let drag_title: SharedString = title.clone().into();
-            let drag_theme = self.theme;
             let studio_for_drag = cx.entity().clone();
 
             // Right-slot unified indicator (`● ↔ ×` morphing, vector pin for pinned tabs).
@@ -986,18 +986,21 @@ impl TacetStudio {
                 div()
                     .id(("tab-close", tab_id))
                     .flex_none()
-                    .w(px(18.0))
-                    .h(px(18.0))
-                    .rounded(px(4.0))
+                    .w(px(ChromeMetrics::TAB_CLOSE_SLOT))
+                    .h(px(ChromeMetrics::TAB_CLOSE_SLOT))
+                    .radius_xs()
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_color(if active {
-                        palette.accent
+                        colors.text.accent
                     } else {
-                        palette.text_muted
+                        colors.text.muted
                     })
-                    .hover(|st| st.bg(palette.active_bg).text_color(palette.text_primary))
+                    .hover(|st| {
+                        st.bg(colors.interactive.active_bg)
+                            .text_color(colors.text.primary)
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -1006,9 +1009,9 @@ impl TacetStudio {
                         }),
                     )
                     .child(if show_dirty_dot {
-                        render_dirty_dot(7.0, palette.accent).into_any_element()
+                        StatusDot::new(DotTone::Accent).size(7.0).into_any_element()
                     } else {
-                        ui_icon(UiIcon::Pin, 12.0).into_any_element()
+                        ui_icon(UiIcon::Pin, IconSize::Sm).into_any_element()
                     })
             } else {
                 let show_close = is_hovered || (active && !dirty);
@@ -1016,14 +1019,17 @@ impl TacetStudio {
                 div()
                     .id(("tab-close", tab_id))
                     .flex_none()
-                    .w(px(18.0))
-                    .h(px(18.0))
-                    .rounded(px(4.0))
+                    .w(px(ChromeMetrics::TAB_CLOSE_SLOT))
+                    .h(px(ChromeMetrics::TAB_CLOSE_SLOT))
+                    .radius_xs()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(palette.text_muted)
-                    .hover(|st| st.bg(palette.active_bg).text_color(palette.text_primary))
+                    .text_color(colors.text.muted)
+                    .hover(|st| {
+                        st.bg(colors.interactive.active_bg)
+                            .text_color(colors.text.primary)
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -1031,21 +1037,31 @@ impl TacetStudio {
                             this.request_close_tab(idx, window, cx);
                         }),
                     )
-                    .when(show_close, |el| el.child(ui_icon(UiIcon::Close, 11.5)))
+                    .when(show_close, |el| {
+                        el.child(ui_icon(UiIcon::Close, IconSize::Xs))
+                    })
                     .when(show_dot, |el| {
-                        el.child(render_dirty_dot(7.0, palette.accent))
+                        el.child(StatusDot::new(DotTone::Accent).size(7.0))
                     })
             };
 
-            tab_items.push(
+            let tab_pill = apply_dragging_opacity(
                 div()
                     .id(("tab", tab_id))
                     .relative()
                     .flex_none()
                     .overflow_hidden()
-                    .h(px(36.0))
-                    .min_w(if pinned { px(72.0) } else { px(112.0) })
-                    .max_w(if pinned { px(148.0) } else { px(216.0) })
+                    .h(px(ChromeMetrics::TITLEBAR_HEIGHT))
+                    .min_w(if pinned {
+                        px(ChromeMetrics::TAB_PINNED_MIN_W)
+                    } else {
+                        px(ChromeMetrics::TAB_MIN_W)
+                    })
+                    .max_w(if pinned {
+                        px(ChromeMetrics::TAB_PINNED_MAX_W)
+                    } else {
+                        px(ChromeMetrics::TAB_MAX_W)
+                    })
                     .pl(px(11.0))
                     .pr(px(7.0))
                     .cursor_pointer()
@@ -1055,14 +1071,20 @@ impl TacetStudio {
                     .gap_1p5()
                     .border_r_1()
                     .when(!active, |el| el.border_b_1())
-                    .border_color(palette.border)
+                    .border_color(colors.border.default)
                     .bg(if active {
-                        palette.chrome_bg
+                        colors.surface.chrome_bg
                     } else {
-                        palette.tab_bar_bg
+                        colors.surface.tab_bar_bg
                     })
-                    .when(is_dragging_this, |el| el.opacity(0.68))
-                    .when(!active, |el| el.hover(|st| st.bg(palette.hover_bg)))
+                    .when(!active, |el| {
+                        el.hover(|st| st.bg(colors.interactive.hover_bg))
+                    }),
+                is_dragging_this,
+            );
+
+            tab_items.push(
+                tab_pill
                     .child(
                         canvas(
                             move |bounds, _, _| {
@@ -1076,13 +1098,19 @@ impl TacetStudio {
                         .inset_0(),
                     )
                     .when(active, |el| {
-                        el.child(div().absolute().top_0().left_0().right_0().h(px(2.0)).bg(
-                            if is_focused_pane {
-                                palette.accent
-                            } else {
-                                palette.text_muted.opacity(0.45)
-                            },
-                        ))
+                        el.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(ChromeMetrics::TAB_ACTIVE_BAR_H))
+                                .bg(if is_focused_pane {
+                                    colors.text.accent
+                                } else {
+                                    colors.border.unfocused_tab_accent
+                                }),
+                        )
                     })
                     .when(drag_over_here, |el| {
                         el.child(
@@ -1091,8 +1119,8 @@ impl TacetStudio {
                                 .top_0()
                                 .bottom_0()
                                 .left_0()
-                                .w(px(2.0))
-                                .bg(palette.accent),
+                                .w(px(ChromeMetrics::TAB_ACTIVE_BAR_H))
+                                .bg(colors.text.accent),
                         )
                     })
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -1111,7 +1139,6 @@ impl TacetStudio {
                             primary_line: tooltip_primary.clone(),
                             badges: tooltip_badges.clone(),
                             meta_line: tooltip_meta.clone(),
-                            theme: tooltip_theme,
                         })
                         .into()
                     })
@@ -1127,7 +1154,6 @@ impl TacetStudio {
                             });
                             cx.new(|_| DraggedTabPreview {
                                 title: drag_title.clone(),
-                                theme: drag_theme,
                             })
                         },
                     )
@@ -1180,11 +1206,11 @@ impl TacetStudio {
                             div()
                                 .flex_none()
                                 .text_color(if active {
-                                    palette.accent
+                                    colors.text.accent
                                 } else {
-                                    palette.text_muted.opacity(0.72)
+                                    colors.text.subtle
                                 })
-                                .child(ui_icon(UiIcon::MusicNote, 13.0)),
+                                .child(ui_icon(UiIcon::MusicNote, IconSize::Sm)),
                         )
                     })
                     .child(
@@ -1192,8 +1218,7 @@ impl TacetStudio {
                             .flex_1()
                             .truncate()
                             .whitespace_nowrap()
-                            .text_size(px(12.5))
-                            .line_height(px(16.0))
+                            .ui_tab_label()
                             .when(preview, |el| el.italic())
                             .font_weight(if active {
                                 gpui::FontWeight::MEDIUM
@@ -1201,9 +1226,9 @@ impl TacetStudio {
                                 gpui::FontWeight::NORMAL
                             })
                             .text_color(if active || is_hovered {
-                                palette.text_primary
+                                colors.text.primary
                             } else {
-                                palette.text_muted
+                                colors.text.muted
                             })
                             .child(title),
                     )
@@ -1222,12 +1247,30 @@ impl TacetStudio {
             pane_idx == 0 || self.split_direction == Some(super::SplitDirection::Horizontal);
         let is_split_open = self.split_direction.is_some();
 
+        let mut overflow_btn = IconButton::new(("btn-tab-overflow", pane_idx), UiIcon::ChevronDown)
+            .size(ControlSize::Md)
+            .active(self.tab_overflow_open == Some(pane_idx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.titlebar_drag_armed = false;
+                this.tab_context_menu = None;
+                this.tab_overflow_open = if this.tab_overflow_open == Some(pane_idx) {
+                    None
+                } else {
+                    Some(pane_idx)
+                };
+                cx.notify();
+            }));
+        if pane_tab_count > 6 {
+            overflow_btn = overflow_btn.leading_label(format!("{pane_tab_count}"));
+        }
+
         div()
             .id(("tab-bar", pane_idx))
             .relative()
             .w_full()
-            .h(px(36.0))
-            .bg(palette.tab_bar_bg)
+            .h(px(ChromeMetrics::TITLEBAR_HEIGHT))
+            .bg(colors.surface.tab_bar_bg)
             .flex()
             .flex_row()
             .items_center()
@@ -1253,10 +1296,10 @@ impl TacetStudio {
                     div()
                         .id("macos-traffic-light-spacer")
                         .flex_none()
-                        .w(px(76.0))
+                        .w(px(ChromeMetrics::MACOS_TRAFFIC_LIGHT_SPACER_W))
                         .h_full()
                         .border_b_1()
-                        .border_color(palette.border)
+                        .border_color(colors.border.default)
                         .window_control_area(WindowControlArea::Drag)
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1282,37 +1325,23 @@ impl TacetStudio {
                         .px_1p5()
                         .border_b_1()
                         .border_r_1()
-                        .border_color(palette.border)
+                        .border_color(colors.border.default)
                         .flex()
                         .items_center()
                         .child(
-                            div()
-                                .id("btn-sidebar-open")
-                                .w(px(26.0))
-                                .h(px(26.0))
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(palette.text_muted)
-                                .hover(|st| {
-                                    st.bg(palette.hover_bg).text_color(palette.text_primary)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.titlebar_drag_armed = false;
-                                        this.tab_context_menu = None;
-                                        this.tab_overflow_open = None;
-                                        this.sidebar_open = true;
-                                        this.save_prefs();
-                                        this.refresh_app_menus(cx);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(ui_icon(UiIcon::SidebarLeft, 15.0)),
+                            IconButton::new("btn-sidebar-open", UiIcon::SidebarLeft)
+                                .size(ControlSize::Md)
+                                .icon_size(IconSize::Lg)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.titlebar_drag_armed = false;
+                                    this.tab_context_menu = None;
+                                    this.tab_overflow_open = None;
+                                    this.sidebar_open = true;
+                                    this.save_prefs();
+                                    this.refresh_app_menus(cx);
+                                    cx.notify();
+                                })),
                         ),
                 )
             })
@@ -1349,7 +1378,7 @@ impl TacetStudio {
                             .min_w(px(28.0))
                             .h_full()
                             .border_b_1()
-                            .border_color(palette.border)
+                            .border_color(colors.border.default)
                             .when(is_top_edge_bar, |el| {
                                 el.window_control_area(WindowControlArea::Drag)
                             })
@@ -1382,160 +1411,74 @@ impl TacetStudio {
                             ),
                     ),
             )
-            // Fixed right-edge workbench controls: uniform 26×26 vector icon buttons (`+`, Split, `⌄`).
+            // Fixed right-edge workbench controls: uniform 26×26 vector `IconButton` primitives.
             .child(
                 div()
                     .flex_none()
                     .h_full()
                     .px_2()
-                    .bg(palette.tab_bar_bg)
+                    .bg(colors.surface.tab_bar_bg)
                     .border_b_1()
                     .border_l_1()
-                    .border_color(palette.border)
+                    .border_color(colors.border.default)
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_0p5()
                     .child(
-                        div()
-                            .id(("btn-new-tab", pane_idx))
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(palette.text_muted)
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.titlebar_drag_armed = false;
-                                    this.tab_context_menu = None;
-                                    this.tab_overflow_open = None;
-                                    if this.focused_pane != pane_idx {
-                                        this.focus_pane(pane_idx, window, cx);
-                                    }
-                                    this.new_blank_tab(window, cx);
-                                }),
-                            )
-                            .child(ui_icon(UiIcon::Plus, 14.0)),
+                        IconButton::new(("btn-new-tab", pane_idx), UiIcon::Plus)
+                            .size(ControlSize::Md)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.titlebar_drag_armed = false;
+                                this.tab_context_menu = None;
+                                this.tab_overflow_open = None;
+                                if this.focused_pane != pane_idx {
+                                    this.focus_pane(pane_idx, window, cx);
+                                }
+                                this.new_blank_tab(window, cx);
+                            })),
                     )
                     .child(
-                        div()
-                            .id(("btn-split-pane", pane_idx))
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(if is_split_open {
-                                palette.accent_soft
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .text_color(if is_split_open {
-                                palette.accent
-                            } else {
-                                palette.text_muted
-                            })
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.titlebar_drag_armed = false;
-                                    this.tab_context_menu = None;
-                                    this.tab_overflow_open = None;
-                                    if this.focused_pane != pane_idx {
-                                        this.focus_pane(pane_idx, window, cx);
-                                    }
-                                    if this.split_direction.is_some() {
-                                        this.close_split_pane(window, cx);
-                                    } else {
-                                        this.split_editor(
-                                            super::SplitDirection::Horizontal,
-                                            None,
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.titlebar_drag_armed = false;
-                                    this.tab_context_menu = None;
-                                    this.tab_overflow_open = None;
-                                    if this.focused_pane != pane_idx {
-                                        this.focus_pane(pane_idx, window, cx);
-                                    }
+                        IconButton::new(("btn-split-pane", pane_idx), UiIcon::SplitHorizontal)
+                            .size(ControlSize::Md)
+                            .active(is_split_open)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.titlebar_drag_armed = false;
+                                this.tab_context_menu = None;
+                                this.tab_overflow_open = None;
+                                if this.focused_pane != pane_idx {
+                                    this.focus_pane(pane_idx, window, cx);
+                                }
+                                if this.split_direction.is_some() {
+                                    this.close_split_pane(window, cx);
+                                } else {
                                     this.split_editor(
-                                        super::SplitDirection::Vertical,
+                                        super::SplitDirection::Horizontal,
                                         None,
                                         window,
                                         cx,
                                     );
-                                }),
-                            )
-                            .child(ui_icon(UiIcon::SplitHorizontal, 14.0)),
+                                }
+                            }))
+                            .on_right_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.titlebar_drag_armed = false;
+                                this.tab_context_menu = None;
+                                this.tab_overflow_open = None;
+                                if this.focused_pane != pane_idx {
+                                    this.focus_pane(pane_idx, window, cx);
+                                }
+                                this.split_editor(
+                                    super::SplitDirection::Vertical,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            })),
                     )
-                    .child(
-                        div()
-                            .id(("btn-tab-overflow", pane_idx))
-                            .min_w(px(26.0))
-                            .px_1()
-                            .h(px(26.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_center()
-                            .gap_1()
-                            .bg(if self.tab_overflow_open == Some(pane_idx) {
-                                palette.accent_soft
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .text_color(if self.tab_overflow_open == Some(pane_idx) {
-                                palette.accent
-                            } else {
-                                palette.text_muted
-                            })
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.titlebar_drag_armed = false;
-                                    this.tab_context_menu = None;
-                                    this.tab_overflow_open =
-                                        if this.tab_overflow_open == Some(pane_idx) {
-                                            None
-                                        } else {
-                                            Some(pane_idx)
-                                        };
-                                    cx.notify();
-                                }),
-                            )
-                            .when(pane_tab_count > 6, |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .line_height(px(12.0))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .child(format!("{pane_tab_count}")),
-                                )
-                            })
-                            .child(ui_icon(UiIcon::ChevronDown, 13.5)),
-                    ),
+                    .child(overflow_btn),
             )
     }
 
@@ -1559,19 +1502,12 @@ impl TacetStudio {
         let has_path = tab.file_path.is_some();
         let file_path_opt = tab.file_path.clone();
 
-        let palette = self.theme.palette();
         let b = bundle(self.locale);
         let wb = &b.workbench;
 
-        let vp = window.viewport_size();
-        let menu_w = 228.0_f32;
-        let menu_h = 280.0_f32;
-        let left_px =
-            f32::from(menu.position.x).clamp(8.0, (f32::from(vp.width) - menu_w - 8.0).max(8.0));
-        let top_px =
-            f32::from(menu.position.y).clamp(8.0, (f32::from(vp.height) - menu_h - 8.0).max(8.0));
-
-        let sep = || div().w_full().h(px(1.0)).my_1().bg(palette.border);
+        let menu_w = ChromeMetrics::CONTEXT_MENU_W;
+        let (left_px, top_px) =
+            clamp_popover_origin(menu.position, menu_w, 280.0, window.viewport_size());
 
         type TabCtxHandler =
             Box<dyn Fn(&mut TacetStudio, &MouseDownEvent, &mut Window, &mut Context<TacetStudio>)>;
@@ -1583,40 +1519,17 @@ impl TacetStudio {
                          handler: TabCtxHandler,
                          cx: &mut Context<Self>|
          -> gpui::AnyElement {
-            div()
-                .id(id)
-                .w_full()
-                .px_2p5()
-                .py_1()
-                .rounded_sm()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .text_xs()
-                .text_color(if enabled {
-                    palette.text_primary
-                } else {
-                    palette.text_muted.opacity(0.45)
-                })
-                .when(enabled, |el| {
-                    el.cursor_pointer()
-                        .hover(|st| st.bg(palette.accent_soft).text_color(palette.accent))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev, window, cx| {
-                                cx.stop_propagation();
-                                this.tab_context_menu = None;
-                                handler(this, ev, window, cx);
-                            }),
-                        )
-                })
-                .child(label)
-                .when(!shortcut.is_empty(), |el| {
-                    el.child(render_kbd_badge(shortcut, &palette))
-                })
-                .into_any_element()
+            let mut item = ContextMenuItem::new(id, label)
+                .shortcut(shortcut)
+                .disabled(!enabled);
+            if enabled {
+                item = item.on_click(cx.listener(move |this, ev, window, cx| {
+                    cx.stop_propagation();
+                    this.tab_context_menu = None;
+                    handler(this, ev, window, cx);
+                }));
+            }
+            item.into_any_element()
         };
 
         let mut items: Vec<gpui::AnyElement> = Vec::new();
@@ -1679,7 +1592,7 @@ impl TacetStudio {
             }),
             cx,
         ));
-        items.push(sep().into_any_element());
+        items.push(MenuDivider::new().into_any_element());
         items.push(make_item(
             "tctx-pin",
             if is_pinned {
@@ -1716,7 +1629,7 @@ impl TacetStudio {
             }),
             cx,
         ));
-        items.push(sep().into_any_element());
+        items.push(MenuDivider::new().into_any_element());
         items.push(make_item(
             "tctx-split-right",
             wb.split_right.clone(),
@@ -1749,7 +1662,7 @@ impl TacetStudio {
                 cx,
             ));
         }
-        items.push(sep().into_any_element());
+        items.push(MenuDivider::new().into_any_element());
         items.push(make_item(
             "tctx-copy-path",
             wb.copy_path.clone(),
@@ -1773,45 +1686,14 @@ impl TacetStudio {
             cx,
         ));
 
-        div()
-            .id("tab-context-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.tab_context_menu = None;
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, _, cx| {
-                    this.tab_context_menu = None;
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .id("tab-context-card")
-                    .absolute()
-                    .left(px(left_px))
-                    .top(px(top_px))
-                    .w(px(menu_w))
-                    .p_1p5()
-                    .rounded_lg()
-                    .bg(palette.popover_bg)
-                    .border_1()
-                    .border_color(palette.border)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                    )
-                    .children(items),
-            )
+        PopoverSurface::new("tab-context-card")
+            .anchor_top_left(top_px, left_px)
+            .width(menu_w)
+            .on_dismiss(cx.listener(|this, _, _, cx| {
+                this.tab_context_menu = None;
+                cx.notify();
+            }))
+            .children(items)
             .into_any_element()
     }
 
@@ -1820,7 +1702,7 @@ impl TacetStudio {
         let Some(pane_idx) = self.tab_overflow_open else {
             return div().into_any_element();
         };
-        let palette = self.theme.palette();
+        let colors = UiTheme::get(cx).colors;
         let b = bundle(self.locale);
         let titles = compute_disambiguated_tab_titles(&self.tabs, self.locale);
 
@@ -1835,143 +1717,51 @@ impl TacetStudio {
                 let pinned = tab.is_pinned;
                 let preview = tab.is_preview;
                 let label = titles[idx].clone();
-                div()
-                    .id(("tab-ovf-row", tab.id))
-                    .w_full()
-                    .px_2p5()
-                    .py_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .bg(if is_cur {
-                        palette.accent_soft
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .hover(|st| st.bg(palette.hover_bg))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.tab_overflow_open = None;
-                            this.switch_to_tab(idx, window, cx);
-                        }),
-                    )
-                    .child(
+                let mut item = ListItem::new(("tab-ovf-row", tab.id), label)
+                    .density(RowDensity::Compact)
+                    .selected(is_cur)
+                    .italic(preview)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.tab_overflow_open = None;
+                        this.switch_to_tab(idx, window, cx);
+                    }));
+                if pinned {
+                    item = item.trailing(
                         div()
-                            .flex_1()
-                            .truncate()
-                            .text_xs()
-                            .when(preview, |el| el.italic())
-                            .font_weight(if is_cur {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .text_color(if is_cur {
-                                palette.accent
-                            } else {
-                                palette.text_primary
-                            })
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .when(pinned, |el| {
-                                el.child(
-                                    div()
-                                        .text_color(palette.text_muted)
-                                        .child(ui_icon(UiIcon::Pin, 12.0)),
-                                )
-                            })
-                            .when(dirty, |el| el.child(render_dirty_dot(6.5, palette.accent))),
-                    )
+                            .text_color(colors.text.muted)
+                            .child(ui_icon(UiIcon::Pin, IconSize::Sm)),
+                    );
+                }
+                if dirty {
+                    item = item.trailing(StatusDot::new(DotTone::Accent).size(6.5));
+                }
+                item
             })
             .collect();
 
-        div()
-            .id("tab-overflow-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+        let footer = div().flex().flex_col().child(MenuDivider::new()).child(
+            ListItem::new("tab-overflow-close-saved", b.workbench.close_saved.as_str())
+                .density(RowDensity::Compact)
+                .muted_label(true)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
                     this.tab_overflow_open = None;
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .id("tab-overflow-card")
-                    .absolute()
-                    .top(px(38.0))
-                    .right(px(8.0))
-                    .w(px(276.0))
-                    .max_h(px(380.0))
-                    .p_1p5()
-                    .rounded_lg()
-                    .bg(palette.popover_bg)
-                    .border_1()
-                    .border_color(palette.border)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(palette.text_muted)
-                            .child(b.workbench.all_open_tabs.as_str()),
-                    )
-                    .child(
-                        div()
-                            .id("tab-overflow-list")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .children(rows),
-                    )
-                    .child(div().w_full().h(px(1.0)).bg(palette.border))
-                    .child(
-                        div()
-                            .id("tab-overflow-close-saved")
-                            .w_full()
-                            .px_2p5()
-                            .py_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(palette.text_muted)
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.tab_overflow_open = None;
-                                    this.close_saved_tabs(pane_idx, window, cx);
-                                }),
-                            )
-                            .child(b.workbench.close_saved.as_str()),
-                    ),
-            )
+                    this.close_saved_tabs(pane_idx, window, cx);
+                })),
+        );
+
+        PopoverSurface::new("tab-overflow-card")
+            .anchor_top_right(38.0, 8.0)
+            .width(ChromeMetrics::OVERFLOW_POPOVER_W)
+            .max_height(ChromeMetrics::POPOVER_MAX_H)
+            .header(SectionHeader::new(b.workbench.all_open_tabs.as_str()).top_margin(false))
+            .children(rows)
+            .footer(footer)
+            .on_dismiss(cx.listener(|this, _, _, cx| {
+                this.tab_overflow_open = None;
+                cx.notify();
+            }))
             .into_any_element()
     }
 }

@@ -13,7 +13,7 @@ use tacet_ir::ScoreDocument;
 
 use crate::cli::load_score_from_path;
 use crate::tab::{compute_doc_fingerprint, EditorTab};
-use crate::theme::StudioTheme;
+use crate::theme::{StudioTheme, StudioThemeAppExt};
 use crate::workspace_fs::{DiskConflictKind, DiskFileStamp, WorkspaceFolderState};
 
 use super::actions::*;
