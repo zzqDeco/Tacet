@@ -666,13 +666,28 @@ K:G
         let tab_rt = import_musicxml(&tab_xml).expect("import TAB MusicXML");
         assert_eq!(tab_rt.parts[0].initial_clef, Clef::Tab);
         assert_eq!(tab_rt.measure_count(), 8);
-        let m3_ev4 = tab_rt.parts[0].measures[3].voices[0].events[4];
-        match &tab_rt.events[m3_ev4].kind {
-            tacet_ir::EventKind::Note(n) => {
-                assert_eq!(n.fretted, Some(FretPosition::new(1, 12)));
-                assert_eq!(n.pitch.to_midi(), 76);
+        let m4_ev0 = tab_rt.parts[0].measures[4].voices[0].events[0];
+        match &tab_rt.events[m4_ev0].kind {
+            tacet_ir::EventKind::Chord(notes) => {
+                assert!(
+                    notes
+                        .iter()
+                        .any(|n| n.fretted == Some(FretPosition::new(1, 12))
+                            && n.pitch.to_midi() == 76),
+                    "expected fretted note 1:12 in M5 beat 1 chord after MusicXML roundtrip, got {notes:?}"
+                );
             }
-            other => panic!("expected fretted note 1:12 after MusicXML roundtrip, got {other:?}"),
+            other => {
+                panic!("expected fretted chord with 1:12 after MusicXML roundtrip, got {other:?}")
+            }
+        }
+        let m4_ev3 = tab_rt.parts[0].measures[4].voices[0].events[3];
+        match &tab_rt.events[m4_ev3].kind {
+            tacet_ir::EventKind::Note(n) => {
+                assert_eq!(n.fretted, Some(FretPosition::new(1, 10)));
+                assert_eq!(n.pitch.to_midi(), 74);
+            }
+            other => panic!("expected fretted note 1:10 after MusicXML roundtrip, got {other:?}"),
         }
 
         // 3. MusicXML 4.0 round-trip: Percussion `<sign>percussion</sign>`, `<unpitched>`, `<notehead>x/circle-x</notehead>`, `<midi-channel>10</midi-channel>`.

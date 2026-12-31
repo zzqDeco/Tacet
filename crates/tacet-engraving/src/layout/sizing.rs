@@ -13,8 +13,42 @@ pub(super) const STAFF_HEIGHT_SP: f32 = 4.0;
 pub(crate) const TAB_STRING_COUNT: usize = 6;
 pub(crate) const TAB_LINE_STEP_SP: f32 = 1.35;
 pub(crate) const TAB_STAFF_HEIGHT_SP: f32 = (TAB_STRING_COUNT - 1) as f32 * TAB_LINE_STEP_SP;
-pub(crate) const TAB_FRET_FONT_SIZE_SP: f32 = 1.14;
+pub(crate) const TAB_FRET_GLYPH_SCALE: f32 = 1.02;
 pub(super) const RIGHT_MARGIN_SP: f32 = 1.4;
+
+pub(super) fn effective_upper_clef(
+    doc: &ScoreDocument,
+    p_idx: usize,
+    m_idx: usize,
+    dual_tab: bool,
+) -> Clef {
+    let raw = doc.effective_clef(p_idx, m_idx);
+    if dual_tab && raw.is_tab() {
+        Clef::Treble
+    } else {
+        raw
+    }
+}
+
+pub(super) fn upper_staff_display_pitch(
+    doc: &ScoreDocument,
+    p_idx: usize,
+    raw_clef: Clef,
+    dual_tab: bool,
+    pitch: tacet_ir::Pitch,
+) -> tacet_ir::Pitch {
+    if dual_tab
+        && raw_clef.is_tab()
+        && doc
+            .parts
+            .get(p_idx)
+            .is_some_and(|p| p.transposition_semitones == 0)
+    {
+        tacet_ir::Pitch::new(pitch.step, pitch.alter, (pitch.octave + 1).min(8))
+    } else {
+        pitch
+    }
+}
 
 pub(crate) const fn staff_height_for_clef(clef: Clef) -> f32 {
     if clef.is_tab() {
@@ -103,6 +137,7 @@ pub(super) fn size_measure(
     doc: &ScoreDocument,
     metrics: &EngravingMetrics,
     m_idx: usize,
+    dual_tab: bool,
 ) -> MeasureSizing {
     let mut slot_min_widths: BTreeMap<MusicalDuration, f32> = BTreeMap::new();
     let mut slot_left_pads: BTreeMap<MusicalDuration, f32> = BTreeMap::new();
@@ -113,7 +148,8 @@ pub(super) fn size_measure(
         let Some(measure) = part.measures.get(m_idx) else {
             continue;
         };
-        let clef = doc.effective_clef(p_idx, m_idx);
+        let raw_clef = doc.effective_clef(p_idx, m_idx);
+        let clef = effective_upper_clef(doc, p_idx, m_idx, dual_tab);
         let key = doc.effective_key(p_idx, m_idx);
         let voice_count = measure.voices.len();
 
@@ -129,10 +165,19 @@ pub(super) fn size_measure(
                     };
                     match &ev.kind {
                         EventKind::Rest => {}
-                        EventKind::Note(n) => bar_notes.push((off, v_idx, e_idx, 0, *n)),
+                        EventKind::Note(n) => {
+                            let mut dn = *n;
+                            dn.pitch =
+                                upper_staff_display_pitch(doc, p_idx, raw_clef, dual_tab, dn.pitch);
+                            bar_notes.push((off, v_idx, e_idx, 0, dn));
+                        }
                         EventKind::Chord(notes) => {
                             for (orig_idx, n) in notes.iter().copied().enumerate() {
-                                bar_notes.push((off, v_idx, e_idx, orig_idx, n));
+                                let mut dn = n;
+                                dn.pitch = upper_staff_display_pitch(
+                                    doc, p_idx, raw_clef, dual_tab, dn.pitch,
+                                );
+                                bar_notes.push((off, v_idx, e_idx, orig_idx, dn));
                             }
                         }
                     }
@@ -183,18 +228,26 @@ pub(super) fn size_measure(
                     left_pad += 0.85;
                 }
 
-                let mut sorted_notes: Vec<(usize, NoteData)> = match &ev.kind {
+                let raw_sounding_notes: Vec<NoteData> = match &ev.kind {
                     EventKind::Rest => Vec::new(),
-                    EventKind::Note(n) => vec![(0, *n)],
-                    EventKind::Chord(notes) => notes.iter().copied().enumerate().collect(),
+                    EventKind::Note(n) => vec![*n],
+                    EventKind::Chord(notes) => notes.clone(),
                 };
+                let mut sorted_notes: Vec<(usize, NoteData)> = raw_sounding_notes
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(orig_idx, mut n)| {
+                        n.pitch =
+                            upper_staff_display_pitch(doc, p_idx, raw_clef, dual_tab, n.pitch);
+                        (orig_idx, n)
+                    })
+                    .collect();
                 if !sorted_notes.is_empty() {
                     if clef.is_tab() {
-                        let raw_notes: Vec<NoteData> =
-                            sorted_notes.iter().map(|(_, n)| *n).collect();
-                        let frets = resolve_guitar_tab_frets(&raw_notes);
+                        let frets = resolve_guitar_tab_frets(&raw_sounding_notes);
                         if frets.iter().any(|fp| fp.fret >= 10) {
-                            w = w.max(2.25);
+                            w = w.max(2.35);
                         }
                     } else {
                         sorted_notes.sort_by_key(|(_, n)| n.pitch.staff_position(clef));
@@ -239,6 +292,24 @@ pub(super) fn size_measure(
                             );
                             let num_cols = cols.into_iter().max().unwrap_or(0) + 1;
                             left_pad += (num_cols as f32) * metrics.accidental_col_width + 0.12;
+                        }
+
+                        if dual_tab && !raw_clef.is_percussion() {
+                            let semi = part.transposition_semitones;
+                            let tab_notes: Vec<NoteData> = raw_sounding_notes
+                                .iter()
+                                .copied()
+                                .map(|mut n| {
+                                    if semi != 0 {
+                                        n.pitch = key.spell_transposed_pitch(n.pitch, semi);
+                                    }
+                                    n
+                                })
+                                .collect();
+                            let frets = resolve_guitar_tab_frets(&tab_notes);
+                            if frets.iter().any(|fp| fp.fret >= 10) {
+                                w = w.max(2.35);
+                            }
                         }
                     }
                 }
@@ -361,7 +432,7 @@ pub(super) fn size_measure(
                 .get(m_idx)
                 .and_then(|m| m.attributes_change)
                 .unwrap_or_default();
-            let eff_clef = doc.effective_clef(p_idx, m_idx);
+            let eff_clef = effective_upper_clef(doc, p_idx, m_idx, dual_tab);
             let mut extra = 0.0f32;
             if attrs.clef.is_some() {
                 extra += 2.7;
@@ -371,8 +442,9 @@ pub(super) fn size_measure(
                     extra += (k.fifths.unsigned_abs() as f32) * 0.95 + 0.9;
                 }
             }
-            if attrs.time.is_some() {
-                extra += 2.7;
+            if let Some(ts) = attrs.time {
+                let two_digit = ts.num >= 10 || ts.den >= 10;
+                extra += if two_digit { 3.9 } else { 2.7 };
             }
             if extra > 0.0 {
                 extra += 0.65;
@@ -395,12 +467,15 @@ pub(super) fn size_measure(
     }
 }
 
-pub(super) fn system_preamble_width_sp(doc: &ScoreDocument, first_m_idx: usize) -> f32 {
+pub(super) fn system_preamble_width_sp(
+    doc: &ScoreDocument,
+    first_m_idx: usize,
+    dual_tab: bool,
+) -> f32 {
     let clef_w = 3.2;
     let max_fifths = (0..doc.parts.len())
         .filter(|&p| {
-            !doc.effective_clef(p, first_m_idx)
-                .suppresses_key_and_accidentals()
+            !effective_upper_clef(doc, p, first_m_idx, dual_tab).suppresses_key_and_accidentals()
         })
         .map(|p| doc.effective_key(p, first_m_idx).fifths.unsigned_abs())
         .max()
@@ -419,7 +494,18 @@ pub(super) fn system_preamble_width_sp(doc: &ScoreDocument, first_m_idx: usize) 
                 .and_then(|a| a.time)
                 .is_some()
         });
-    let time_w = if show_time { 2.9 } else { 0.0 };
+    let two_digit_time = show_time
+        && (0..doc.parts.len()).any(|p| {
+            let ts = doc.effective_time(p, first_m_idx);
+            ts.num >= 10 || ts.den >= 10
+        });
+    let time_w = if !show_time {
+        0.0
+    } else if two_digit_time {
+        4.1
+    } else {
+        2.9
+    };
     0.7 + clef_w + key_w + time_w + 1.15
 }
 
@@ -427,6 +513,7 @@ pub(super) fn break_into_systems(
     doc: &ScoreDocument,
     sized: &[MeasureSizing],
     usable_width_sp: f32,
+    dual_tab: bool,
 ) -> Vec<std::ops::Range<usize>> {
     let left_indent = left_indent_for_parts(doc.parts.len());
     let avail = (usable_width_sp - left_indent - RIGHT_MARGIN_SP).max(20.0);
@@ -434,7 +521,7 @@ pub(super) fn break_into_systems(
     let mut start = 0usize;
 
     while start < sized.len() {
-        let preamble = system_preamble_width_sp(doc, start);
+        let preamble = system_preamble_width_sp(doc, start, dual_tab);
         let mut used = preamble + sized[start].content_width_sp;
         let mut end = start + 1;
         while end < sized.len() {

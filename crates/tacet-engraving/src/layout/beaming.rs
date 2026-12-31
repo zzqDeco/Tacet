@@ -18,6 +18,7 @@ pub(super) struct PlacedNoteInfo {
     pub(super) stem_up: bool,
     pub(super) force_stem_dir: Option<bool>,
     pub(super) custom_stem_len: Option<f32>,
+    pub(super) flag_scale: f32,
     pub(super) center_stem_x: bool,
     pub(super) stem_up_se_y: f32,
     pub(super) stem_down_nw_y: f32,
@@ -247,7 +248,7 @@ pub(super) fn draw_stems_and_beams(
                 pos_sp: PointSp::new(stem_x, flag_y),
                 glyph: flag_glyph,
                 codepoint: flag_glyph.codepoint(),
-                scale: 1.0,
+                scale: n.flag_scale,
                 role: ColorRole::Ink,
                 event_id: Some(n.event_id),
             });
@@ -256,22 +257,11 @@ pub(super) fn draw_stems_and_beams(
     }
 }
 
-fn draw_beamed_group(
-    primitives: &mut Vec<DrawPrimitive>,
+fn solve_beam_geometry(
     metrics: &EngravingMetrics,
-    group: &mut [PlacedNoteInfo],
-    multi_voice: bool,
-    voice_idx: usize,
-) {
-    let mean_pos: f32 = group.iter().map(|n| n.avg_pos).sum::<f32>() / (group.len() as f32);
-    let stem_up = if let Some(forced) = group.first().and_then(|n| n.force_stem_dir) {
-        forced
-    } else if multi_voice {
-        voice_idx == 0
-    } else {
-        mean_pos < 4.0
-    };
-
+    group: &[PlacedNoteInfo],
+    stem_up: bool,
+) -> Option<(Vec<f32>, f32, f32, f32)> {
     let stem_xs: Vec<f32> = group
         .iter()
         .map(|n| {
@@ -288,7 +278,7 @@ fn draw_beamed_group(
     let (Some(&first_x), Some(&last_x), Some(first_note), Some(last_note)) =
         (stem_xs.first(), stem_xs.last(), group.first(), group.last())
     else {
-        return;
+        return None;
     };
     let span_x = (last_x - first_x).max(0.1);
     let first_len = first_note.custom_stem_len.unwrap_or(3.5);
@@ -325,6 +315,59 @@ fn draw_beamed_group(
             }
         }
     }
+
+    let mut total_stem_len = 0.0f32;
+    for (idx, n) in group.iter().enumerate() {
+        let beam_y = y0 + slope * (stem_xs[idx] - first_x);
+        let len = if stem_up {
+            (n.bot_y - n.stem_up_se_y - beam_y).max(0.5)
+        } else {
+            (beam_y - (n.top_y - n.stem_down_nw_y)).max(0.5)
+        };
+        total_stem_len += len;
+    }
+
+    Some((stem_xs, y0, slope, total_stem_len))
+}
+
+fn draw_beamed_group(
+    primitives: &mut Vec<DrawPrimitive>,
+    metrics: &EngravingMetrics,
+    group: &mut [PlacedNoteInfo],
+    multi_voice: bool,
+    voice_idx: usize,
+) {
+    let mean_pos: f32 = group.iter().map(|n| n.avg_pos).sum::<f32>() / (group.len() as f32);
+    let default_up = mean_pos < 4.0;
+    let has_wide_chord = group.iter().any(|n| n.bot_y - n.top_y >= 3.5);
+    let stem_up = if let Some(forced) = group.first().and_then(|n| n.force_stem_dir) {
+        forced
+    } else if multi_voice {
+        voice_idx == 0
+    } else if has_wide_chord {
+        match (
+            solve_beam_geometry(metrics, group, true),
+            solve_beam_geometry(metrics, group, false),
+        ) {
+            (Some((_, _, _, up_len)), Some((_, _, _, dn_len))) => {
+                if (up_len - dn_len).abs() < 0.15 {
+                    default_up
+                } else {
+                    up_len < dn_len
+                }
+            }
+            _ => default_up,
+        }
+    } else {
+        default_up
+    };
+
+    let Some((stem_xs, y0, slope, _)) = solve_beam_geometry(metrics, group, stem_up) else {
+        return;
+    };
+    let (Some(&first_x), Some(&last_x)) = (stem_xs.first(), stem_xs.last()) else {
+        return;
+    };
     let full_span_x = (last_x + metrics.stem_thickness) - first_x;
     let y1 = y0 + slope * full_span_x;
 

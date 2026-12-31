@@ -1068,6 +1068,7 @@ impl TacetStudio {
                     _ => tacet_engraving::NotationViewMode::Staff,
                 };
                 self.prefs.notation_view = self.notation_view.pref_key().to_owned();
+                self.save_active_tab_view_state();
                 self.save_prefs();
                 self.bump_doc_revision(window);
                 self.refresh_app_menus(cx);

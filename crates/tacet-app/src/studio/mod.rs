@@ -1005,6 +1005,9 @@ impl TacetStudio {
         tab_idx: usize,
         pane_w_px: f32,
     ) -> Arc<EngravedScore> {
+        if tab_idx == self.active_tab_idx {
+            self.save_active_tab_view_state();
+        }
         let scroll_inner_px = (pane_w_px - 56.0).max(300.0);
         let paper_card_px = scroll_inner_px.min(1160.0);
         let avail_px = (paper_card_px - 68.0).max(240.0);
@@ -1092,6 +1095,9 @@ impl TacetStudio {
     }
 
     pub(crate) fn ensure_paginated_for_tab(&mut self, tab_idx: usize) -> Arc<Vec<EngravedPage>> {
+        if tab_idx == self.active_tab_idx {
+            self.save_active_tab_view_state();
+        }
         let theme = self.theme;
         let idx = tab_idx.min(self.tabs.len().saturating_sub(1));
         let tab = &mut self.tabs[idx];
@@ -1814,6 +1820,7 @@ impl Render for TacetStudio {
                         cx.stop_propagation();
                         this.notation_view = this.notation_view.next();
                         this.prefs.notation_view = this.notation_view.pref_key().to_owned();
+                        this.save_active_tab_view_state();
                         this.save_prefs();
                         this.bump_doc_revision(window);
                         this.refresh_app_menus(cx);
@@ -2479,6 +2486,7 @@ impl Render for TacetStudio {
                 cx.listener(|this, _: &CycleNotationViewAction, window, cx| {
                     this.notation_view = this.notation_view.next();
                     this.prefs.notation_view = this.notation_view.pref_key().to_owned();
+                    this.save_active_tab_view_state();
                     this.save_prefs();
                     this.bump_doc_revision(window);
                     this.refresh_app_menus(cx);

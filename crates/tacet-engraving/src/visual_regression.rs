@@ -159,10 +159,27 @@ fn is_clef_glyph(g: Glyph) -> bool {
     matches!(
         g,
         Glyph::GClef
+            | Glyph::GClef8Vb
             | Glyph::FClef
             | Glyph::CClef
             | Glyph::UnpitchedPercussionClef1
             | Glyph::_6StringTabClef
+    )
+}
+
+fn is_fingering_digit_glyph(g: Glyph) -> bool {
+    matches!(
+        g,
+        Glyph::Fingering0
+            | Glyph::Fingering1
+            | Glyph::Fingering2
+            | Glyph::Fingering3
+            | Glyph::Fingering4
+            | Glyph::Fingering5
+            | Glyph::Fingering6
+            | Glyph::Fingering7
+            | Glyph::Fingering8
+            | Glyph::Fingering9
     )
 }
 
@@ -433,13 +450,6 @@ where
                         continue;
                     };
                     if let Some(expected_clef) = attrs.clef {
-                        let expected_glyph = match expected_clef {
-                            Clef::Treble => Glyph::GClef,
-                            Clef::Bass => Glyph::FClef,
-                            Clef::Alto => Glyph::CClef,
-                            Clef::Percussion => Glyph::UnpitchedPercussionClef1,
-                            Clef::Tab => Glyph::_6StringTabClef,
-                        };
                         let max_clef_dy = if frame.clef.is_tab() || expected_clef.is_tab() {
                             7.2
                         } else {
@@ -449,8 +459,16 @@ where
                             matches!(
                                 pr,
                                 DrawPrimitive::SmuflGlyph { glyph, pos_sp, .. }
-                                    if *glyph == expected_glyph
-                                        && pos_sp.x >= frame.bounds_sp.x - 0.2
+                                    if match expected_clef {
+                                        Clef::Treble => *glyph == Glyph::GClef,
+                                        Clef::Bass => *glyph == Glyph::FClef,
+                                        Clef::Alto => *glyph == Glyph::CClef,
+                                        Clef::Percussion => *glyph == Glyph::UnpitchedPercussionClef1,
+                                        Clef::Tab => {
+                                            *glyph == Glyph::_6StringTabClef
+                                                || *glyph == Glyph::GClef8Vb
+                                        }
+                                    } && pos_sp.x >= frame.bounds_sp.x - 0.2
                                         && pos_sp.x <= frame.bounds_sp.x + frame.bounds_sp.w
                                         && (pos_sp.y - frame.staff_top_y_sp).abs() <= max_clef_dy
                             )
@@ -565,6 +583,8 @@ pub fn audit_typographic_aesthetics(
             let mut barline_xs: Vec<(f32, f32, f32)> = Vec::new();
             let mut notehead_bbs: Vec<RectSp> = Vec::new();
             let mut tab_fret_labels: Vec<(PointSp, String, f32)> = Vec::new();
+            let mut tab_fret_glyphs: Vec<(Glyph, RectSp)> = Vec::new();
+            let mut tie_slur_arc_boxes: Vec<RectSp> = Vec::new();
             let mut tab_clef_ys: Vec<f32> = Vec::new();
 
             for prim in &sys.primitives {
@@ -593,6 +613,21 @@ pub fn audit_typographic_aesthetics(
                     } if rect_sp.w < 0.35 && rect_sp.h >= 3.8 => {
                         barline_xs.push((rect_sp.x, rect_sp.x + rect_sp.w, rect_sp.y));
                     }
+                    DrawPrimitive::FilledPath {
+                        commands,
+                        role: ColorRole::Ink,
+                        ..
+                    } if commands.len() == 4
+                        && commands
+                            .iter()
+                            .filter(|c| matches!(c, PathCmdSp::CubicTo { .. }))
+                            .count()
+                            == 2 =>
+                    {
+                        if let Some(bb) = path_bbox(commands) {
+                            tie_slur_arc_boxes.push(bb);
+                        }
+                    }
                     DrawPrimitive::TextLabel {
                         pos_sp,
                         role: ColorRole::Lyric,
@@ -604,9 +639,8 @@ pub fn audit_typographic_aesthetics(
                         pos_sp,
                         text,
                         size_sp,
-                        bold: true,
-                        italic: false,
                         role: ColorRole::Ink,
+                        ..
                     } if !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()) => {
                         tab_fret_labels.push((*pos_sp, text.clone(), *size_sp));
                     }
@@ -616,6 +650,19 @@ pub fn audit_typographic_aesthetics(
                         ..
                     } => {
                         tab_clef_ys.push(pos_sp.y);
+                    }
+                    DrawPrimitive::SmuflGlyph {
+                        glyph,
+                        pos_sp,
+                        codepoint,
+                        scale,
+                        ..
+                    } if is_fingering_digit_glyph(*glyph) => {
+                        if let Some(bb) =
+                            smufl_glyph_bbox(score.font_theme, *codepoint, *pos_sp, *scale)
+                        {
+                            tab_fret_glyphs.push((*glyph, bb));
+                        }
                     }
                     DrawPrimitive::SmuflGlyph {
                         glyph,
@@ -695,9 +742,31 @@ pub fn audit_typographic_aesthetics(
             }
             check_band(&band, &mut violations, &mut tab_bands);
 
-            // 1b. Verify every TAB fret numeral is optically centered vertically on its string line.
+            // 1b. Forbid pure-digit `TextLabel`s inside TAB bands (fret numerals must be SMuFL
+            //     `Glyph::Fingering0..=Fingering9` outlines so GPUI, SVG, PNG, and PDF match identically).
             for (pos_sp, text, size_sp) in &tab_fret_labels {
                 let bb = measure_embedded_text_bbox_sp(text, *pos_sp, *size_sp, true, false);
+                let cy = bb.y + bb.h * 0.5;
+                for tb in &tab_bands {
+                    let top = tb[0];
+                    let bot = tb[tb.len() - 1];
+                    if cy >= top - 0.5 && cy <= bot + 0.5 {
+                        violations.push(VisualViolation {
+                            system_idx: sys.system_idx,
+                            kind: "tab_fret_uses_text_label",
+                            detail: format!(
+                                "TAB fret '{text}' at ({:.2},{:.2}) must use SMuFL Fingering glyphs rather than TextLabel",
+                                pos_sp.x, pos_sp.y
+                            ),
+                        });
+                        break;
+                    }
+                }
+            }
+
+            // 1c. Verify every SMuFL TAB fret numeral is optically centered vertically on its string
+            //     line within <= 0.025 sp.
+            for (glyph, bb) in &tab_fret_glyphs {
                 let cy = bb.y + bb.h * 0.5;
                 for tb in &tab_bands {
                     let top = tb[0];
@@ -709,16 +778,44 @@ pub fn audit_typographic_aesthetics(
                             .min_by(|a, b| (a - cy).abs().total_cmp(&(b - cy).abs()))
                             .unwrap_or(top);
                         let err = (cy - nearest).abs();
-                        if err > 0.035 {
+                        if err > 0.025 {
                             violations.push(VisualViolation {
                                 system_idx: sys.system_idx,
                                 kind: "tab_fret_off_string_center",
                                 detail: format!(
-                                    "TAB fret '{text}' optical center y={cy:.3} drifts {err:.3}sp from string line y={nearest:.3}"
+                                    "TAB fret {glyph:?} optical center y={cy:.3} drifts {err:.3}sp from string line y={nearest:.3}"
                                 ),
                             });
                         }
                         break;
+                    }
+                }
+            }
+
+            // 1d. Verify no two TAB tie/slur arcs collide deeply (catching stacked TAB ties on one Y).
+            for i in 0..tie_slur_arc_boxes.len() {
+                for j in (i + 1)..tie_slur_arc_boxes.len() {
+                    let a = tie_slur_arc_boxes[i];
+                    let b = tie_slur_arc_boxes[j];
+                    let (ox, oy) = rect_overlap_size(a, b);
+                    if ox > 0.25 && oy > 0.18 {
+                        let in_tab = tab_bands.iter().any(|tb| {
+                            let top = tb[0] - 1.65;
+                            let bot = tb[tb.len() - 1] + 0.5;
+                            let ca = a.y + a.h * 0.5;
+                            let cb = b.y + b.h * 0.5;
+                            (ca >= top && ca <= bot) && (cb >= top && cb <= bot)
+                        });
+                        if in_tab {
+                            violations.push(VisualViolation {
+                                system_idx: sys.system_idx,
+                                kind: "tie_slur_arc_overlap",
+                                detail: format!(
+                                    "TAB tie/slur arcs overlap by ({ox:.2}x{oy:.2}sp): ({:.2},{:.2},{:.2}x{:.2}) vs ({:.2},{:.2},{:.2}x{:.2})",
+                                    a.x, a.y, a.w, a.h, b.x, b.y, b.w, b.h
+                                ),
+                            });
+                        }
                     }
                 }
             }

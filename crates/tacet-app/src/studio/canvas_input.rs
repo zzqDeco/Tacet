@@ -4,7 +4,8 @@ use tacet_engraving::{EngravedSystem, HitTarget, PointSp};
 use tacet_i18n::bundle;
 use tacet_ir::{
     duration_from_denom_and_dots, split_duration_into_standard_atoms, Clef, EditOrigin, EventId,
-    EventKind, NoteData, Pitch, ScoreDocument, ScoreOp, ScoreTransaction, VoiceEventSpec,
+    EventKind, FretPosition, NoteData, Pitch, ScoreDocument, ScoreOp, ScoreTransaction,
+    VoiceEventSpec,
 };
 
 use crate::score_canvas::GhostNotePreview;
@@ -18,6 +19,15 @@ pub(super) fn staff_pos_from_y_sp(staff_top_y_sp: f32, y_sp: f32) -> i32 {
 
 pub(super) fn y_sp_from_staff_pos(staff_top_y_sp: f32, staff_pos: i32) -> f32 {
     staff_top_y_sp + (8 - staff_pos) as f32 * 0.5
+}
+
+fn tab_string_from_y_sp(staff_top_y_sp: f32, y_sp: f32) -> u8 {
+    (((y_sp - staff_top_y_sp) / 1.35).round() as i32).clamp(0, 5) as u8 + 1
+}
+
+fn staff_hit_max_y_sp(staff_top_y_sp: f32, clef: Clef) -> f32 {
+    let staff_h = if clef.is_tab() { 6.75 } else { 4.0 };
+    staff_top_y_sp + staff_h + 3.2
 }
 
 pub(super) fn format_pitch_badge(pitch: Pitch) -> String {
@@ -80,7 +90,9 @@ fn resolve_rest_target_in_system(
             ..
         } => {
             let frame = sys.measure_frame(part_idx, measure_idx)?;
-            if pt_sp.y < frame.staff_top_y_sp - 2.5 || pt_sp.y > frame.staff_top_y_sp + 6.5 {
+            if pt_sp.y < frame.staff_top_y_sp - 2.5
+                || pt_sp.y > staff_hit_max_y_sp(frame.staff_top_y_sp, frame.clef)
+            {
                 return None;
             }
             let mut best: Option<(f32, usize, usize, EventId, f32)> = None;
@@ -309,7 +321,15 @@ impl TacetStudio {
         let inserted = {
             let tab = self.active_tab_mut();
             let key = tab.document.effective_key(hit.part_idx, hit.measure_idx);
-            let clicked_pitch = Pitch::from_staff_position(staff_pos, hit.clef, key);
+            let (clicked_note, clicked_pitch) = if hit.clef == Clef::Tab {
+                let string = tab_string_from_y_sp(hit.staff_top_y_sp, pt_sp.y);
+                let fp = FretPosition::new(string, 0);
+                let pitch = fp.pitch_in_key(key);
+                (NoteData::with_fret(pitch, string, 0, false), pitch)
+            } else {
+                let pitch = Pitch::from_staff_position(staff_pos, hit.clef, key);
+                (NoteData::new(pitch), pitch)
+            };
             let Some(measure) = tab
                 .document
                 .parts
@@ -337,7 +357,7 @@ impl TacetStudio {
                             Some(eid),
                             active_dur,
                             0,
-                            EventKind::Note(NoteData::new(clicked_pitch)),
+                            EventKind::Note(clicked_note),
                         ));
                         let rem = rest_ev.duration - active_dur;
                         for (atom, dots) in split_duration_into_standard_atoms(rem) {
@@ -348,7 +368,7 @@ impl TacetStudio {
                             Some(eid),
                             rest_ev.duration,
                             rest_ev.dots,
-                            EventKind::Note(NoteData::new(clicked_pitch)),
+                            EventKind::Note(clicked_note),
                         ));
                     }
                 } else if let Some(ev) = tab.document.events.get(eid) {
@@ -454,10 +474,8 @@ impl TacetStudio {
             if let Some(rest_hit) =
                 resolve_rest_target_in_system(sys, &self.active_tab().document, pt_sp)
             {
-                if rest_hit.clef != Clef::Tab {
-                    self.insert_pitched_note_on_rest(rest_hit, local_pos, pt_sp, window, cx);
-                    return;
-                }
+                self.insert_pitched_note_on_rest(rest_hit, local_pos, pt_sp, window, cx);
+                return;
             }
         }
 
@@ -658,7 +676,8 @@ impl TacetStudio {
                     return;
                 }
                 let in_staff_band = sys.measure_frame(part_idx, measure_idx).is_some_and(|f| {
-                    pt_sp.y >= f.staff_top_y_sp - 2.5 && pt_sp.y <= f.staff_top_y_sp + 6.5
+                    pt_sp.y >= f.staff_top_y_sp - 2.5
+                        && pt_sp.y <= staff_hit_max_y_sp(f.staff_top_y_sp, f.clef)
                 });
                 if self.authoring_mode != AuthoringMode::VimStep {
                     self.ribbon_open = true;

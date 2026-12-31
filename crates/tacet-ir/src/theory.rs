@@ -576,6 +576,16 @@ impl TimeSignature {
         Ratio::new(1, self.den.max(1) as u32)
     }
 
+    /// Primary rhythmic beaming group unit: dotted quarter (`3/8`) for compound meters
+    /// (`6/8`, `9/8`, `12/8`, ...) and `beat_unit()` for simple meters.
+    pub fn beam_group_unit(self) -> MusicalDuration {
+        if self.den == 8 && self.num >= 6 && self.num.is_multiple_of(3) {
+            Ratio::new(3, 8)
+        } else {
+            self.beat_unit()
+        }
+    }
+
     pub fn from_str_meter(s: &str) -> Result<Self, IrError> {
         let s = s.trim();
         if s == "C" || s.eq_ignore_ascii_case("none") {
