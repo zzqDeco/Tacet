@@ -990,4 +990,93 @@ mod tests {
             "drum-grid must preserve '+' multi-limb hits and 8th/16th rhythms losslessly"
         );
     }
+
+    #[test]
+    fn wasm_guitar_tab_and_drum_grid_v011_vibrato_tap_letring_brush_and_ghost_roundtrip() {
+        let tab = WasmDialectPlugin::bundled_guitar_tab().expect("bundled guitar-tab");
+        let drums = WasmDialectPlugin::bundled_drum_grid().expect("bundled drum-grid");
+
+        let tab_ctx = DialectContext {
+            active_clef: Clef::Tab,
+            active_key: KeySignature::new(0),
+            active_time: TimeSignature::new(4, 4),
+            prev_ending_pitch: None,
+            downstream_compensation: false,
+            is_pickup: false,
+        };
+        let src_tab = "1:12v 1:15tr 2:(7) 6:0d+5:2d";
+        let parsed_tab = tab.parse_measure(&tab_ctx, src_tab);
+        assert!(
+            parsed_tab.diagnostics.is_empty(),
+            "diagnostics: {:?}",
+            parsed_tab.diagnostics
+        );
+        assert_eq!(parsed_tab.events.len(), 4);
+        assert!(matches!(
+            &parsed_tab.events[0].kind,
+            tacet_ir::EventKind::Note(n) if n.technique.vibrato
+        ));
+        assert!(matches!(
+            &parsed_tab.events[1].kind,
+            tacet_ir::EventKind::Note(n) if n.technique.tap && n.technique.let_ring
+        ));
+        assert!(matches!(
+            &parsed_tab.events[2].kind,
+            tacet_ir::EventKind::Note(n) if n.technique.ghost_note
+        ));
+        assert!(matches!(
+            &parsed_tab.events[3].kind,
+            tacet_ir::EventKind::Chord(ns) if ns[0].technique.brush == Some(tacet_ir::GuitarBrushDirection::Down)
+        ));
+
+        let mut tab_doc = ScoreDocument::sample_blank_lead_sheet();
+        tab_doc.parts[0].initial_clef = Clef::Tab;
+        let tx = tacet_authoring_api::build_measure_patch_transaction(
+            tab.capabilities(),
+            &tab_doc.parts[0].measures[0],
+            0,
+            &parsed_tab,
+        );
+        DocumentHistory::default().apply(&mut tab_doc, tx).unwrap();
+        let proj_tab = tab.project_measure(&tab_ctx, &tab_doc.parts[0].measures[0], &tab_doc, 0);
+        assert_eq!(proj_tab.text, src_tab);
+
+        let drum_ctx = DialectContext {
+            active_clef: Clef::Percussion,
+            active_key: KeySignature::new(0),
+            active_time: TimeSignature::new(4, 4),
+            prev_ending_pitch: None,
+            downstream_compensation: false,
+            is_pickup: false,
+        };
+        let src_drums = "bd+hh_ (sn)_ sn+hh_ (sn)+hh_ bd_ hh_ sn_ hh_";
+        let parsed_drums = drums.parse_measure(&drum_ctx, src_drums);
+        assert!(
+            parsed_drums.diagnostics.is_empty(),
+            "drum ghost diagnostics: {:?}",
+            parsed_drums.diagnostics
+        );
+        assert!(matches!(
+            &parsed_drums.events[1].kind,
+            tacet_ir::EventKind::Note(n) if n.technique.ghost_note
+        ));
+        assert!(matches!(
+            &parsed_drums.events[3].kind,
+            tacet_ir::EventKind::Chord(ns) if ns[0].technique.ghost_note && !ns[1].technique.ghost_note
+        ));
+        let mut drum_doc = ScoreDocument::sample_blank_lead_sheet();
+        drum_doc.parts[0].initial_clef = Clef::Percussion;
+        let dtx = tacet_authoring_api::build_measure_patch_transaction(
+            drums.capabilities(),
+            &drum_doc.parts[0].measures[0],
+            0,
+            &parsed_drums,
+        );
+        DocumentHistory::default()
+            .apply(&mut drum_doc, dtx)
+            .unwrap();
+        let proj_drums =
+            drums.project_measure(&drum_ctx, &drum_doc.parts[0].measures[0], &drum_doc, 0);
+        assert_eq!(proj_drums.text, src_drums);
+    }
 }

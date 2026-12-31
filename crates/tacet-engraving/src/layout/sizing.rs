@@ -277,6 +277,19 @@ pub(super) fn size_measure(
                             w = w.max(2.95);
                             left_pad = left_pad.max(0.42);
                         }
+                        if raw_sounding_notes.iter().any(|n| n.technique.ghost_note) {
+                            w = w.max(2.95);
+                            left_pad = left_pad.max(0.42);
+                        }
+                        if raw_sounding_notes
+                            .iter()
+                            .any(|n| n.technique.brush.is_some())
+                        {
+                            left_pad += 0.78;
+                        }
+                        if raw_sounding_notes.iter().any(|n| n.technique.vibrato) {
+                            w = w.max(2.50);
+                        }
                         if raw_sounding_notes
                             .iter()
                             .any(|n| n.technique.slide.is_some())
@@ -335,6 +348,13 @@ pub(super) fn size_measure(
                             let num_cols = cols.into_iter().max().unwrap_or(0) + 1;
                             left_pad += (num_cols as f32) * metrics.accidental_col_width + 0.12;
                         }
+                        if sorted_notes.iter().any(|(_, n)| n.technique.ghost_note) {
+                            left_pad += 0.42;
+                            w += 0.40;
+                        }
+                        if sorted_notes.iter().any(|(_, n)| n.technique.vibrato) {
+                            w = w.max(2.50);
+                        }
 
                         if dual_tab && !raw_clef.is_percussion() {
                             let semi = part.transposition_semitones;
@@ -359,6 +379,16 @@ pub(super) fn size_measure(
                             if tab_notes.iter().any(|n| n.technique.harmonic.is_some()) {
                                 w = w.max(2.95);
                                 left_pad = left_pad.max(0.42);
+                            }
+                            if tab_notes.iter().any(|n| n.technique.ghost_note) {
+                                w = w.max(2.95);
+                                left_pad = left_pad.max(0.42);
+                            }
+                            if tab_notes.iter().any(|n| n.technique.brush.is_some()) {
+                                left_pad += 0.78;
+                            }
+                            if tab_notes.iter().any(|n| n.technique.vibrato) {
+                                w = w.max(2.50);
                             }
                             if tab_notes.iter().any(|n| n.technique.slide.is_some()) {
                                 w += 0.90;

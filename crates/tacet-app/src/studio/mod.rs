@@ -31,7 +31,7 @@ use tacet_dialects::{
     default_plugin_dir, seed_default_plugins_in_dir, DialectRegistry, VimStepController,
 };
 use tacet_engraving::{EngravedPage, EngravedScore, NotationViewMode, PageLayoutConfig};
-use tacet_format::{export_midi, export_musicxml, export_mxl};
+use tacet_format::{export_gp, export_gp5, export_midi, export_musicxml, export_mxl};
 use tacet_i18n::{bundle, Locale};
 use tacet_ir::{ArticulationSet, ScoreDocument};
 use tacet_synth_protocol::{discover_adapters, DiscoveredAdapter};
@@ -2232,6 +2232,24 @@ impl Render for TacetStudio {
                     cx,
                 );
             }))
+            .on_action(cx.listener(|this, _: &ExportGpAction, window, cx| {
+                this.export_binary_dialog(
+                    "gp",
+                    "Guitar Pro",
+                    |doc, _, _, _| Ok(export_gp(doc)?),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &ExportGp5Action, window, cx| {
+                this.export_binary_dialog(
+                    "gp5",
+                    "Guitar Pro 5",
+                    |doc, _, _, _| Ok(export_gp5(doc)),
+                    window,
+                    cx,
+                );
+            }))
             .on_action(cx.listener(|this, _: &ExportMidiAction, window, cx| {
                 this.export_binary_dialog(
                     "mid",
@@ -2841,6 +2859,20 @@ impl Render for TacetStudio {
                 this.session_dirty = true;
                 this.refresh_app_menus(cx);
                 cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleChordDiagramsAction, window, cx| {
+                    this.toggle_active_part_chord_diagrams(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &TogglePartSoloAction, window, cx| {
+                this.toggle_active_part_solo(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TogglePartMuteAction, window, cx| {
+                this.toggle_active_part_mute(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ClearAllMuteSoloAction, window, cx| {
+                this.clear_all_parts_mute_solo(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CycleTheme, _, cx| {
                 let next = this.theme.next();

@@ -16,10 +16,10 @@ pub use duration::{
 };
 pub use model::{
     standard_guitar_chord_fretboard, AnchoredChordSymbol, ArticulationSet, ChordFretboard,
-    DynamicMark, EventId, EventKind, GraceNote, GuitarHarmonicKind, GuitarSlideKind,
-    GuitarTechnique, LyricToken, Measure, MeasureAttributes, MeasureId, MeasureRepeat,
-    NavigationMark, NoteData, OrnamentSet, Part, ScoreDocument, ScoreMetadata, ScoreSpanner,
-    SlurRole, SpannerKind, TimedEvent, Voice,
+    DynamicMark, EventId, EventKind, GraceNote, GuitarBrushDirection, GuitarHarmonicKind,
+    GuitarSlideKind, GuitarTechnique, LyricToken, Measure, MeasureAttributes, MeasureId,
+    MeasureRepeat, NavigationMark, NoteData, OrnamentSet, Part, ScoreDocument, ScoreMetadata,
+    ScoreSpanner, SlurRole, SpannerKind, TimedEvent, Voice,
 };
 pub use pitch::{DiatonicStep, IrError, Pitch};
 pub use theory::{
@@ -691,6 +691,8 @@ mod tests {
                         part_idx: 0,
                         muted: true,
                         solo: false,
+                        volume: 92,
+                        pan: 48,
                     },
                     ScoreOp::RenamePart {
                         part_idx: 0,

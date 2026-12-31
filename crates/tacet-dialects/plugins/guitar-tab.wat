@@ -195,13 +195,19 @@
             (local.set $tech (i32.const 0))
             (local.set $bend_q (i32.const 0))
 
-            ;; Optional harmonic '<' (60) or dead note 'x'/'X' (120/88)
+            ;; Optional harmonic '<' (60), ghost note '(' (40), or dead note 'x'/'X' (120/88)
             (if (i32.lt_u (local.get $cur) (local.get $mod_pos))
               (then
                 (local.set $b (call $read_byte (local.get $cur)))
                 (if (i32.eq (local.get $b) (i32.const 60))
                   (then
                     (local.set $tech (i32.or (local.get $tech) (i32.const 2)))
+                    (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
+                  )
+                )
+                (if (i32.eq (local.get $b) (i32.const 40))
+                  (then
+                    (local.set $tech (i32.or (local.get $tech) (i32.const 1024)))
                     (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
                   )
                 )
@@ -226,9 +232,10 @@
               )
             )
 
-            ;; Skip closing harmonic '>' (62)
+            ;; Skip closing harmonic '>' (62) or ghost ')' (41)
             (if (i32.and (i32.lt_u (local.get $cur) (local.get $mod_pos))
-                         (i32.eq (call $read_byte (local.get $cur)) (i32.const 62)))
+                         (i32.or (i32.eq (call $read_byte (local.get $cur)) (i32.const 62))
+                                 (i32.eq (call $read_byte (local.get $cur)) (i32.const 41))))
               (then (local.set $cur (i32.add (local.get $cur) (i32.const 1)))))
 
             ;; Parse optional note technique suffixes before '+' or rhythm mods:
@@ -312,6 +319,46 @@
                 (if (i32.eq (local.get $b) (i32.const 120))
                   (then
                     (local.set $tech (i32.or (local.get $tech) (i32.const 1)))
+                    (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
+                    (br $t_loop)
+                  )
+                )
+                ;; 'v' (118) -> vibrato
+                (if (i32.eq (local.get $b) (i32.const 118))
+                  (then
+                    (local.set $tech (i32.or (local.get $tech) (i32.const 128)))
+                    (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
+                    (br $t_loop)
+                  )
+                )
+                ;; 't' (116) -> tap
+                (if (i32.eq (local.get $b) (i32.const 116))
+                  (then
+                    (local.set $tech (i32.or (local.get $tech) (i32.const 256)))
+                    (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
+                    (br $t_loop)
+                  )
+                )
+                ;; 'r' (114) -> let ring
+                (if (i32.eq (local.get $b) (i32.const 114))
+                  (then
+                    (local.set $tech (i32.or (local.get $tech) (i32.const 512)))
+                    (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
+                    (br $t_loop)
+                  )
+                )
+                ;; 'd' (100) -> brush downstroke
+                (if (i32.eq (local.get $b) (i32.const 100))
+                  (then
+                    (local.set $tech (i32.or (local.get $tech) (i32.const 2048)))
+                    (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
+                    (br $t_loop)
+                  )
+                )
+                ;; 'u' (117) -> brush upstroke
+                (if (i32.eq (local.get $b) (i32.const 117))
+                  (then
+                    (local.set $tech (i32.or (local.get $tech) (i32.const 4096)))
                     (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
                     (br $t_loop)
                   )
@@ -424,7 +471,16 @@
                         (call $emit_uint (local.get $f))
                         (call $emit_byte (i32.const 62)) ;; '>'
                       )
-                      (else (call $emit_uint (local.get $f)))
+                      (else
+                        (if (i32.ne (i32.and (local.get $tb) (i32.const 1024)) (i32.const 0))
+                          (then
+                            (call $emit_byte (i32.const 40)) ;; '('
+                            (call $emit_uint (local.get $f))
+                            (call $emit_byte (i32.const 41)) ;; ')'
+                          )
+                          (else (call $emit_uint (local.get $f)))
+                        )
+                      )
                     )
                   )
                 )
@@ -444,6 +500,16 @@
                   (then (call $emit_byte (i32.const 104)))) ;; 'h'
                 (if (i32.ne (i32.and (local.get $tb) (i32.const 32)) (i32.const 0))
                   (then (call $emit_byte (i32.const 109)))) ;; 'm'
+                (if (i32.ne (i32.and (local.get $tb) (i32.const 128)) (i32.const 0))
+                  (then (call $emit_byte (i32.const 118)))) ;; 'v'
+                (if (i32.ne (i32.and (local.get $tb) (i32.const 256)) (i32.const 0))
+                  (then (call $emit_byte (i32.const 116)))) ;; 't'
+                (if (i32.ne (i32.and (local.get $tb) (i32.const 512)) (i32.const 0))
+                  (then (call $emit_byte (i32.const 114)))) ;; 'r'
+                (if (i32.ne (i32.and (local.get $tb) (i32.const 2048)) (i32.const 0))
+                  (then (call $emit_byte (i32.const 100)))) ;; 'd'
+                (if (i32.ne (i32.and (local.get $tb) (i32.const 4096)) (i32.const 0))
+                  (then (call $emit_byte (i32.const 117)))) ;; 'u'
                 (local.set $k (i32.add (local.get $k) (i32.const 1)))
                 (br $nloop)
               )

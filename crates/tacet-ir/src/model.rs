@@ -143,6 +143,7 @@ pub enum SpannerKind {
     Ritardando,
     Accelerando,
     PalmMute,
+    LetRing,
 }
 
 impl SpannerKind {
@@ -156,6 +157,7 @@ impl SpannerKind {
             Self::Ritardando => "rit",
             Self::Accelerando => "accel",
             Self::PalmMute => "palm-mute",
+            Self::LetRing => "let-ring",
         }
     }
 
@@ -169,6 +171,7 @@ impl SpannerKind {
             "rit" | "rit." | "ritardando" | "rall" | "rall." => Some(Self::Ritardando),
             "accel" | "accel." | "accelerando" => Some(Self::Accelerando),
             "palm-mute" | "palmmute" | "pm" | "p.m." => Some(Self::PalmMute),
+            "let-ring" | "letring" | "let ring" | "lr" => Some(Self::LetRing),
             _ => None,
         }
     }
@@ -309,6 +312,15 @@ pub enum GuitarHarmonicKind {
     Artificial,
 }
 
+/// Guitar chord strum / brush stroke direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GuitarBrushDirection {
+    /// Downstroke (low-pitched bass string to high-pitched treble string).
+    Down,
+    /// Upstroke (high-pitched treble string to low-pitched bass string).
+    Up,
+}
+
 /// Per-note fretted-instrument expression flags preserved non-destructively in canonical IR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct GuitarTechnique {
@@ -331,9 +343,39 @@ pub struct GuitarTechnique {
     /// Single-note palm-mute articulation (synthesized into `P.M. - - -` spans when contiguous).
     #[serde(default)]
     pub palm_mute: bool,
+    /// Vibrato wave (`~~~`) above the note or fret.
+    #[serde(default)]
+    pub vibrato: bool,
+    /// Right-hand tapping (`T`) badge above the note or fret.
+    #[serde(default)]
+    pub tap: bool,
+    /// Let-ring sustain (`let ring - - - ┐`).
+    #[serde(default)]
+    pub let_ring: bool,
+    /// Soft parenthesized ghost note `(fret)` on TAB or `(note)` on 5-line / percussion staff.
+    #[serde(default)]
+    pub ghost_note: bool,
+    /// Strum / brush arrow direction on guitar TAB chords (`↓` downstroke, `↑` upstroke).
+    #[serde(default)]
+    pub brush: Option<GuitarBrushDirection>,
 }
 
 impl GuitarTechnique {
+    pub const EMPTY: Self = Self {
+        bend_quarter_tones: 0,
+        bend_release: false,
+        slide: None,
+        harmonic: None,
+        dead_note: false,
+        hammer_pull: false,
+        palm_mute: false,
+        vibrato: false,
+        tap: false,
+        let_ring: false,
+        ghost_note: false,
+        brush: None,
+    };
+
     pub const fn is_empty(&self) -> bool {
         self.bend_quarter_tones == 0
             && !self.bend_release
@@ -342,6 +384,11 @@ impl GuitarTechnique {
             && !self.dead_note
             && !self.hammer_pull
             && !self.palm_mute
+            && !self.vibrato
+            && !self.tap
+            && !self.let_ring
+            && !self.ghost_note
+            && self.brush.is_none()
     }
 }
 
@@ -357,7 +404,7 @@ pub struct NoteData {
     /// Optional explicit guitar / fretted-instrument `(string 1..=8, fret 0..=29)` placement.
     #[serde(default)]
     pub fretted: Option<FretPosition>,
-    /// Optional fretted-instrument technique metadata (bend, slide, harmonic, dead note, H/P, P.M.).
+    /// Optional fretted-instrument technique metadata (bend, slide, harmonic, dead note, H/P, P.M., vibrato, tap, let ring, ghost, brush).
     #[serde(default)]
     pub technique: GuitarTechnique,
 }
@@ -369,15 +416,7 @@ impl NoteData {
             accidental_override: None,
             tie_to_next: false,
             fretted: None,
-            technique: GuitarTechnique {
-                bend_quarter_tones: 0,
-                bend_release: false,
-                slide: None,
-                harmonic: None,
-                dead_note: false,
-                hammer_pull: false,
-                palm_mute: false,
-            },
+            technique: GuitarTechnique::EMPTY,
         }
     }
 
@@ -387,15 +426,7 @@ impl NoteData {
             accidental_override: None,
             tie_to_next,
             fretted: None,
-            technique: GuitarTechnique {
-                bend_quarter_tones: 0,
-                bend_release: false,
-                slide: None,
-                harmonic: None,
-                dead_note: false,
-                hammer_pull: false,
-                palm_mute: false,
-            },
+            technique: GuitarTechnique::EMPTY,
         }
     }
 
@@ -405,15 +436,7 @@ impl NoteData {
             accidental_override: None,
             tie_to_next,
             fretted: Some(FretPosition::new(string, fret)),
-            technique: GuitarTechnique {
-                bend_quarter_tones: 0,
-                bend_release: false,
-                slide: None,
-                harmonic: None,
-                dead_note: false,
-                hammer_pull: false,
-                palm_mute: false,
-            },
+            technique: GuitarTechnique::EMPTY,
         }
     }
 
@@ -733,6 +756,10 @@ pub struct Part {
     pub muted: bool,
     /// Playback solo flag (when any part is soloed, only soloed parts play).
     pub solo: bool,
+    /// Per-part mixer volume (`0..=127`, default `100`).
+    pub volume: u8,
+    /// Per-part stereo pan (`0` = full left, `64` = center, `127` = full right).
+    pub pan: u8,
     /// Optional fretted-instrument open-string MIDI pitches ordered String 1 (highest) .. String N (lowest).
     /// Supports 4..=8 strings (e.g., 4-string Bass `[43, 38, 33, 28]`, Drop D, DADGAD, 7-string).
     pub string_tuning: Option<Vec<u8>>,
@@ -1010,6 +1037,8 @@ impl ScoreDocument {
             transposition_semitones: 0,
             muted: false,
             solo: false,
+            volume: 100,
+            pan: 64,
             string_tuning: None,
             capo_fret: 0,
             show_chord_diagrams: false,
@@ -1121,6 +1150,8 @@ impl ScoreDocument {
         out.parts[dst_p].midi_channel = src_part.midi_channel;
         out.parts[dst_p].gm_program = src_part.gm_program;
         out.parts[dst_p].transposition_semitones = src_part.transposition_semitones;
+        out.parts[dst_p].volume = src_part.volume;
+        out.parts[dst_p].pan = src_part.pan;
         out.parts[dst_p].string_tuning = src_part.string_tuning.clone();
         out.parts[dst_p].capo_fret = src_part.capo_fret;
         out.parts[dst_p].show_chord_diagrams = src_part.show_chord_diagrams;
@@ -1421,6 +1452,8 @@ impl ScoreDocument {
             part.transposition_semitones.hash(&mut h);
             part.muted.hash(&mut h);
             part.solo.hash(&mut h);
+            part.volume.hash(&mut h);
+            part.pan.hash(&mut h);
             part.string_tuning.hash(&mut h);
             part.capo_fret.hash(&mut h);
             part.show_chord_diagrams.hash(&mut h);

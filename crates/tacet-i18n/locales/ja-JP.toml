@@ -27,6 +27,8 @@ export_png = "高解像度 PNG を書き出す…"
 export_pdf = "ページ割り PDF を書き出す…"
 export_musicxml = "MusicXML を書き出す…"
 export_mxl = "圧縮 MXL を書き出す…"
+export_gp = "Guitar Pro (.gp) を書き出す…"
+export_gp5 = "Guitar Pro 5 (.gp5) を書き出す…"
 export_midi = "標準 MIDI (.mid) を書き出す…"
 export_wav = "オーディオ WAV を書き出す…"
 export_abc = "ABC 記譜法を書き出す…"
@@ -188,12 +190,41 @@ toggle_midi_record = "ハードウェア MIDI リアルタイム録音を切替"
 gm_piano = "音色（選択パート）：アコースティック・グランドピアノ (GM 0)"
 gm_epiano = "音色（選択パート）：エレクトリックピアノ 1 (GM 4)"
 gm_nylon_guitar = "音色（選択パート）：ナイロン弦ギター (GM 24)"
+gm_steel_guitar = "音色（選択パート）：スチール弦アコースティックギター (GM 25)"
+gm_clean_electric = "音色（選択パート）：クリーン・エレキギター (GM 27)"
+gm_overdrive_guitar = "音色（選択パート）：オーバードライブ・エレキギター (GM 29)"
 gm_acoustic_bass = "音色（選択パート）：アコースティックベース (GM 32)"
+gm_electric_bass = "音色（選択パート）：フィンガー・エレキベース (GM 33)"
 gm_violin = "音色（選択パート）：バイオリン (GM 40)"
 gm_cello = "音色（選択パート）：チェロ (GM 42)"
 gm_trumpet = "音色（選択パート）：トランペット (GM 56)"
 gm_flute = "音色（選択パート）：フルート (GM 73)"
 gm_synth_pad = "音色（選択パート）：ウォーム・シンセパッド (GM 89)"
+guitar_tuning_standard = "ギターチューニング：6 弦レギュラー (E A D G B E)"
+guitar_tuning_drop_d = "ギターチューニング：6 弦ドロップ D (D A D G B E)"
+guitar_tuning_eb = "ギターチューニング：6 弦半音下げ (E♭)"
+guitar_tuning_dadgad = "ギターチューニング：6 弦 DADGAD"
+guitar_tuning_open_g = "ギターチューニング：6 弦オープン G (D G D G B D)"
+guitar_tuning_7str = "ギターチューニング：7 弦レギュラー (B E A D G B E)"
+guitar_tuning_bass4 = "ベースチューニング：4 弦レギュラー (E A D G)"
+guitar_tuning_bass5 = "ベースチューニング：5 弦レギュラー (B E A D G)"
+guitar_tuning_ukulele = "ウクレレチューニング：4 弦レギュラー (G C E A)"
+guitar_capo_0 = "カポタスト：カポなし (Capo 0)"
+guitar_capo_2 = "カポタスト：2 フレット (Capo II)"
+guitar_capo_3 = "カポタスト：3 フレット (Capo III)"
+guitar_capo_4 = "カポタスト：4 フレット (Capo IV)"
+guitar_capo_5 = "カポタスト：5 フレット (Capo V)"
+guitar_capo_up = "カポタスト：+1 フレット上げる"
+guitar_capo_down = "カポタスト：−1 フレット下げる"
+guitar_toggle_chord_diagrams = "ギター・コードダイアグラム表示を切替（自動補完）"
+mixer_toggle_solo = "ミキサー：選択パートのソロを切替 (S)"
+mixer_toggle_mute = "ミキサー：選択パートのミュートを切替 (M)"
+mixer_reset_all = "ミキサー：全パートのミュート・ソロを解除"
+mixer_vol_up = "ミキサー：選択パートの音量を上げる (+15%)"
+mixer_vol_down = "ミキサー：選択パートの音量を下げる (−15%)"
+mixer_pan_left = "ミキサー：選択パートのパンを左へ (L)"
+mixer_pan_center = "ミキサー：選択パートのパンを中央へ (C)"
+mixer_pan_right = "ミキサー：選択パートのパンを右へ (R)"
 refresh_midi = "ハードウェア MIDI ポートを再読込"
 synth_builtin = "音源：内蔵アコースティックピアノ"
 synth_cycle = "音源：インストール済み / 最近の音源を循環切替"
@@ -573,8 +604,21 @@ table = [
     ["B / ⇧B", "チョーキング幅循環（1/2 → full → 1½ → 解除） / リリース切替"],
     ["S / H", "スライド循環（上 / 下 / レガート） / ハンマリング・プリング (H/P) 切替"],
     ["X / O / M", "ブラッシング (✕) / ハーモニクス (<12> 自然→人工) / ブリッジミュート (P.M.) 切替"],
+    ["V / T / L / G / D / U", "ビブラート (~~~) / タッピング (T) / レットリング / ゴーストノート (n) / ダウン・アップストローク (↓/↑)"],
     ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6", "音価を設定（全 / 2 分 / 4 分 / 8 分 / 16 分音符）"],
-    ["⌘O Guitar Pro インポート", ".gp (GP7/GP8) および .gp3/.gp4/.gp5 をネイティブ読み込み（変則チューニング・カポ・コード図・ドラム対応）"],
+    ["⌃⌥F / ⌘K チューニング・カポ", "コード図表示切替（自動補完） / 9 種のギター・ベース・ウクレレ調弦とカポ 0–12"],
+    ["⌃⌥G / ⌃⌥⇧G", "Guitar Pro (.gp) / Guitar Pro 5 (.gp5) 書き出し（⌘O で .gp/.gp3/.gp4/.gp5 読み込み）"],
+]
+
+[[manual.sections]]
+heading = "ドラム譜キャンバス直接入力＆ライブ・マルチトラックミキサー"
+table = [
+    ["K (B) / S / X", "打楽器譜で直接入力 / 解除：バスドラム (Kick) / スネア / サイドスティック"],
+    ["H / O / P / C / R", "クローズド HH / オープン HH / ペダル HH / クラッシュ / ライドシンバル"],
+    ["1 / 2 / 3 / G / A", "ハイタム / ミッドタム / フロアタム / ゴーストノート (●) / アクセント"],
+    ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6 / ⌫", "音価設定 / 選択イベントを休符へクリア"],
+    ["⌃⌥S / ⌃⌥U / ⌃⌥⇧U", "ライブミキサー：パートソロ (S) / ミュート (M) / 全解除（再生中リアルタイム反映）"],
+    ["サイドバー Vol / Pan ピル", "再生を止めずに各パート音量 (100/75/50/25%) と定位 (L/C/R) を即時切替"],
 ]
 
 [[manual.sections]]

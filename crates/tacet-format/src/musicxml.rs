@@ -9,9 +9,9 @@ use tacet_ir::{
     duration_from_denom_and_dots, resolve_guitar_tab_frets_for_tuning,
     split_duration_into_standard_atoms, AnchoredChordSymbol, ArticulationSet, ChordFretboard, Clef,
     DiatonicStep, DrumHeadStyle, DynamicMark, EventKind, FretPosition, GraceNote,
-    GuitarHarmonicKind, GuitarSlideKind, GuitarTechnique, KeySignature, LyricToken,
-    MeasureAttributes, MeasureRepeat, NavigationMark, NoteData, OrnamentSet, Part, Pitch,
-    ScoreDocument, ScoreMetadata, SlurRole, SpannerKind, TimeSignature, TimedEvent,
+    GuitarBrushDirection, GuitarHarmonicKind, GuitarSlideKind, GuitarTechnique, KeySignature,
+    LyricToken, MeasureAttributes, MeasureRepeat, NavigationMark, NoteData, OrnamentSet, Part,
+    Pitch, ScoreDocument, ScoreMetadata, SlurRole, SpannerKind, TimeSignature, TimedEvent,
     BASS_4_STRING_TUNING_MIDI, BASS_5_STRING_TUNING_MIDI, SEVEN_STRING_GUITAR_TUNING_MIDI,
     STANDARD_GUITAR_TUNING_MIDI,
 };
@@ -195,17 +195,34 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
     for (p_idx, part) in doc.parts.iter().enumerate() {
         let pid = format!("P{}", p_idx + 1);
         let eff_ch = part.effective_midi_channel(p_idx);
-        if eff_ch == 9 || part.initial_clef == Clef::Percussion {
+        let is_perc = eff_ch == 9 || part.initial_clef == Clef::Percussion;
+        let has_mixer = part.volume != 100 || part.pan != 64;
+        if is_perc || has_mixer {
             let _ = writeln!(out, r#"    <score-part id="{pid}">"#);
             let _ = writeln!(
                 out,
                 "      <part-name>{}</part-name>",
                 xml_escape(&part.name)
             );
-            let _ = writeln!(
+            let xml_ch = if is_perc { 10 } else { eff_ch + 1 };
+            let xml_prog = if is_perc {
+                1
+            } else {
+                part.effective_gm_program().saturating_add(1).min(128)
+            };
+            let _ = write!(
                 out,
-                r#"      <midi-instrument id="{pid}-I1"><midi-channel>10</midi-channel><midi-program>1</midi-program></midi-instrument>"#
+                r#"      <midi-instrument id="{pid}-I1"><midi-channel>{xml_ch}</midi-channel><midi-program>{xml_prog}</midi-program>"#
             );
+            if part.volume != 100 {
+                let vol_pct = (f32::from(part.volume) / 127.0) * 100.0;
+                let _ = write!(out, "<volume>{vol_pct:.1}</volume>");
+            }
+            if part.pan != 64 {
+                let pan_deg = ((f32::from(part.pan) - 64.0) / 64.0) * 90.0;
+                let _ = write!(out, "<pan>{pan_deg:.1}</pan>");
+            }
+            let _ = writeln!(out, "</midi-instrument>");
             let _ = writeln!(out, "    </score-part>");
         } else {
             let _ = writeln!(
@@ -437,6 +454,12 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                             let _ = writeln!(
                                 out,
                                 r#"      <direction placement="above"><direction-type><words font-style="italic" font-weight="bold">P.M.</words></direction-type><direction-type><dashes type="start" number="2"/></direction-type></direction>"#
+                            );
+                        }
+                        SpannerKind::LetRing => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="above"><direction-type><words font-style="italic">let ring</words></direction-type><direction-type><dashes type="start" number="3"/></direction-type></direction>"#
                             );
                         }
                     }
@@ -685,38 +708,80 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                 "        <time-modification><actual-notes>{actual}</actual-notes><normal-notes>{normal}</normal-notes></time-modification>"
                             );
                             }
+                            let ghost_attr = if note_opt.is_some_and(|nd| nd.technique.ghost_note) {
+                                r#" parentheses="yes""#
+                            } else {
+                                ""
+                            };
                             if let Some(spec) = drum_spec {
                                 match spec.head_style {
-                                    DrumHeadStyle::Normal => {}
+                                    DrumHeadStyle::Normal => {
+                                        if !ghost_attr.is_empty() {
+                                            let _ = writeln!(
+                                                out,
+                                                "        <notehead{ghost_attr}>normal</notehead>"
+                                            );
+                                        }
+                                    }
                                     DrumHeadStyle::Cross => {
-                                        let _ = writeln!(out, "        <notehead>x</notehead>");
+                                        let _ = writeln!(
+                                            out,
+                                            "        <notehead{ghost_attr}>x</notehead>"
+                                        );
                                     }
                                     DrumHeadStyle::CircleCross => {
-                                        let _ =
-                                            writeln!(out, "        <notehead>circle-x</notehead>");
+                                        let _ = writeln!(
+                                            out,
+                                            "        <notehead{ghost_attr}>circle-x</notehead>"
+                                        );
                                     }
                                     DrumHeadStyle::Diamond => {
-                                        let _ =
-                                            writeln!(out, "        <notehead>diamond</notehead>");
+                                        let _ = writeln!(
+                                            out,
+                                            "        <notehead{ghost_attr}>diamond</notehead>"
+                                        );
                                     }
                                 }
                             } else if let Some(nd) = note_opt {
                                 if nd.technique.dead_note {
-                                    let _ = writeln!(out, "        <notehead>x</notehead>");
+                                    let _ =
+                                        writeln!(out, "        <notehead{ghost_attr}>x</notehead>");
                                 } else if nd.technique.harmonic.is_some() {
-                                    let _ = writeln!(out, "        <notehead>diamond</notehead>");
+                                    let _ = writeln!(
+                                        out,
+                                        "        <notehead{ghost_attr}>diamond</notehead>"
+                                    );
+                                } else if !ghost_attr.is_empty() {
+                                    let _ = writeln!(
+                                        out,
+                                        "        <notehead{ghost_attr}>normal</notehead>"
+                                    );
                                 }
                             }
                             let tech = note_opt.map(|n| n.technique).unwrap_or_default();
+                            let event_brush = if !is_chord_cont {
+                                tech.brush.or_else(|| match &ev.kind {
+                                    EventKind::Chord(ns) => {
+                                        ns.iter().find_map(|n| n.technique.brush)
+                                    }
+                                    _ => None,
+                                })
+                            } else {
+                                None
+                            };
                             let fret_to_emit = note_opt.and_then(|n| n.fretted).or(resolved_fret);
                             let has_technical = fret_to_emit.is_some()
                                 || tech.bend_quarter_tones > 0
                                 || tech.harmonic.is_some()
-                                || tech.hammer_pull;
+                                || tech.hammer_pull
+                                || tech.tap;
                             let has_notations = note_tie_stop
                                 || note_tie_start
                                 || has_technical
                                 || tech.slide.is_some()
+                                || tech.vibrato
+                                || tech.let_ring
+                                || event_brush.is_some()
                                 || (!is_chord_cont
                                     && (ev.slur != SlurRole::None
                                         || !ev.articulations.is_empty()
@@ -732,7 +797,8 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                 if has_technical {
                                     let only_string_fret = tech.bend_quarter_tones == 0
                                         && tech.harmonic.is_none()
-                                        && !tech.hammer_pull;
+                                        && !tech.hammer_pull
+                                        && !tech.tap;
                                     if only_string_fret {
                                         if let Some(fp) = fret_to_emit {
                                             let _ = writeln!(
@@ -784,6 +850,9 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                                 r#"            <hammer-on type="start">H</hammer-on>"#
                                             );
                                         }
+                                        if tech.tap {
+                                            let _ = writeln!(out, "            <tap>T</tap>");
+                                        }
                                         let _ = writeln!(out, "          </technical>");
                                     }
                                 }
@@ -792,6 +861,20 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                         out,
                                         r#"          <slide type="start" line-type="solid"/>"#
                                     );
+                                }
+                                if tech.let_ring {
+                                    let _ = writeln!(
+                                        out,
+                                        r#"          <other-notation type="single">let-ring</other-notation>"#
+                                    );
+                                }
+                                if is_chord_cont && tech.vibrato {
+                                    let _ = writeln!(out, "          <ornaments>");
+                                    let _ =
+                                        writeln!(out, r#"            <wavy-line type="start"/>"#);
+                                    let _ =
+                                        writeln!(out, r#"            <wavy-line type="stop"/>"#);
+                                    let _ = writeln!(out, "          </ornaments>");
                                 }
                                 if !is_chord_cont {
                                     match ev.slur {
@@ -836,6 +919,7 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                         || ev.ornaments.contains(OrnamentSet::TREMOLO_1)
                                         || ev.ornaments.contains(OrnamentSet::TREMOLO_2)
                                         || ev.ornaments.contains(OrnamentSet::TREMOLO_3)
+                                        || tech.vibrato
                                     {
                                         let _ = writeln!(out, "          <ornaments>");
                                         if ev.ornaments.contains(OrnamentSet::TRILL) {
@@ -865,9 +949,28 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                                 "            <tremolo type=\"single\">{tv}</tremolo>"
                                             );
                                         }
+                                        if tech.vibrato {
+                                            let _ = writeln!(
+                                                out,
+                                                r#"            <wavy-line type="start"/>"#
+                                            );
+                                            let _ = writeln!(
+                                                out,
+                                                r#"            <wavy-line type="stop"/>"#
+                                            );
+                                        }
                                         let _ = writeln!(out, "          </ornaments>");
                                     }
-                                    if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
+                                    if let Some(dir) = event_brush {
+                                        let d_str = match dir {
+                                            GuitarBrushDirection::Down => "down",
+                                            GuitarBrushDirection::Up => "up",
+                                        };
+                                        let _ = writeln!(
+                                            out,
+                                            r#"          <arpeggiate direction="{d_str}"/>"#
+                                        );
+                                    } else if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
                                         let _ = writeln!(out, "          <arpeggiate/>");
                                     }
                                     if ev.ornaments.contains(OrnamentSet::GLISSANDO) {
@@ -977,6 +1080,12 @@ pub fn export_musicxml(doc: &ScoreDocument) -> String {
                                 r#"      <direction placement="above"><direction-type><dashes type="stop" number="2"/></direction-type></direction>"#
                             );
                         }
+                        SpannerKind::LetRing => {
+                            let _ = writeln!(
+                                out,
+                                r#"      <direction placement="above"><direction-type><dashes type="stop" number="3"/></direction-type></direction>"#
+                            );
+                        }
                     }
                 }
             }
@@ -1061,6 +1170,8 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
         std::collections::HashMap::new();
     let mut part_gm_programs: std::collections::HashMap<String, u8> =
         std::collections::HashMap::new();
+    let mut part_volumes: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
+    let mut part_pans: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
     if let Some(pl) = root.children().find(|n| n.has_tag_name("part-list")) {
         for sp in pl.children().filter(|n| n.has_tag_name("score-part")) {
             if let Some(id) = sp.attribute("id") {
@@ -1076,6 +1187,20 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                         child_text(mi, "midi-program").and_then(|s| s.trim().parse::<u8>().ok())
                     {
                         part_gm_programs.insert(id.to_owned(), prog.saturating_sub(1).min(127));
+                    }
+                    if let Some(vol) =
+                        child_text(mi, "volume").and_then(|s| s.trim().parse::<f32>().ok())
+                    {
+                        let v = ((vol.clamp(0.0, 100.0) / 100.0) * 127.0).round() as u8;
+                        part_volumes.insert(id.to_owned(), v.min(127));
+                    }
+                    if let Some(pan) =
+                        child_text(mi, "pan").and_then(|s| s.trim().parse::<f32>().ok())
+                    {
+                        let p = (((pan.clamp(-90.0, 90.0) / 90.0) * 64.0) + 64.0)
+                            .round()
+                            .clamp(0.0, 127.0) as u8;
+                        part_pans.insert(id.to_owned(), p);
                     }
                 }
             }
@@ -1146,6 +1271,12 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
             let idx = doc.add_part(s_id, s_name, default_clef);
             doc.parts[idx].midi_channel = ch;
             doc.parts[idx].gm_program = part_gm_programs.get(&pid).copied();
+            if let Some(&vol) = part_volumes.get(&pid) {
+                doc.parts[idx].volume = vol;
+            }
+            if let Some(&pan) = part_pans.get(&pid) {
+                doc.parts[idx].pan = pan;
+            }
             staff_part_indices.push(idx);
         }
 
@@ -1164,6 +1295,8 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
             vec![None; staff_count];
         let mut open_tempo_span: Option<(SpannerKind, tacet_ir::MeasureId, Ratio<u32>)> = None;
         let mut open_palm_mute: Vec<Option<(tacet_ir::MeasureId, Ratio<u32>)>> =
+            vec![None; staff_count];
+        let mut open_let_ring: Vec<Option<(tacet_ir::MeasureId, Ratio<u32>)>> =
             vec![None; staff_count];
 
         for (m_idx, m_node) in part_node
@@ -1582,6 +1715,9 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                         let is_pm_word = word_text_lo.as_deref().is_some_and(|lo| {
                             lo.starts_with("p.m") || lo == "pm" || lo.starts_with("palm mute")
                         });
+                        let is_let_ring_word = word_text_lo.as_deref().is_some_and(|lo| {
+                            lo.starts_with("let ring") || lo.starts_with("let-ring") || lo == "l.r."
+                        });
                         let tempo_word_kind = word_text_lo.as_deref().and_then(|lo| {
                             if lo.starts_with("rit") || lo.starts_with("rall") {
                                 Some(SpannerKind::Ritardando)
@@ -1609,6 +1745,22 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                     false,
                                 );
                             }
+                        } else if is_let_ring_word {
+                            if dashes_type == Some("start") {
+                                open_let_ring[dir_staff] = Some((cur_m_id, cur_beat));
+                            } else {
+                                let end_b =
+                                    doc.effective_time(target_p_idx, m_idx).measure_duration();
+                                doc.add_spanner(
+                                    SpannerKind::LetRing,
+                                    target_p_idx,
+                                    cur_m_id,
+                                    cur_beat,
+                                    cur_m_id,
+                                    end_b,
+                                    false,
+                                );
+                            }
                         } else if let Some(kind) = tempo_word_kind {
                             if dashes_type == Some("start") {
                                 open_tempo_span = Some((kind, top_m_id, cur_beat));
@@ -1619,7 +1771,25 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                 );
                             }
                         } else if dashes_type == Some("stop") {
-                            if dashes_num == Some("2") || open_palm_mute[dir_staff].is_some() {
+                            if dashes_num == Some("3") || open_let_ring[dir_staff].is_some() {
+                                if let Some((sm, sb)) = open_let_ring[dir_staff].take() {
+                                    let end_b = if cur_beat > Ratio::new(0, 1) {
+                                        cur_beat
+                                    } else {
+                                        doc.effective_time(target_p_idx, m_idx).measure_duration()
+                                    };
+                                    doc.add_spanner(
+                                        SpannerKind::LetRing,
+                                        target_p_idx,
+                                        sm,
+                                        sb,
+                                        cur_m_id,
+                                        end_b,
+                                        false,
+                                    );
+                                }
+                            } else if dashes_num == Some("2") || open_palm_mute[dir_staff].is_some()
+                            {
                                 if let Some((sm, sb)) = open_palm_mute[dir_staff].take() {
                                     let end_b = if cur_beat > Ratio::new(0, 1) {
                                         cur_beat
@@ -1811,11 +1981,17 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                     .filter(|&v| v <= 29)?;
                                 Some(FretPosition::new(s, f))
                             });
-                        let notehead_hint = child_text(child, "notehead");
-                        let part_is_perc = doc.effective_clef(target_p_idx, m_idx)
-                            == Clef::Percussion
+                        let notehead_node = child.children().find(|n| n.has_tag_name("notehead"));
+                        let notehead_hint = notehead_node
+                            .and_then(|n| n.text())
+                            .map(|s| s.trim().to_owned());
+                        let eff_clef_here = doc.effective_clef(target_p_idx, m_idx);
+                        let part_is_perc = eff_clef_here == Clef::Percussion
                             || doc.parts[target_p_idx].effective_midi_channel(target_p_idx) == 9;
                         let mut imported_technique = GuitarTechnique::default();
+                        if notehead_node.and_then(|n| n.attribute("parentheses")) == Some("yes") {
+                            imported_technique.ghost_note = true;
+                        }
                         let mut tech_hopo_start = false;
                         let mut tech_hopo_stop = false;
                         if let Some(tech) = technical_node {
@@ -1854,12 +2030,46 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                     _ => {}
                                 }
                             }
+                            if tech.children().any(|n| n.has_tag_name("tap")) {
+                                imported_technique.tap = true;
+                            }
                         }
                         if let Some(not) = notations_node {
                             if not.children().any(|n| {
                                 n.has_tag_name("slide") && n.attribute("type") == Some("start")
                             }) {
                                 imported_technique.slide = Some(GuitarSlideKind::LegatoUp);
+                            }
+                            if not
+                                .children()
+                                .find(|n| n.has_tag_name("ornaments"))
+                                .is_some_and(|o| o.children().any(|n| n.has_tag_name("wavy-line")))
+                            {
+                                imported_technique.vibrato = true;
+                            }
+                            if not.children().any(|n| {
+                                n.has_tag_name("other-notation")
+                                    && n.text()
+                                        .is_some_and(|t| t.trim().eq_ignore_ascii_case("let-ring"))
+                            }) {
+                                imported_technique.let_ring = true;
+                            }
+                            if eff_clef_here == Clef::Tab {
+                                if let Some(arp) =
+                                    not.children().find(|n| n.has_tag_name("arpeggiate"))
+                                {
+                                    match arp.attribute("direction") {
+                                        Some("down") => {
+                                            imported_technique.brush =
+                                                Some(GuitarBrushDirection::Down);
+                                        }
+                                        Some("up") => {
+                                            imported_technique.brush =
+                                                Some(GuitarBrushDirection::Up);
+                                        }
+                                        _ => {}
+                                    }
+                                }
                             }
                         }
                         if !part_is_perc {
@@ -2222,7 +2432,9 @@ pub fn import_musicxml(xml: &str) -> Result<ScoreDocument, FormatError> {
                                     }
                                 }
                             }
-                            if notations.children().any(|n| n.has_tag_name("arpeggiate")) {
+                            if imported_technique.brush.is_none()
+                                && notations.children().any(|n| n.has_tag_name("arpeggiate"))
+                            {
                                 ornaments |= OrnamentSet::ARPEGGIO;
                             }
                             if notations.children().any(|n| n.has_tag_name("glissando")) {

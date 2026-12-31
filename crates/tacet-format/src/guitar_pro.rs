@@ -8,10 +8,10 @@ use num_rational::Ratio;
 use roxmltree::{Document, Node, ParsingOptions};
 use tacet_ir::{
     decompose_duration, AnchoredChordSymbol, ArticulationSet, ChordFretboard, Clef, DiatonicStep,
-    DynamicMark, EventKind, FretPosition, GraceNote, GuitarHarmonicKind, GuitarSlideKind,
-    GuitarTechnique, KeySignature, LyricToken, MeasureAttributes, NoteData, OrnamentSet, Pitch,
-    ScoreDocument, ScoreMetadata, SlurRole, SpannerKind, TimeSignature, TimedEvent, Voice,
-    STANDARD_GUITAR_TUNING_MIDI,
+    DynamicMark, EventKind, FretPosition, GraceNote, GuitarBrushDirection, GuitarHarmonicKind,
+    GuitarSlideKind, GuitarTechnique, KeySignature, LyricToken, MeasureAttributes, NoteData,
+    OrnamentSet, Pitch, ScoreDocument, ScoreMetadata, SlurRole, SpannerKind, TimeSignature,
+    TimedEvent, Voice, STANDARD_GUITAR_TUNING_MIDI,
 };
 
 use crate::mxl_zip::{decode_xml_bytes, extract_zip_entry_bytes, write_zip_entries};
@@ -137,6 +137,8 @@ struct GpifTrackInfo {
     capo_fret: u8,
     midi_channel: Option<u8>,
     gm_program: Option<u8>,
+    volume: u8,
+    pan: u8,
     diagrams: HashMap<String, (String, ChordFretboard)>,
 }
 
@@ -166,6 +168,8 @@ struct GpifBeatInfo {
     chord_id: Option<String>,
     free_text: Option<String>,
     palm_mute_beat: bool,
+    tap_beat: bool,
+    brush: Option<GuitarBrushDirection>,
 }
 
 #[derive(Debug, Clone)]
@@ -286,6 +290,16 @@ fn import_gpif_xml(xml_str: &str) -> Result<ScoreDocument, FormatError> {
                 .and_then(|n| child_text(n, "Program"))
                 .and_then(|s| s.parse::<u8>().ok())
                 .map(|p| p.min(127));
+            let volume = child_by_tag(tr, "GeneralMidi")
+                .and_then(|n| child_text(n, "Volume"))
+                .and_then(|s| s.parse::<u8>().ok())
+                .map(|v| v.min(127))
+                .unwrap_or(100);
+            let pan = child_by_tag(tr, "GeneralMidi")
+                .and_then(|n| child_text(n, "Pan"))
+                .and_then(|s| s.parse::<u8>().ok())
+                .map(|v| v.min(127))
+                .unwrap_or(64);
 
             // Locate Staff Properties (GP7/GP8 stores tuning/capo/diagrams under Staves/Staff/Properties or Track/Properties)
             let staff_node = child_by_tag(tr, "Staves")
@@ -389,6 +403,8 @@ fn import_gpif_xml(xml_str: &str) -> Result<ScoreDocument, FormatError> {
                     capo_fret,
                     midi_channel: if is_drum { Some(9) } else { midi_channel },
                     gm_program,
+                    volume,
+                    pan,
                     diagrams,
                 },
             );
@@ -463,6 +479,18 @@ fn import_gpif_xml(xml_str: &str) -> Result<ScoreDocument, FormatError> {
             }
             if gpif_property(n, "PalmMuted").is_some() {
                 technique.palm_mute = true;
+            }
+            if child_by_tag(n, "AntiAccent").is_some() {
+                technique.ghost_note = true;
+            }
+            if child_by_tag(n, "LetRing").is_some() {
+                technique.let_ring = true;
+            }
+            if child_by_tag(n, "Vibrato").is_some() {
+                technique.vibrato = true;
+            }
+            if gpif_property(n, "Tapped").is_some() {
+                technique.tap = true;
             }
             if gpif_property(n, "Harmonic").is_some() || gpif_property(n, "HarmonicType").is_some()
             {
@@ -556,6 +584,14 @@ fn import_gpif_xml(xml_str: &str) -> Result<ScoreDocument, FormatError> {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
             let palm_mute_beat = gpif_property(b, "PalmMuted").is_some();
+            let tap_beat = gpif_property(b, "Tapped").is_some();
+            let brush = child_text(b, "Brush")
+                .or_else(|| gpif_property(b, "Brush").and_then(|p| child_text(p, "Direction")))
+                .and_then(|dir| match dir.trim().to_ascii_lowercase().as_str() {
+                    "down" => Some(GuitarBrushDirection::Down),
+                    "up" => Some(GuitarBrushDirection::Up),
+                    _ => None,
+                });
 
             beats_map.insert(
                 id.to_owned(),
@@ -569,6 +605,8 @@ fn import_gpif_xml(xml_str: &str) -> Result<ScoreDocument, FormatError> {
                     chord_id,
                     free_text,
                     palm_mute_beat,
+                    tap_beat,
+                    brush,
                 },
             );
         }
@@ -681,6 +719,8 @@ fn import_gpif_xml(xml_str: &str) -> Result<ScoreDocument, FormatError> {
         doc.parts[p_idx].capo_fret = info.capo_fret;
         doc.parts[p_idx].midi_channel = info.midi_channel;
         doc.parts[p_idx].gm_program = info.gm_program;
+        doc.parts[p_idx].volume = info.volume;
+        doc.parts[p_idx].pan = info.pan;
         doc.parts[p_idx].show_chord_diagrams = !info.diagrams.is_empty();
         active_tracks.push(info);
     }
@@ -839,6 +879,12 @@ fn import_gpif_xml(xml_str: &str) -> Result<ScoreDocument, FormatError> {
                         let mut tech = ni.technique;
                         if beat.palm_mute_beat {
                             tech.palm_mute = true;
+                        }
+                        if beat.tap_beat {
+                            tech.tap = true;
+                        }
+                        if tech.brush.is_none() && beat.brush.is_some() {
+                            tech.brush = beat.brush;
                         }
 
                         if track.clef == Clef::Percussion {
@@ -1332,6 +1378,8 @@ struct GpBinaryTrackHeader {
     capo: u8,
     midi_channel: u8,
     gm_program: u8,
+    volume: u8,
+    pan: u8,
 }
 
 fn import_gp_binary(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
@@ -1417,10 +1465,24 @@ fn import_gp_binary(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
 
     // 64 MIDI channels (4 ports × 16 channels)
     let mut channel_programs = [25u8; 64];
-    for prog_slot in &mut channel_programs {
+    let mut channel_volumes = [100u8; 64];
+    let mut channel_pans = [64u8; 64];
+    for ch_i in 0..64 {
         let inst = cur.read_i32()?;
-        cur.skip(8)?; // vol, pan, cho, rev, pha, tre, blank1, blank2
-        *prog_slot = inst.clamp(0, 127) as u8;
+        let gp_vol = cur.read_u8()?;
+        let gp_pan = cur.read_u8()?;
+        cur.skip(6)?; // cho, rev, pha, tre, blank1, blank2
+        channel_programs[ch_i] = inst.clamp(0, 127) as u8;
+        channel_volumes[ch_i] = if gp_vol == 13 {
+            100
+        } else {
+            ((u16::from(gp_vol.min(16)) * 127 + 8) / 16).min(127) as u8
+        };
+        channel_pans[ch_i] = if gp_pan == 8 {
+            64
+        } else {
+            ((u16::from(gp_pan.min(16)) * 127 + 8) / 16).min(127) as u8
+        };
     }
 
     // Musical directions (19 × i16) + Master reverb (i32) in GP5
@@ -1584,6 +1646,8 @@ fn import_gp_binary(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
             capo,
             midi_channel: if is_drums { 9 } else { midi_ch_0based },
             gm_program: channel_programs[ch_idx],
+            volume: channel_volumes[ch_idx],
+            pan: channel_pans[ch_idx],
         });
     }
     if major >= 5 {
@@ -1625,6 +1689,8 @@ fn import_gp_binary(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
         }
         doc.parts[p_idx].midi_channel = Some(th.midi_channel);
         doc.parts[p_idx].gm_program = Some(th.gm_program);
+        doc.parts[p_idx].volume = th.volume;
+        doc.parts[p_idx].pan = th.pan;
     }
 
     let mut cur_time = initial_time;
@@ -1723,11 +1789,16 @@ fn import_gp_binary(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
                     }
 
                     let mut beat_ornaments = OrnamentSet::empty();
+                    let mut beat_tap = false;
+                    let mut beat_brush: Option<GuitarBrushDirection> = None;
                     if (bflags & 0x08) != 0 {
                         let ef1 = cur.read_u8()?;
                         let ef2 = if major >= 4 { cur.read_u8()? } else { 0 };
                         if (ef1 & 0x20) != 0 {
-                            let _slap = cur.read_u8()?;
+                            let slap = cur.read_u8()?;
+                            if slap == 1 {
+                                beat_tap = true;
+                            }
                             if major == 3 {
                                 cur.skip(4)?; // GP3 tremolo value
                             }
@@ -1738,7 +1809,11 @@ fn import_gp_binary(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
                         if (ef1 & 0x40) != 0 {
                             let down = cur.read_u8()?;
                             let up = cur.read_u8()?;
-                            if down > 0 || up > 0 {
+                            if down > 0 && up == 0 {
+                                beat_brush = Some(GuitarBrushDirection::Down);
+                            } else if up > 0 && down == 0 {
+                                beat_brush = Some(GuitarBrushDirection::Up);
+                            } else if down > 0 && up > 0 {
                                 beat_ornaments |= OrnamentSet::ARPEGGIO;
                             }
                         }
@@ -1803,6 +1878,15 @@ fn import_gp_binary(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
                         if note_type == 3 {
                             tech.dead_note = true;
                         }
+                        if (nflags & 0x04) != 0 {
+                            tech.ghost_note = true;
+                        }
+                        if beat_tap {
+                            tech.tap = true;
+                        }
+                        if beat_brush.is_some() {
+                            tech.brush = beat_brush;
+                        }
 
                         // Note effects
                         if (nflags & 0x08) != 0 {
@@ -1821,6 +1905,9 @@ fn import_gp_binary(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
                             }
                             if major == 3 && (ne1 & 0x04) != 0 {
                                 tech.slide = Some(GuitarSlideKind::ShiftUp);
+                            }
+                            if (ne1 & 0x08) != 0 {
+                                tech.let_ring = true;
                             }
                             if (ne1 & 0x10) != 0 {
                                 let g_fret = cur.read_i8()?.clamp(0, 29) as u8;
@@ -1881,6 +1968,9 @@ fn import_gp_binary(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
                             if (ne2 & 0x20) != 0 {
                                 cur.skip(2)?; // trill fret + period
                                 beat_ornaments |= OrnamentSet::TRILL;
+                            }
+                            if (ne2 & 0x40) != 0 {
+                                tech.vibrato = true;
                             }
                         }
 
@@ -2243,15 +2333,27 @@ pub fn export_gp5(doc: &ScoreDocument) -> Vec<u8> {
 
     // 64 MIDI channels
     let mut programs = [25i32; 64];
+    let mut volumes = [13u8; 64];
+    let mut pans = [8u8; 64];
     for (p_idx, part) in doc.parts.iter().enumerate() {
         let ch = part.effective_midi_channel(p_idx) as usize;
         if ch < 64 {
             programs[ch] = i32::from(part.gm_program.unwrap_or(25));
+            volumes[ch] = if part.volume == 100 {
+                13
+            } else {
+                ((u16::from(part.volume.min(127)) * 16 + 63) / 127).min(16) as u8
+            };
+            pans[ch] = if part.pan == 64 {
+                8
+            } else {
+                ((u16::from(part.pan.min(127)) * 16 + 63) / 127).min(16) as u8
+            };
         }
     }
-    for prog in programs {
-        out.extend_from_slice(&prog.to_le_bytes());
-        out.extend_from_slice(&[13, 8, 0, 0, 0, 0, 0, 0]);
+    for ch_i in 0..64 {
+        out.extend_from_slice(&programs[ch_i].to_le_bytes());
+        out.extend_from_slice(&[volumes[ch_i], pans[ch_i], 0, 0, 0, 0, 0, 0]);
     }
 
     // Musical directions (38 bytes) + master reverb (4 bytes)
@@ -2398,6 +2500,16 @@ pub fn export_gp5(doc: &ScoreDocument) -> Vec<u8> {
                         None
                     };
 
+                    let beat_note_slice: Vec<&NoteData> = match &ev.kind {
+                        EventKind::Note(n) => vec![n],
+                        EventKind::Chord(ns) => ns.iter().collect(),
+                        EventKind::Rest => Vec::new(),
+                    };
+                    let beat_has_tap = beat_note_slice.iter().any(|n| n.technique.tap);
+                    let beat_brush = beat_note_slice.iter().find_map(|n| n.technique.brush);
+                    let has_beat_fx = beat_has_tap
+                        || beat_brush.is_some()
+                        || ev.ornaments.contains(OrnamentSet::ARPEGGIO);
                     let mut bflags = 0u8;
                     if dotted {
                         bflags |= 0x01;
@@ -2408,7 +2520,7 @@ pub fn export_gp5(doc: &ScoreDocument) -> Vec<u8> {
                     if lyric_here.is_some() {
                         bflags |= 0x04;
                     }
-                    if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
+                    if has_beat_fx {
                         bflags |= 0x08;
                     }
                     if tempo_here.is_some() {
@@ -2454,10 +2566,34 @@ pub fn export_gp5(doc: &ScoreDocument) -> Vec<u8> {
                         write_int_byte_size_string(&mut out, &lyr.text);
                     }
                     if (bflags & 0x08) != 0 {
-                        out.push(0x40); // stroke
+                        let mut ef1 = 0u8;
+                        if beat_has_tap {
+                            ef1 |= 0x20;
+                        }
+                        if beat_brush.is_some() || ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
+                            ef1 |= 0x40;
+                        }
+                        out.push(ef1);
                         out.push(0x00);
-                        out.push(0); // down
-                        out.push(2); // up arpeggio
+                        if (ef1 & 0x20) != 0 {
+                            out.push(1); // 1 = Tapping
+                        }
+                        if (ef1 & 0x40) != 0 {
+                            match beat_brush {
+                                Some(GuitarBrushDirection::Down) => {
+                                    out.push(2);
+                                    out.push(0);
+                                }
+                                Some(GuitarBrushDirection::Up) => {
+                                    out.push(0);
+                                    out.push(2);
+                                }
+                                None => {
+                                    out.push(2);
+                                    out.push(2);
+                                }
+                            }
+                        }
                     }
                     if let Some(bpm) = tempo_here {
                         out.push(0xFF); // instrument unchanged
@@ -2518,6 +2654,8 @@ pub fn export_gp5(doc: &ScoreDocument) -> Vec<u8> {
                         let tech = nd.technique;
                         let has_fx = tech.bend_quarter_tones > 0
                             || tech.hammer_pull
+                            || tech.let_ring
+                            || tech.vibrato
                             || tech.slide.is_some()
                             || tech.harmonic.is_some()
                             || tech.palm_mute
@@ -2525,6 +2663,9 @@ pub fn export_gp5(doc: &ScoreDocument) -> Vec<u8> {
                             || ev.ornaments.contains(OrnamentSet::TRILL)
                             || ev.ornaments.contains(OrnamentSet::TREMOLO_2);
                         let mut nflags = 0x20u8; // type + fret present
+                        if tech.ghost_note {
+                            nflags |= 0x04;
+                        }
                         if ev.articulations.contains(ArticulationSet::ACCENT) {
                             nflags |= 0x40;
                         }
@@ -2563,6 +2704,9 @@ pub fn export_gp5(doc: &ScoreDocument) -> Vec<u8> {
                             if tech.hammer_pull {
                                 ne1 |= 0x02;
                             }
+                            if tech.let_ring {
+                                ne1 |= 0x08;
+                            }
                             if ev.articulations.contains(ArticulationSet::STACCATO) {
                                 ne2 |= 0x01;
                             }
@@ -2580,6 +2724,9 @@ pub fn export_gp5(doc: &ScoreDocument) -> Vec<u8> {
                             }
                             if ev.ornaments.contains(OrnamentSet::TRILL) {
                                 ne2 |= 0x20;
+                            }
+                            if tech.vibrato {
+                                ne2 |= 0x40;
                             }
                             out.push(ne1);
                             out.push(ne2);
@@ -2737,9 +2884,19 @@ pub fn export_gp(doc: &ScoreDocument) -> Result<Vec<u8>, FormatError> {
             "      <InstrumentSet><Type>{}</Type></InstrumentSet>",
             if is_drums { "drumKit" } else { "guitar" }
         );
+        let vol_xml = if part.volume != 100 {
+            format!("<Volume>{}</Volume>", part.volume.min(127))
+        } else {
+            String::new()
+        };
+        let pan_xml = if part.pan != 64 {
+            format!("<Pan>{}</Pan>", part.pan.min(127))
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             xml,
-            "      <GeneralMidi><Program>{prog}</Program><PrimaryChannel>{ch}</PrimaryChannel></GeneralMidi>"
+            "      <GeneralMidi><Program>{prog}</Program><PrimaryChannel>{ch}</PrimaryChannel>{vol_xml}{pan_xml}</GeneralMidi>"
         );
         xml.push_str("      <Staves><Staff><Properties>\n");
         if part.initial_clef == Clef::Tab {
@@ -2894,6 +3051,15 @@ pub fn export_gp(doc: &ScoreDocument) -> Result<Vec<u8>, FormatError> {
                         if ev.ornaments.contains(OrnamentSet::TRILL) {
                             notes_xml.push_str("<Trill>1</Trill>");
                         }
+                        if nd.technique.ghost_note {
+                            notes_xml.push_str("<AntiAccent>Normal</AntiAccent>");
+                        }
+                        if nd.technique.let_ring {
+                            notes_xml.push_str("<LetRing/>");
+                        }
+                        if nd.technique.vibrato {
+                            notes_xml.push_str("<Vibrato>Slight</Vibrato>");
+                        }
                         notes_xml.push_str("<Properties>");
                         if part.initial_clef == Clef::Percussion {
                             let _ = write!(
@@ -2930,6 +3096,9 @@ pub fn export_gp(doc: &ScoreDocument) -> Result<Vec<u8>, FormatError> {
                         if tech.palm_mute {
                             notes_xml
                                 .push_str(r#"<Property name="PalmMuted"><Enable/></Property>"#);
+                        }
+                        if tech.tap {
+                            notes_xml.push_str(r#"<Property name="Tapped"><Enable/></Property>"#);
                         }
                         if let Some(hk) = tech.harmonic {
                             let ht = match hk {
@@ -2985,7 +3154,18 @@ pub fn export_gp(doc: &ScoreDocument) -> Result<Vec<u8>, FormatError> {
                     if ev.articulations.contains(ArticulationSet::STACCATO) {
                         beats_xml.push_str("<Staccato/>");
                     }
-                    if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
+                    let gpif_brush = match &ev.kind {
+                        EventKind::Note(n) => n.technique.brush,
+                        EventKind::Chord(ns) => ns.iter().find_map(|n| n.technique.brush),
+                        EventKind::Rest => None,
+                    };
+                    if let Some(dir) = gpif_brush {
+                        let d_str = match dir {
+                            GuitarBrushDirection::Down => "Down",
+                            GuitarBrushDirection::Up => "Up",
+                        };
+                        let _ = write!(beats_xml, "<Brush>{d_str}</Brush>");
+                    } else if ev.ornaments.contains(OrnamentSet::ARPEGGIO) {
                         beats_xml.push_str("<Arpeggio>Up</Arpeggio>");
                     }
                     if v_idx == 0 {

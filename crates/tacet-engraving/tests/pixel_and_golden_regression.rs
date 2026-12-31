@@ -2338,3 +2338,292 @@ fn guitar_techniques_tunings_and_chord_diagrams_golden_and_pixel_disjoint() {
         diff_ratio * 100.0
     );
 }
+
+fn build_guitar_vibrato_tap_brush_letring_and_drum_ghost_fixture() -> ScoreDocument {
+    use tacet_ir::{
+        standard_guitar_chord_fretboard, AnchoredChordSymbol, FretPosition, GuitarBrushDirection,
+        GuitarTechnique,
+    };
+
+    let key = KeySignature::new(0);
+    let mut doc = ScoreDocument::new(ScoreMetadata {
+        title: "Funk Rock Techniques & Ghost Groove".to_owned(),
+        composer: "Tacet v0.11.0 Engraving Audit".to_owned(),
+        initial_key: key,
+        initial_time: TimeSignature::new(4, 4),
+        initial_tempo_bpm: 108,
+    });
+
+    let p_gtr = doc.add_part("p1", "Lead Guitar (Drop D)", Clef::Tab);
+    let drop_d: [u8; 6] = [64, 59, 55, 50, 45, 38];
+    doc.parts[p_gtr].string_tuning = Some(drop_d.to_vec());
+    doc.parts[p_gtr].gm_program = Some(29);
+    doc.parts[p_gtr].show_chord_diagrams = true;
+
+    let p_drm = doc.add_part("p2", "Drum Kit", Clef::Percussion);
+
+    let mut gtr_mids = Vec::new();
+    for _ in 0..4 {
+        gtr_mids.push(doc.alloc_measure(p_gtr));
+        doc.alloc_measure(p_drm);
+    }
+
+    let mk_tab = |string: u8, fret: u8, denom: u32, tech: GuitarTechnique| -> TimedEvent {
+        let pitch = FretPosition::new(string, fret).pitch_in_key_with_tuning(key, &drop_d, 0);
+        let mut nd = NoteData::with_fret(pitch, string, fret, false);
+        nd.technique = tech;
+        let mut ev = TimedEvent::note(pitch, denom, 0);
+        ev.kind = EventKind::Note(nd);
+        ev
+    };
+
+    let mk_chord =
+        |pairs: &[(u8, u8)], denom: u32, brush: Option<GuitarBrushDirection>| -> TimedEvent {
+            let notes: Vec<NoteData> = pairs
+                .iter()
+                .map(|&(s, f)| {
+                    let p = FretPosition::new(s, f).pitch_in_key_with_tuning(key, &drop_d, 0);
+                    let mut nd = NoteData::with_fret(p, s, f, false);
+                    nd.technique.brush = brush;
+                    nd
+                })
+                .collect();
+            let mut ev = TimedEvent::note(notes[0].pitch, denom, 0);
+            ev.kind = EventKind::Chord(notes);
+            ev
+        };
+
+    // Chord diagrams on M1 (Dm7) and M3 (G7)
+    doc.parts[p_gtr].measures[0].chords = vec![AnchoredChordSymbol {
+        beat_offset: Ratio::new(0, 1),
+        text: "Dm7".to_owned(),
+        fretboard: standard_guitar_chord_fretboard("Dm7"),
+    }];
+    doc.parts[p_gtr].measures[2].chords = vec![AnchoredChordSymbol {
+        beat_offset: Ratio::new(0, 1),
+        text: "G7".to_owned(),
+        fretboard: standard_guitar_chord_fretboard("G7"),
+    }];
+
+    let t0 = GuitarTechnique::default();
+    let vib = GuitarTechnique {
+        vibrato: true,
+        ..Default::default()
+    };
+    let tap = GuitarTechnique {
+        tap: true,
+        ..Default::default()
+    };
+    let ghost = GuitarTechnique {
+        ghost_note: true,
+        ..Default::default()
+    };
+    let pm = GuitarTechnique {
+        palm_mute: true,
+        ..Default::default()
+    };
+    let lr = GuitarTechnique {
+        let_ring: true,
+        ..Default::default()
+    };
+
+    // M1: BrushDown Dm chord, ghost fret (7), tap T (12), vibrato (10)
+    doc.push_event(
+        p_gtr,
+        0,
+        0,
+        mk_chord(
+            &[(6, 0), (5, 0), (4, 0), (3, 2), (2, 1), (1, 1)],
+            4,
+            Some(GuitarBrushDirection::Down),
+        ),
+    );
+    doc.push_event(p_gtr, 0, 0, mk_tab(3, 7, 4, ghost));
+    doc.push_event(p_gtr, 0, 0, mk_tab(1, 12, 4, tap));
+    doc.push_event(p_gtr, 0, 0, mk_tab(2, 10, 4, vib));
+
+    // M2: Let ring arpeggio across bar + explicit SpannerKind::LetRing
+    doc.push_event(p_gtr, 1, 0, mk_tab(6, 0, 4, lr));
+    doc.push_event(p_gtr, 1, 0, mk_tab(4, 0, 4, lr));
+    doc.push_event(p_gtr, 1, 0, mk_tab(3, 2, 4, lr));
+    doc.push_event(p_gtr, 1, 0, mk_tab(2, 3, 4, lr));
+    doc.add_spanner(
+        SpannerKind::LetRing,
+        p_gtr,
+        gtr_mids[1],
+        Ratio::new(0, 1),
+        gtr_mids[1],
+        Ratio::new(3, 4),
+        false,
+    );
+
+    // M3: BrushUp G7 chord + palm-muted eighths + vibrato quarter
+    doc.push_event(
+        p_gtr,
+        2,
+        0,
+        mk_chord(
+            &[(6, 5), (5, 5), (4, 3), (3, 4), (2, 3), (1, 3)],
+            4,
+            Some(GuitarBrushDirection::Up),
+        ),
+    );
+    doc.push_event(p_gtr, 2, 0, mk_tab(6, 5, 8, pm));
+    doc.push_event(p_gtr, 2, 0, mk_tab(6, 5, 8, pm));
+    doc.push_event(p_gtr, 2, 0, mk_tab(5, 5, 8, pm));
+    doc.push_event(p_gtr, 2, 0, mk_tab(5, 5, 8, pm));
+    doc.push_event(p_gtr, 2, 0, mk_tab(1, 7, 4, vib));
+    doc.add_spanner(
+        SpannerKind::PalmMute,
+        p_gtr,
+        gtr_mids[2],
+        Ratio::new(1, 4),
+        gtr_mids[2],
+        Ratio::new(3, 4),
+        false,
+    );
+
+    // M4: Tap, ghost fret, BrushDown resolution chord
+    doc.push_event(p_gtr, 3, 0, mk_tab(1, 14, 4, tap));
+    doc.push_event(p_gtr, 3, 0, mk_tab(2, 8, 4, ghost));
+    doc.push_event(p_gtr, 3, 0, mk_tab(3, 7, 4, t0));
+    doc.push_event(
+        p_gtr,
+        3,
+        0,
+        mk_chord(
+            &[(6, 0), (5, 0), (4, 0), (3, 2), (2, 3), (1, 5)],
+            4,
+            Some(GuitarBrushDirection::Down),
+        ),
+    );
+
+    // Part 1: Drum Kit groove with snare ghost notes `(●)` + multi-limb hits + tom fill
+    let mk_drum = |midis: &[(u8, bool)], denom: u32| -> TimedEvent {
+        let notes: Vec<NoteData> = midis
+            .iter()
+            .map(|&(m, is_ghost)| {
+                let mut nd = NoteData::new(Pitch::from_midi_with_key(m, key));
+                nd.technique.ghost_note = is_ghost;
+                nd
+            })
+            .collect();
+        let mut ev = TimedEvent::note(notes[0].pitch, denom, 0);
+        ev.kind = if notes.len() == 1 {
+            EventKind::Note(notes[0])
+        } else {
+            EventKind::Chord(notes)
+        };
+        ev
+    };
+
+    for m_idx in 0..3 {
+        let beat1_cym = if m_idx == 0 { 49 } else { 42 };
+        doc.push_event(
+            p_drm,
+            m_idx,
+            0,
+            mk_drum(&[(36, false), (beat1_cym, false)], 8),
+        );
+        doc.push_event(p_drm, m_idx, 0, mk_drum(&[(42, false)], 8));
+        doc.push_event(p_drm, m_idx, 0, mk_drum(&[(38, false), (42, false)], 8));
+        doc.push_event(p_drm, m_idx, 0, mk_drum(&[(38, true), (42, false)], 8));
+        doc.push_event(p_drm, m_idx, 0, mk_drum(&[(36, false), (42, false)], 8));
+        doc.push_event(p_drm, m_idx, 0, mk_drum(&[(38, true)], 8));
+        doc.push_event(p_drm, m_idx, 0, mk_drum(&[(38, false), (46, false)], 8));
+        doc.push_event(p_drm, m_idx, 0, mk_drum(&[(42, false)], 8));
+    }
+    // M4: Tom fill + ghost snare + final crash+kick
+    doc.push_event(p_drm, 3, 0, mk_drum(&[(48, false)], 8));
+    doc.push_event(p_drm, 3, 0, mk_drum(&[(48, false)], 8));
+    doc.push_event(p_drm, 3, 0, mk_drum(&[(45, false)], 8));
+    doc.push_event(p_drm, 3, 0, mk_drum(&[(45, false)], 8));
+    doc.push_event(p_drm, 3, 0, mk_drum(&[(38, true)], 8));
+    doc.push_event(p_drm, 3, 0, mk_drum(&[(41, false)], 8));
+    doc.push_event(p_drm, 3, 0, mk_drum(&[(36, false), (49, false)], 4));
+
+    doc
+}
+
+#[test]
+fn guitar_vibrato_tap_brush_letring_and_drum_ghost_golden_and_pixel_disjoint() {
+    let opt = deterministic_usvg_options();
+    let update = std::env::var("TACET_UPDATE_GOLDEN").as_deref() == Ok("1");
+    let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../../tests/golden_staff/guitar_vibrato_tap_brush_letring_and_drum_ghost_bravura.png",
+    );
+    let doc = build_guitar_vibrato_tap_brush_letring_and_drum_ghost_fixture();
+
+    for mode in [NotationViewMode::Staff, NotationViewMode::StaffTab] {
+        let eng = engrave_score_with_view(&doc, MusicFontTheme::Bravura, 92.0, mode);
+        let bbox_viols =
+            audit_engraved_score_with_measurer(&doc, &eng, measure_embedded_text_bbox_sp);
+        assert!(
+            bbox_viols.is_empty(),
+            "v0.11 guitar/drum techniques ({mode:?}) bbox audit failed: {bbox_viols:#?}"
+        );
+        let aes_viols = audit_typographic_aesthetics(&doc, &eng);
+        assert!(
+            aes_viols.is_empty(),
+            "v0.11 guitar/drum techniques ({mode:?}) aesthetics lint failed: {aes_viols:#?}"
+        );
+        for sys in &eng.systems {
+            audit_staff_system_pixel_layers(
+                &format!("guitar-drum-v011-{mode:?}"),
+                &eng,
+                sys,
+                &opt,
+                false,
+            );
+        }
+        audit_rendered_note_ink_density(&format!("guitar-drum-v011-{mode:?}"), &eng, &opt);
+
+        let all_prims: Vec<&DrawPrimitive> = eng
+            .systems
+            .iter()
+            .flat_map(|s| s.primitives.iter())
+            .collect();
+        for needle in ["T", "let ring", "P.M."] {
+            assert!(
+                all_prims.iter().any(|p| matches!(
+                    p,
+                    DrawPrimitive::TextLabel { text, .. } if text == needle
+                )),
+                "expected text label '{needle}' in {mode:?}"
+            );
+        }
+    }
+
+    let eng_golden =
+        engrave_score_with_view(&doc, MusicFontTheme::Bravura, 92.0, NotationViewMode::Staff);
+    let svg = render_to_svg(&eng_golden, 13.0);
+    let actual_pixmap = rasterize_svg_to_pixmap(&svg, &opt, false);
+    if update {
+        save_pixmap_png(&actual_pixmap, &golden_path);
+        return;
+    }
+    assert!(
+        golden_path.exists(),
+        "Missing Golden PNG {}. Generate with: TACET_UPDATE_GOLDEN=1 cargo test -p tacet-engraving --test pixel_and_golden_regression guitar_vibrato_tap_brush_letring_and_drum_ghost_golden_and_pixel_disjoint",
+        golden_path.display()
+    );
+    let (gw, gh, golden_rgba) = load_png_rgba(&golden_path);
+    assert_eq!(
+        (actual_pixmap.width(), actual_pixmap.height()),
+        (gw, gh),
+        "Golden PNG dimension mismatch for guitar_vibrato_tap_brush_letring_and_drum_ghost_bravura"
+    );
+    let mut actual_rgba = vec![0u8; (gw * gh * 4) as usize];
+    for (i, p) in actual_pixmap.pixels().iter().enumerate() {
+        actual_rgba[i * 4] = p.red();
+        actual_rgba[i * 4 + 1] = p.green();
+        actual_rgba[i * 4 + 2] = p.blue();
+        actual_rgba[i * 4 + 3] = p.alpha();
+    }
+    let (ssim, diff_ratio, diff_px) = compute_rgba_ssim(&actual_rgba, &golden_rgba, gw, gh);
+    assert!(
+        ssim >= 0.9990 && diff_ratio <= 0.0005,
+        "Golden PNG regression failed for guitar_vibrato_tap_brush_letring_and_drum_ghost_bravura: SSIM={ssim:.6}, diff_ratio={:.5}% ({diff_px} px)",
+        diff_ratio * 100.0
+    );
+}

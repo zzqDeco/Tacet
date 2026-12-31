@@ -27,6 +27,8 @@ export_png = "고해상도 PNG 내보내기…"
 export_pdf = "페이지 분할 PDF 내보내기…"
 export_musicxml = "MusicXML 내보내기…"
 export_mxl = "압축 MXL 내보내기…"
+export_gp = "Guitar Pro (.gp) 내보내기…"
+export_gp5 = "Guitar Pro 5 (.gp5) 내보내기…"
 export_midi = "표준 MIDI (.mid) 내보내기…"
 export_wav = "오디오 WAV 내보내기…"
 export_abc = "ABC 악보 내보내기…"
@@ -188,12 +190,41 @@ toggle_midi_record = "실시간 하드웨어 MIDI 녹음 전환"
 gm_piano = "악기 (활성 파트): 어쿠스틱 그랜드 피아노 (GM 0)"
 gm_epiano = "악기 (활성 파트): 일렉트릭 피아노 1 (GM 4)"
 gm_nylon_guitar = "악기 (활성 파트): 나일론 어쿠스틱 기타 (GM 24)"
+gm_steel_guitar = "악기 (활성 파트): 스틸 어쿠스틱 기타 (GM 25)"
+gm_clean_electric = "악기 (활성 파트): 클린 일렉트릭 기타 (GM 27)"
+gm_overdrive_guitar = "악기 (활성 파트): 오버드라이브 일렉트릭 기타 (GM 29)"
 gm_acoustic_bass = "악기 (활성 파트): 어쿠스틱 베이스 (GM 32)"
+gm_electric_bass = "악기 (활성 파트): 핑거 일렉트릭 베이스 (GM 33)"
 gm_violin = "악기 (활성 파트): 바이올린 (GM 40)"
 gm_cello = "악기 (활성 파트): 첼로 (GM 42)"
 gm_trumpet = "악기 (활성 파트): 트럼펫 (GM 56)"
 gm_flute = "악기 (활성 파트): 플루트 (GM 73)"
 gm_synth_pad = "악기 (활성 파트): 웜 신스 패드 (GM 89)"
+guitar_tuning_standard = "기타 튜닝: 6현 스탠다드 (E A D G B E)"
+guitar_tuning_drop_d = "기타 튜닝: 6현 드롭 D (D A D G B E)"
+guitar_tuning_eb = "기타 튜닝: 6현 반음 내림 (E♭)"
+guitar_tuning_dadgad = "기타 튜닝: 6현 DADGAD"
+guitar_tuning_open_g = "기타 튜닝: 6현 오픈 G (D G D G B D)"
+guitar_tuning_7str = "기타 튜닝: 7현 스탠다드 (B E A D G B E)"
+guitar_tuning_bass4 = "베이스 튜닝: 4현 스탠다드 일렉트릭 베이스 (E A D G)"
+guitar_tuning_bass5 = "베이스 튜닝: 5현 스탠다드 일렉트릭 베이스 (B E A D G)"
+guitar_tuning_ukulele = "우쿨렐레 튜닝: 4현 스탠다드 (G C E A)"
+guitar_capo_0 = "기타 카포: 카포 해제 (0)"
+guitar_capo_2 = "기타 카포: 2프렛 (Capo II)"
+guitar_capo_3 = "기타 카포: 3프렛 (Capo III)"
+guitar_capo_4 = "기타 카포: 4프렛 (Capo IV)"
+guitar_capo_5 = "기타 카포: 5프렛 (Capo V)"
+guitar_capo_up = "기타 카포: +1프렛 올리기"
+guitar_capo_down = "기타 카포: −1프렛 내리기"
+guitar_toggle_chord_diagrams = "기타 코드 다이어그램 표시 전환 (자동 채우기)"
+mixer_toggle_solo = "믹서: 활성 파트 솔로 전환 (S)"
+mixer_toggle_mute = "믹서: 활성 파트 음소거 전환 (M)"
+mixer_reset_all = "믹서: 모든 파트 음소거 및 솔로 해제"
+mixer_vol_up = "믹서: 활성 파트 볼륨 높이기 (+15%)"
+mixer_vol_down = "믹서: 활성 파트 볼륨 낮추기 (−15%)"
+mixer_pan_left = "믹서: 활성 파트 패닝 왼쪽 (L)"
+mixer_pan_center = "믹서: 활성 파트 패닝 중앙 (C)"
+mixer_pan_right = "믹서: 활성 파트 패닝 오른쪽 (R)"
 refresh_midi = "하드웨어 MIDI 포트 새로고침"
 synth_builtin = "음원: 내장 어쿠스틱 피아노"
 synth_cycle = "음원: 설치됨 / 최근 음원 순환 전환"
@@ -573,8 +604,21 @@ table = [
     ["B / ⇧B", "벤딩 폭 순환 (1/2 → full → 1½ → 해제) / 릴리즈 전환"],
     ["S / H", "슬라이드 순환 (상행 / 하행 / 레가토) / 해머온·풀오프 (H/P) 전환"],
     ["X / O / M", "뮤트 음(✕) / 하모닉스(<12> 자연→인공) / 팜 뮤트(P.M.) 전환"],
+    ["V / T / L / G / D / U", "비브라토(~~~) / 태핑(T) / 렛 링(let ring) / 고스트 노트(n) / 다운·업 스트럼(↓/↑)"],
     ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6", "음가 설정 (온 / 2분 / 4분 / 8분 / 16분음표)"],
-    ["⌘O Guitar Pro 가져오기", ".gp (GP7/GP8) 및 .gp3/.gp4/.gp5 네이티브 다중 트랙 지원 (튜닝·카포·코드 다이어그램·드럼)"],
+    ["⌃⌥F / ⌘K 튜닝·카포", "코드 다이어그램 전환 (자동 채우기) / 기타·베이스·우쿨렐레 9종 튜닝 및 카포 0–12"],
+    ["⌃⌥G / ⌃⌥⇧G", "Guitar Pro (.gp) / Guitar Pro 5 (.gp5) 내보내기 (⌘O 네이티브 가져오기 지원)"],
+]
+
+[[manual.sections]]
+heading = "드럼 캔버스 직접 입력 및 실시간 멀티트랙 믹서"
+table = [
+    ["K (B) / S / X", "타악기 보표에서 직접 입력 / 해제: 킥(Kick) / 스네어 / 사이드 스틱"],
+    ["H / O / P / C / R", "클로즈드 하이햇 / 오픈 하이햇 / 페달 하이햇 / 크래시 / 라이드 심벌"],
+    ["1 / 2 / 3 / G / A", "하이 탐 / 미드 탐 / 플로어 탐 / 고스트 노트(●) / 악센트"],
+    ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6 / ⌫", "드럼 음가 설정 / 선택 이벤트를 쉼표로 지우기"],
+    ["⌃⌥S / ⌃⌥U / ⌃⌥⇧U", "실시간 믹서: 파트 솔로(S) / 음소거(M) / 전체 해제 (재생 중 즉시 반영)"],
+    ["사이드바 Vol / Pan 버튼", "재생을 멈추지 않고 파트별 볼륨(100/75/50/25%)과 팬(L/C/R) 즉시 전환"],
 ]
 
 [[manual.sections]]

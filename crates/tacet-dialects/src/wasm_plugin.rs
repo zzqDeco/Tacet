@@ -24,8 +24,8 @@ use tacet_authoring_api::{
 };
 use tacet_ir::{
     decompose_duration, duration_from_denom_and_dots, quarter, DiatonicStep, EventId, EventKind,
-    FretPosition, GuitarHarmonicKind, GuitarSlideKind, KeySignature, Measure, NoteData, Pitch,
-    ScoreDocument, SlurRole,
+    FretPosition, GuitarBrushDirection, GuitarHarmonicKind, GuitarSlideKind, KeySignature, Measure,
+    NoteData, Pitch, ScoreDocument, SlurRole,
 };
 use wasmi::{Caller, Config, Engine, Linker, Module, Store};
 
@@ -197,7 +197,10 @@ pub fn seed_default_plugins_in_dir(dir: &Path) -> std::io::Result<()> {
         let should_upgrade_stock = if let Ok(existing) = fs::read_to_string(&wat_path) {
             (stem == "guitar-tab"
                 && existing.contains("(func $open_midi")
-                && !existing.contains("set_last_note_technique"))
+                && !existing.contains("(i32.const 4096)"))
+                || (stem == "drum-grid"
+                    && existing.contains(";; bd / kk -> C2 (36)")
+                    && !existing.contains("set_last_note_technique"))
                 || (stem == "drum-grid"
                     && existing.contains(";; bd -> C2 (36)")
                     && !existing.contains("append_chord_note"))
@@ -491,6 +494,23 @@ impl WasmDialectPlugin {
                             }
                             if (tech_bits & 32) != 0 {
                                 nd.technique.palm_mute = true;
+                            }
+                            if (tech_bits & 128) != 0 {
+                                nd.technique.vibrato = true;
+                            }
+                            if (tech_bits & 256) != 0 {
+                                nd.technique.tap = true;
+                            }
+                            if (tech_bits & 512) != 0 {
+                                nd.technique.let_ring = true;
+                            }
+                            if (tech_bits & 1024) != 0 {
+                                nd.technique.ghost_note = true;
+                            }
+                            if (tech_bits & 2048) != 0 {
+                                nd.technique.brush = Some(GuitarBrushDirection::Down);
+                            } else if (tech_bits & 4096) != 0 {
+                                nd.technique.brush = Some(GuitarBrushDirection::Up);
                             }
                             if bend_q > 0 {
                                 nd.technique.bend_quarter_tones = bend_q.clamp(1, 12) as u8;
@@ -889,6 +909,23 @@ impl TextDialect for WasmDialectPlugin {
                         }
                         if n.technique.bend_release {
                             bits |= 64;
+                        }
+                        if n.technique.vibrato {
+                            bits |= 128;
+                        }
+                        if n.technique.tap {
+                            bits |= 256;
+                        }
+                        if n.technique.let_ring {
+                            bits |= 512;
+                        }
+                        if n.technique.ghost_note {
+                            bits |= 1024;
+                        }
+                        match n.technique.brush {
+                            Some(GuitarBrushDirection::Down) => bits |= 2048,
+                            Some(GuitarBrushDirection::Up) => bits |= 4096,
+                            None => {}
                         }
                         (bits, i32::from(n.technique.bend_quarter_tones))
                     };

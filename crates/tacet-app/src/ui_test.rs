@@ -21,21 +21,23 @@ use crate::inline_input::{Copy, Paste, SelectAll};
 use crate::prefs::UserPreferences;
 use crate::session::{restore_workspace_tabs, WorkspaceSession};
 use crate::studio::{
-    AddStaffPartAction, AppendMeasureAction, AuthoringMode, CloseSavedTabsAction,
-    CloseSplitPaneAction, CloseTabAction, CycleClefAction, CycleMeterAction, CycleRepeatAction,
-    CycleSynthAction, CycleTheme, DeleteLastMeasureAction, DeleteSelectedMeasuresAction,
-    DismissDiskConflictAction, DismissModalOrRibbon, EditMetadataAction, FocusPrimaryPaneAction,
-    HeaderEditField, InsertMeasureAfterAction, InsertMeasureBeforeAction, KeyFifthsUpAction,
-    MruNextTabAction, NewTabAction, NextTabAction, OpenGoToMeasureAction, OpenGoToSymbolAction,
-    OpenQuickOpenAction, OpenTabMode, OpenTemplateDrumGrooveAction, OpenTemplateGuitarTabAction,
+    AddStaffPartAction, AppendMeasureAction, AuthoringMode, ClearAllMuteSoloAction,
+    CloseSavedTabsAction, CloseSplitPaneAction, CloseTabAction, CycleClefAction, CycleMeterAction,
+    CycleRepeatAction, CycleSynthAction, CycleTheme, DeleteLastMeasureAction,
+    DeleteSelectedMeasuresAction, DismissDiskConflictAction, DismissModalOrRibbon,
+    EditMetadataAction, FocusPrimaryPaneAction, HeaderEditField, InsertMeasureAfterAction,
+    InsertMeasureBeforeAction, KeyFifthsUpAction, MruNextTabAction, NewTabAction, NextTabAction,
+    OpenGoToMeasureAction, OpenGoToSymbolAction, OpenQuickOpenAction, OpenTabMode,
+    OpenTemplateDrumGrooveAction, OpenTemplateGuitarTabAction, OpenTemplateMinuetAction,
     OpenTemplateOdeAction, PaletteMode, PinActiveTabAction, PlayFromStartAction,
     PlaybackSpeedDownAction, PlaybackSpeedResetAction, PrevTabAction, RedoAction,
     ReloadFromDiskAction, RemoveLastPartAction, ReopenClosedTabAction, SamplePreset,
     SelectDialectAction, SelectLocaleAction, SelectNextMeasureAction, SelectPrevMeasureAction,
     SelectTab1, SplitDirection, SplitEditorRightAction, SwitchVoiceAction, TacetStudio,
-    TempoUpAction, ToggleAboutManualAction, ToggleConcertPitchAction, ToggleCountInAction,
-    ToggleFindInScoreAction, ToggleFocusModeAction, ToggleLocaleAction, ToggleLoopPlaybackAction,
-    ToggleLyricsRibbonAction, ToggleMetronomeAction, TogglePageViewAction, TogglePlayback,
+    TempoUpAction, ToggleAboutManualAction, ToggleChordDiagramsAction, ToggleConcertPitchAction,
+    ToggleCountInAction, ToggleFindInScoreAction, ToggleFocusModeAction, ToggleLocaleAction,
+    ToggleLoopPlaybackAction, ToggleLyricsRibbonAction, ToggleMetronomeAction,
+    TogglePageViewAction, TogglePartMuteAction, TogglePartSoloAction, TogglePlayback,
     ToggleSidebarAction, ToggleSourceView, ToggleStaccatoAction, TransposeOctaveDown,
     TransposeOctaveUp, TransposeStepDown, TransposeStepUp, UndoAction, ZoomInAction, ZoomOutAction,
     ZoomResetAction,
@@ -3639,8 +3641,246 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     assert_systems_fit_inside_paper(&studio, window, cx, "stage28d-gp7-full-band");
                 }
 
+                // Stage 29: v0.11.0 Guitar Setup, GP/GP5 Export Round-Trip, Multi-Track Live Mixer
+                // & Direct Canvas Drum Kit Entry
+                // 29A: Guitar Setup (Drop D, Capo II, Chord Fretboards Auto-Fill) + new TAB keys
+                // (`v`, `t`, `l`, `g`, `d`, `u`) + deterministic `.gp` & `.gp5` export round-trip
+                dispatch_studio_action(&studio, &OpenTemplateGuitarTabAction, window, cx);
+                studio.update(cx, |s, cx| {
+                    s.execute_palette_command("guitar_tuning_drop_d", window, cx);
+                    s.execute_palette_command("guitar_capo_2", window, cx);
+                    // Ensure at least one chord symbol exists without fretboard so toggle auto-fills it
+                    let m0_id = s.active_tab().document.parts[0].measures[0].id;
+                    s.active_tab_mut().apply_transaction(
+                        tacet_ir::ScoreTransaction::new(
+                            "Seed chord symbol",
+                            tacet_ir::EditOrigin::CanvasInteraction,
+                            vec![tacet_ir::ScoreOp::SetChordSymbols {
+                                measure: m0_id,
+                                chords: vec![tacet_ir::AnchoredChordSymbol {
+                                    beat_offset: num_rational::Ratio::new(0, 1),
+                                    text: "Em".to_owned(),
+                                    fretboard: None,
+                                }],
+                            }],
+                        ),
+                    );
+                    if s.active_tab().document.parts[0].show_chord_diagrams {
+                        s.execute_palette_command("guitar_toggle_chord_diagrams", window, cx);
+                    }
+                    s.execute_palette_command("guitar_toggle_chord_diagrams", window, cx);
+                });
+                {
+                    let part0 = &studio.read(cx).active_tab().document.parts[0];
+                    assert_cond(
+                        part0.effective_string_tuning().last() == Some(&38)
+                            && part0.capo_fret == 2
+                            && part0.show_chord_diagrams
+                            && part0.measures[0]
+                                .chords
+                                .first()
+                                .is_some_and(|c| c.fretboard.is_some()),
+                        "stage 29A Drop-D tuning, Capo II & auto-filled chord fretboard diagram must apply",
+                    );
+                }
+                dispatch_studio_action(&studio, &ToggleChordDiagramsAction, window, cx);
+                assert_cond(
+                    !studio.read(cx).active_tab().document.parts[0].show_chord_diagrams,
+                    "stage 29A ToggleChordDiagramsAction must toggle chord diagrams off",
+                );
+                dispatch_studio_action(&studio, &ToggleChordDiagramsAction, window, cx);
+                studio.update(cx, |s, cx| {
+                    s.ribbon_open = false;
+                    s.active_tab_mut().selection = tacet_authoring_api::ScoreSelection {
+                        part_idx: 0,
+                        measure_idx: 0,
+                        voice_idx: 0,
+                        event_idx: Some(0),
+                    };
+                    s.active_tab_string = 1;
+                    window.focus(&s.canvas_focus, cx);
+                    for k in ["v", "t", "l", "g", "d", "u"] {
+                        s.handle_canvas_key_down(&make_key(k, false), window, cx);
+                    }
+                });
+                {
+                    let doc = &studio.read(cx).active_tab().document;
+                    let part0 = &doc.parts[0];
+                    let ev0 = &doc.events[part0.measures[0].voices[0].events[0]];
+                    let n1 = match &ev0.kind {
+                        tacet_ir::EventKind::Note(n) => *n,
+                        tacet_ir::EventKind::Chord(ns) => {
+                            let fps = tacet_ir::resolve_guitar_tab_frets_for_tuning(
+                                ns,
+                                part0.effective_string_tuning(),
+                                part0.capo_fret,
+                            );
+                            let idx = fps.iter().position(|fp| fp.string == 1).unwrap_or(0);
+                            ns[idx]
+                        }
+                        tacet_ir::EventKind::Rest => fail("stage 29A ev0 unexpectedly rest"),
+                    };
+                    assert_cond(
+                        n1.technique.vibrato
+                            && n1.technique.tap
+                            && n1.technique.let_ring
+                            && n1.technique.ghost_note
+                            && n1.technique.brush == Some(tacet_ir::GuitarBrushDirection::Up),
+                        format!(
+                            "stage 29A TAB keys v/t/l/g/d/u must set vibrato, tap, let_ring, ghost_note & brush Up on String 1, got {:?}",
+                            n1.technique
+                        ),
+                    );
+                }
+                {
+                    let exp_dir = std::env::temp_dir().join(format!(
+                        "tacet-stage29-gp-{}",
+                        SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos()
+                    ));
+                    let _ = fs::create_dir_all(&exp_dir);
+                    let (gp_out, gp5_out) = studio.update(cx, |s, cx| {
+                        (
+                            s.export_gp_to_dir(&exp_dir, cx),
+                            s.export_gp5_to_dir(&exp_dir, cx),
+                        )
+                    });
+                    let gp_path = gp_out.unwrap_or_else(|| fail("stage 29A export_gp_to_dir failed"));
+                    let gp5_path = gp5_out.unwrap_or_else(|| fail("stage 29A export_gp5_to_dir failed"));
+                    let gp_doc = tacet_format::import_guitar_pro(
+                        &fs::read(&gp_path).expect("read exported .gp"),
+                    )
+                    .unwrap_or_else(|e| fail(format!("stage 29A import exported .gp failed: {e}")));
+                    let gp5_doc = tacet_format::import_guitar_pro(
+                        &fs::read(&gp5_path).expect("read exported .gp5"),
+                    )
+                    .unwrap_or_else(|e| fail(format!("stage 29A import exported .gp5 failed: {e}")));
+                    assert_cond(
+                        gp_doc.measure_count() == studio.read(cx).active_tab().document.measure_count()
+                            && gp5_doc.measure_count()
+                                == studio.read(cx).active_tab().document.measure_count(),
+                        "stage 29A exported .gp and .gp5 must round-trip measure count cleanly",
+                    );
+                    let _ = fs::remove_dir_all(&exp_dir);
+                }
+
+                // 29B: Multi-Track Live Mixer + Mid-Playback Hot-Swap
+                dispatch_studio_action(&studio, &OpenTemplateMinuetAction, window, cx);
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+                assert_cond(
+                    studio.read(cx).audio.playback_snapshot().is_playing,
+                    "stage 29B playback must start before live mixer hot-swap",
+                );
+                dispatch_studio_action(&studio, &TogglePartSoloAction, window, cx);
+                dispatch_studio_action(&studio, &TogglePartMuteAction, window, cx);
+                studio.update(cx, |s, cx| {
+                    s.execute_palette_command("mixer_vol_down", window, cx);
+                    s.execute_palette_command("mixer_pan_left", window, cx);
+                });
+                {
+                    let s = studio.read(cx);
+                    let p0 = &s.active_tab().document.parts[0];
+                    assert_cond(
+                        s.audio.playback_snapshot().is_playing
+                            && p0.solo
+                            && p0.muted
+                            && p0.volume < 100
+                            && p0.pan < 64,
+                        format!(
+                            "stage 29B live mixer edits must preserve active playback & update part state (solo={} muted={} vol={} pan={})",
+                            p0.solo, p0.muted, p0.volume, p0.pan
+                        ),
+                    );
+                }
+                dispatch_studio_action(&studio, &ClearAllMuteSoloAction, window, cx);
+                {
+                    let p0 = &studio.read(cx).active_tab().document.parts[0];
+                    assert_cond(
+                        !p0.solo && !p0.muted,
+                        "stage 29B ClearAllMuteSoloAction must clear solo & mute",
+                    );
+                }
+                dispatch_studio_action(&studio, &TogglePlayback, window, cx);
+
+                // 29C: Direct Canvas Drum Kit Entry (`k`/`h` chord, `s`/`g`/`a` ghost+accent, toggle off & Undo)
+                dispatch_studio_action(&studio, &OpenTemplateDrumGrooveAction, window, cx);
+                studio.update(cx, |s, cx| {
+                    s.ribbon_open = false;
+                    s.active_tab_mut().selection = tacet_authoring_api::ScoreSelection {
+                        part_idx: 0,
+                        measure_idx: 0,
+                        voice_idx: 0,
+                        event_idx: Some(0),
+                    };
+                    window.focus(&s.canvas_focus, cx);
+                    // Clear event 0 -> rest, then press `k` (Kick 36) + `h` (Closed Hi-Hat 42)
+                    s.handle_canvas_key_down(&make_key("backspace", false), window, cx);
+                    s.handle_canvas_key_down(&make_key("k", false), window, cx);
+                    s.handle_canvas_key_down(&make_key("h", false), window, cx);
+                });
+                {
+                    let doc = &studio.read(cx).active_tab().document;
+                    let ev0 = &doc.events[doc.parts[0].measures[0].voices[0].events[0]];
+                    let midis: Vec<u8> = match &ev0.kind {
+                        tacet_ir::EventKind::Chord(ns) => ns.iter().map(|n| n.pitch.to_midi()).collect(),
+                        _ => Vec::new(),
+                    };
+                    assert_cond(
+                        midis == vec![36, 42],
+                        format!("stage 29C k+h on Percussion canvas must produce Kick+HH [36, 42], got {midis:?}"),
+                    );
+                }
+                studio.update(cx, |s, cx| {
+                    s.active_tab_mut().selection.event_idx = Some(1);
+                    s.handle_canvas_key_down(&make_key("backspace", false), window, cx);
+                    s.handle_canvas_key_down(&make_key("s", false), window, cx);
+                    s.handle_canvas_key_down(&make_key("g", false), window, cx);
+                    s.handle_canvas_key_down(&make_key("a", false), window, cx);
+                });
+                {
+                    let doc = &studio.read(cx).active_tab().document;
+                    let ev1 = &doc.events[doc.parts[0].measures[0].voices[0].events[1]];
+                    let ok_sn = matches!(
+                        &ev1.kind,
+                        tacet_ir::EventKind::Note(n)
+                            if n.pitch.to_midi() == 38 && n.technique.ghost_note
+                    ) && ev1.articulations.contains(tacet_ir::ArticulationSet::ACCENT);
+                    assert_cond(
+                        ok_sn,
+                        format!("stage 29C s+g+a must produce accented ghost snare, got {:?}", ev1),
+                    );
+                }
+                // Toggle snare off -> Rest, then Undo -> restored!
+                studio.update(cx, |s, cx| {
+                    s.handle_canvas_key_down(&make_key("s", false), window, cx);
+                });
+                {
+                    let doc = &studio.read(cx).active_tab().document;
+                    let ev1 = &doc.events[doc.parts[0].measures[0].voices[0].events[1]];
+                    assert_cond(
+                        matches!(ev1.kind, tacet_ir::EventKind::Rest),
+                        "stage 29C pressing 's' again must toggle Snare off to Rest",
+                    );
+                }
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+                {
+                    let doc = &studio.read(cx).active_tab().document;
+                    let ev1 = &doc.events[doc.parts[0].measures[0].voices[0].events[1]];
+                    assert_cond(
+                        matches!(
+                            &ev1.kind,
+                            tacet_ir::EventKind::Note(n)
+                                if n.pitch.to_midi() == 38 && n.technique.ghost_note
+                        ),
+                        "stage 29C Undo must restore ghost snare",
+                    );
+                }
+                assert_systems_fit_inside_paper(&studio, window, cx, "stage29c-direct-drum-canvas");
+
                 println!(
-                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher + Stage 25 Live Tab Drag-Reorder + Stage 26 300-DPI PNG, A-B Loop, Count-in, Speed, Live Seek & Mid-Score Measures + Stage 27 Guitar TAB, Staff+TAB Dual & Percussion Drum Kit + Stage 28 Direct Canvas TAB Entry & Native Guitar Pro (.gp5/.gp) verified",
+                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher + Stage 25 Live Tab Drag-Reorder + Stage 26 300-DPI PNG, A-B Loop, Count-in, Speed, Live Seek & Mid-Score Measures + Stage 27 Guitar TAB, Staff+TAB Dual & Percussion Drum Kit + Stage 28 Direct Canvas TAB Entry & Native Guitar Pro (.gp5/.gp) + Stage 29 Guitar Setup, GP Export, Live Mixer & Direct Drum Canvas verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();

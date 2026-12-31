@@ -27,6 +27,8 @@ export_png = "导出高清 PNG 图片…"
 export_pdf = "导出分页 PDF…"
 export_musicxml = "导出 MusicXML…"
 export_mxl = "导出压缩 MXL…"
+export_gp = "导出 Guitar Pro (.gp)…"
+export_gp5 = "导出 Guitar Pro 5 (.gp5)…"
 export_midi = "导出标准 MIDI (.mid)…"
 export_wav = "导出音频 WAV…"
 export_abc = "导出 ABC 文本谱…"
@@ -188,12 +190,41 @@ toggle_midi_record = "切换硬件 MIDI 实时录制"
 gm_piano = "当前声部音色：三角钢琴 (GM 0)"
 gm_epiano = "当前声部音色：电钢琴 1 (GM 4)"
 gm_nylon_guitar = "当前声部音色：尼龙弦古典吉他 (GM 24)"
+gm_steel_guitar = "当前声部音色：钢弦木吉他 (GM 25)"
+gm_clean_electric = "当前声部音色：清音电吉他 (GM 27)"
+gm_overdrive_guitar = "当前声部音色：过载电吉他 (GM 29)"
 gm_acoustic_bass = "当前声部音色：原声低音提琴 (GM 32)"
+gm_electric_bass = "当前声部音色：指弹电贝斯 (GM 33)"
 gm_violin = "当前声部音色：小提琴 (GM 40)"
 gm_cello = "当前声部音色：大提琴 (GM 42)"
 gm_trumpet = "当前声部音色：小号 (GM 56)"
 gm_flute = "当前声部音色：长笛 (GM 73)"
 gm_synth_pad = "当前声部音色：温暖合成铺底 (GM 89)"
+guitar_tuning_standard = "吉他调弦：6 弦标准调弦 (E A D G B E)"
+guitar_tuning_drop_d = "吉他调弦：6 弦 Drop D (D A D G B E)"
+guitar_tuning_eb = "吉他调弦：6 弦降半音 (E♭ A♭ D♭ G♭ B♭ E♭)"
+guitar_tuning_dadgad = "吉他调弦：6 弦 DADGAD 凯尔特调弦"
+guitar_tuning_open_g = "吉他调弦：6 弦 Open G 开放调弦 (D G D G B D)"
+guitar_tuning_7str = "吉他调弦：7 弦标准调弦 (B E A D G B E)"
+guitar_tuning_bass4 = "贝斯调弦：4 弦标准电贝斯 (E A D G)"
+guitar_tuning_bass5 = "贝斯调弦：5 弦标准电贝斯 (B E A D G)"
+guitar_tuning_ukulele = "尤克里里调弦：4 弦标准调弦 (G C E A)"
+guitar_capo_0 = "变调夹：移除变调夹 (Capo 0)"
+guitar_capo_2 = "变调夹：夹第 2 品 (Capo II)"
+guitar_capo_3 = "变调夹：夹第 3 品 (Capo III)"
+guitar_capo_4 = "变调夹：夹第 4 品 (Capo IV)"
+guitar_capo_5 = "变调夹：夹第 5 品 (Capo V)"
+guitar_capo_up = "变调夹：品位 +1"
+guitar_capo_down = "变调夹：品位 −1"
+guitar_toggle_chord_diagrams = "切换和弦指型图显示（自动填充标准和弦指法）"
+mixer_toggle_solo = "混音器：切换当前声部独奏 (Solo)"
+mixer_toggle_mute = "混音器：切换当前声部静音 (Mute)"
+mixer_reset_all = "混音器：清除全部声部静音与独奏"
+mixer_vol_up = "混音器：提高当前声部音量 (+15%)"
+mixer_vol_down = "混音器：降低当前声部音量 (−15%)"
+mixer_pan_left = "混音器：当前声部声像偏左 (L)"
+mixer_pan_center = "混音器：当前声部声像居中 (C)"
+mixer_pan_right = "混音器：当前声部声像偏右 (R)"
 refresh_midi = "刷新硬件 MIDI 端口"
 synth_builtin = "音源切换：内置原声钢琴"
 synth_cycle = "音源切换：循环切换已安装 / 最近音源"
@@ -573,8 +604,21 @@ table = [
     ["B / ⇧B", "循环推弦幅度（1/2 → full → 1½ → 关） / 切换推弦回落 (Release)"],
     ["S / H", "循环滑音（上滑 / 下滑 / 连音滑音） / 切换击勾弦 (H/P)"],
     ["X / O / M", "切换闷音制音死音 (✕) / 泛音 (<12> 自然→人工) / 护弦闷音 (P.M.)"],
+    ["V / T / L / G / D / U", "切换揉弦 (~~~) / 点弦 (T) / 自由延音 (let ring) / 鬼音 (n) / 扫弦下扫 (↓) 与上扫 (↑)"],
     ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6", "设置选中音符时值（全 / 二分 / 四分 / 八分 / 十六分）"],
-    ["⌘O 导入 Guitar Pro", "原生支持 .gp (GP7/GP8) 与 .gp3/.gp4/.gp5 多轨导入（调弦、变调夹、和弦指型图与打击乐）"],
+    ["⌃⌥F / ⌘K 调弦与变调夹", "切换和弦指型图（自动补全指法）/ 9 种吉他·贝斯·尤克里里调弦与 Capo 0–12"],
+    ["⌃⌥G / ⌃⌥⇧G", "导出 Guitar Pro (.gp) / Guitar Pro 5 (.gp5)（⌘O 原生导入 .gp/.gp3/.gp4/.gp5）"],
+]
+
+[[manual.sections]]
+heading = "爵士鼓画布直输与多轨实时混音器"
+table = [
+    ["K (B) / S / X", "打击乐谱画布直接敲入或取消：底鼓 Kick / 军鼓 Snare / 敲边 Side Stick"],
+    ["H / O / P / C / R", "闭合踩镲 / 开放踩镲 / 脚踏踩镲 / 吊镲 Crash / 叮叮镲 Ride"],
+    ["1 / 2 / 3 / G / A", "高音通鼓 / 中音通鼓 / 落地通鼓 / 军鼓鬼音 (●) / 重音 (Accent)"],
+    ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6 / ⌫", "鼓谱画布设置音符时值 / 清除当前鼓组事件为休止符"],
+    ["⌃⌥S / ⌃⌥U / ⌃⌥⇧U", "多轨混音器：切换声部独奏 (S) / 静音 (M) / 清除全部独奏与静音（播放中实时生效）"],
+    ["侧边栏 Vol / Pan 胶囊", "在播放中无卡顿热切换各声部音量 (100/75/50/25%) 与立体声声像 (L/C/R)"],
 ]
 
 [[manual.sections]]

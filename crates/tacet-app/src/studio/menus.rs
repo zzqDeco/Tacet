@@ -85,6 +85,8 @@ impl TacetStudio {
                 MenuItem::action(b.actions.export_parts_pdf.as_str(), ExportAllPartsPdfAction),
                 MenuItem::action(b.actions.export_musicxml.as_str(), ExportMusicXmlAction),
                 MenuItem::action(b.actions.export_mxl.as_str(), ExportMxlAction),
+                MenuItem::action(b.actions.export_gp.as_str(), ExportGpAction),
+                MenuItem::action(b.actions.export_gp5.as_str(), ExportGp5Action),
                 MenuItem::action(b.actions.export_midi.as_str(), ExportMidiAction),
                 MenuItem::action(b.actions.export_wav.as_str(), ExportWavAction),
                 MenuItem::action(b.actions.export_abc.as_str(), ExportAbcAction),

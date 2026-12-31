@@ -35,6 +35,8 @@ pub const TSP_EV_NOTE_OFF: u8 = 2;
 pub const TSP_EV_CONTROL_CHANGE: u8 = 3;
 pub const TSP_EV_PROGRAM_CHANGE: u8 = 4;
 pub const TSP_EV_ALL_NOTES_OFF: u8 = 5;
+/// 14-bit MIDI Pitch Bend (`data1` = LSB 7-bit, `data2` = MSB 7-bit; `8192` = center).
+pub const TSP_EV_PITCH_BEND: u8 = 6;
 
 /// Shared block flag bit: indicates faster-than-real-time offline rendering (`--export-wav`).
 pub const TSP_FLAG_OFFLINE: u32 = 1 << 0;
@@ -112,6 +114,28 @@ impl TspMidiEvent {
             data2: 0,
             _pad: 0,
         }
+    }
+
+    /// Creates a 14-bit MIDI Pitch Bend event (`value_14bit` in `0..=16383`, center `8192`).
+    pub const fn pitch_bend(frame_offset: u16, channel: u8, value_14bit: u16) -> Self {
+        let clamped = if value_14bit > 0x3FFF {
+            0x3FFF
+        } else {
+            value_14bit
+        };
+        Self {
+            frame_offset,
+            kind: TSP_EV_PITCH_BEND,
+            channel: channel & 0x0F,
+            data1: (clamped & 0x7F) as u8,
+            data2: ((clamped >> 7) & 0x7F) as u8,
+            _pad: 0,
+        }
+    }
+
+    /// Decodes the 14-bit pitch bend value from `data1` (LSB) and `data2` (MSB).
+    pub const fn pitch_bend_value(&self) -> u16 {
+        (((self.data2 & 0x7F) as u16) << 7) | ((self.data1 & 0x7F) as u16)
     }
 }
 
@@ -992,6 +1016,18 @@ mod tests {
     fn wire_struct_sizes_match_tsp_v1_contract() {
         assert_eq!(std::mem::size_of::<TspMidiEvent>(), 8);
         assert_eq!(std::mem::size_of::<TspSharedBlock>(), 36_896);
+
+        let center = TspMidiEvent::pitch_bend(7, 2, 8192);
+        assert_eq!(center.kind, TSP_EV_PITCH_BEND);
+        assert_eq!(center.channel, 2);
+        assert_eq!(center.data1, 0);
+        assert_eq!(center.data2, 64);
+        assert_eq!(center.pitch_bend_value(), 8192);
+
+        let max_pb = TspMidiEvent::pitch_bend(0, 1, 20_000);
+        assert_eq!(max_pb.data1, 127);
+        assert_eq!(max_pb.data2, 127);
+        assert_eq!(max_pb.pitch_bend_value(), 16_383);
     }
 
     #[test]

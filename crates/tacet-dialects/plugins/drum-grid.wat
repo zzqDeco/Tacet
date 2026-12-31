@@ -3,6 +3,7 @@
   (import "tacet_host" "read_source_byte" (func $read_byte (param i32) (result i32)))
   (import "tacet_host" "emit_event" (func $emit_event (param i32 i32 i32 i32 i32 i32 i32 i32 i32)))
   (import "tacet_host" "append_chord_note" (func $append_chord (param i32 i32 i32 i32 i32 i32)))
+  (import "tacet_host" "set_last_note_technique" (func $set_tech (param i32 i32)))
   (import "tacet_host" "emit_error" (func $emit_error (param i32 i32 i32)))
   (import "tacet_host" "input_event_count" (func $in_count (result i32)))
   (import "tacet_host" "input_event_is_rest" (func $in_rest (param i32) (result i32)))
@@ -12,6 +13,7 @@
   (import "tacet_host" "input_note_step" (func $in_n_step (param i32 i32) (result i32)))
   (import "tacet_host" "input_note_alter" (func $in_n_alter (param i32 i32) (result i32)))
   (import "tacet_host" "input_note_octave" (func $in_n_oct (param i32 i32) (result i32)))
+  (import "tacet_host" "input_note_tech_bits" (func $in_n_tech (param i32 i32) (result i32)))
   (import "tacet_host" "begin_token_anchor" (func $begin_anchor (param i32)))
   (import "tacet_host" "end_token_anchor" (func $end_anchor (param i32)))
   (import "tacet_host" "emit_output_byte" (func $emit_byte (param i32)))
@@ -124,7 +126,7 @@
     (local $len i32) (local $i i32) (local $b i32) (local $b2 i32)
     (local $start i32) (local $end i32) (local $mod_pos i32) (local $packed i32)
     (local $denom i32) (local $dots i32) (local $num i32) (local $den i32)
-    (local $cur i32) (local $emitted i32) (local $ok i32)
+    (local $cur i32) (local $emitted i32) (local $ok i32) (local $ghost i32)
     (local.set $len (call $source_len))
     (local.set $i (i32.const 0))
     (block $done
@@ -179,6 +181,14 @@
         (local.set $emitted (i32.const 0))
         (block $hit_done
           (loop $hit_loop
+            (local.set $ghost (i32.const 0))
+            (if (i32.and (i32.lt_u (local.get $cur) (local.get $mod_pos))
+                         (i32.eq (call $read_byte (local.get $cur)) (i32.const 40))) ;; '('
+              (then
+                (local.set $ghost (i32.const 1))
+                (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
+              )
+            )
             (br_if $hit_done (i32.gt_u (i32.add (local.get $cur) (i32.const 2)) (local.get $mod_pos)))
             (local.set $b (call $read_byte (local.get $cur)))
             (local.set $b2 (call $read_byte (i32.add (local.get $cur) (i32.const 1))))
@@ -190,8 +200,13 @@
               (then
                 (call $emit_error (local.get $start) (local.get $end) (i32.const 4))
                 (br $hit_done)))
+            (if (local.get $ghost)
+              (then (call $set_tech (i32.const 1024) (i32.const 0))))
             (local.set $emitted (i32.const 1))
             (local.set $cur (i32.add (local.get $cur) (i32.const 2)))
+            (if (i32.and (i32.lt_u (local.get $cur) (local.get $mod_pos))
+                         (i32.eq (call $read_byte (local.get $cur)) (i32.const 41))) ;; ')'
+              (then (local.set $cur (i32.add (local.get $cur) (i32.const 1)))))
             ;; Consume '+' simultaneous hit joiner if present
             (if (i32.and (i32.lt_u (local.get $cur) (local.get $mod_pos))
                          (i32.eq (call $read_byte (local.get $cur)) (i32.const 43)))
@@ -236,7 +251,7 @@
   )
 
   (func (export "tacet_project_host")
-    (local $n i32) (local $i i32) (local $nc i32) (local $k i32)
+    (local $n i32) (local $i i32) (local $nc i32) (local $k i32) (local $ghost i32)
     (local.set $n (call $in_count))
     (local.set $i (i32.const 0))
     (block $done
@@ -256,10 +271,13 @@
               (loop $nloop
                 (br_if $ndone (i32.ge_u (local.get $k) (local.get $nc)))
                 (if (i32.gt_u (local.get $k) (i32.const 0)) (then (call $emit_byte (i32.const 43)))) ;; '+'
+                (local.set $ghost (i32.and (call $in_n_tech (local.get $i) (local.get $k)) (i32.const 1024)))
+                (if (local.get $ghost) (then (call $emit_byte (i32.const 40)))) ;; '('
                 (call $emit_drum_name
                   (call $in_n_step (local.get $i) (local.get $k))
                   (call $in_n_alter (local.get $i) (local.get $k))
                   (call $in_n_oct (local.get $i) (local.get $k)))
+                (if (local.get $ghost) (then (call $emit_byte (i32.const 41)))) ;; ')'
                 (local.set $k (i32.add (local.get $k) (i32.const 1)))
                 (br $nloop)
               )

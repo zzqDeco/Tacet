@@ -4,9 +4,10 @@ use tacet_engraving::{EngravedSystem, HitTarget, PointSp};
 use tacet_i18n::bundle;
 use tacet_ir::{
     duration_from_denom_and_dots, resolve_guitar_tab_frets_for_tuning,
-    split_duration_into_standard_atoms, Clef, EditOrigin, EventId, EventKind, FretPosition,
-    GuitarHarmonicKind, GuitarSlideKind, GuitarTechnique, NoteData, Pitch, ScoreDocument, ScoreOp,
-    ScoreTransaction, SlurRole, VoiceEventSpec,
+    split_duration_into_standard_atoms, ArticulationSet, Clef, EditOrigin, EventId, EventKind,
+    FretPosition, GuitarBrushDirection, GuitarHarmonicKind, GuitarSlideKind, GuitarTechnique,
+    KeySignature, NoteData, Pitch, ScoreDocument, ScoreOp, ScoreTransaction, SlurRole,
+    VoiceEventSpec,
 };
 
 use crate::score_canvas::GhostNotePreview;
@@ -327,9 +328,124 @@ impl TacetStudio {
                         self.toggle_tab_technique_key('m', false, window, cx);
                         return;
                     }
+                    "v" | "V" if !shift => {
+                        self.tab_digit_accumulator = None;
+                        self.toggle_tab_technique_key('v', false, window, cx);
+                        return;
+                    }
+                    "t" | "T" if !shift => {
+                        self.tab_digit_accumulator = None;
+                        self.toggle_tab_technique_key('t', false, window, cx);
+                        return;
+                    }
+                    "l" | "L" if !shift => {
+                        self.tab_digit_accumulator = None;
+                        self.toggle_tab_technique_key('l', false, window, cx);
+                        return;
+                    }
+                    "g" | "G" if !shift => {
+                        self.tab_digit_accumulator = None;
+                        self.toggle_tab_technique_key('g', false, window, cx);
+                        return;
+                    }
+                    "d" | "D" if !shift => {
+                        self.tab_digit_accumulator = None;
+                        self.toggle_tab_technique_key('d', false, window, cx);
+                        return;
+                    }
+                    "u" | "U" if !shift => {
+                        self.tab_digit_accumulator = None;
+                        self.toggle_tab_technique_key('u', false, window, cx);
+                        return;
+                    }
                     _ => {
                         self.tab_digit_accumulator = None;
                     }
+                }
+            }
+        }
+
+        // Direct single-key Drum Kit canvas entry on `Clef::Percussion` parts.
+        let is_percussion_part = {
+            let tab = self.active_tab();
+            tab.document
+                .effective_clef(tab.selection.part_idx, tab.selection.measure_idx)
+                == Clef::Percussion
+        };
+        if is_percussion_part && !cmd_or_ctrl {
+            let k = ev.keystroke.key.as_str();
+            if alt && !shift && matches!(k, "1" | "2" | "4" | "8" | "6") {
+                let dur_input = KeystrokeInput {
+                    key: k.to_owned(),
+                    shift: false,
+                    alt: false,
+                    cmd_or_ctrl: false,
+                };
+                let (handled, mutated, preview_midi) = {
+                    let idx = self.active_tab_idx.min(self.tabs.len().saturating_sub(1));
+                    let tab = &mut self.tabs[idx];
+                    let outcome = self.vim_controller.handle_key(
+                        &dur_input,
+                        &mut tab.selection,
+                        &tab.document,
+                    );
+                    let mut mutated = false;
+                    if outcome.handled {
+                        if let Some(tx) = outcome.transaction {
+                            if tab.apply_transaction(tx) {
+                                mutated = true;
+                            }
+                        }
+                    }
+                    (outcome.handled, mutated, outcome.preview_midi)
+                };
+                if handled {
+                    if mutated {
+                        self.sync_after_mutation(window);
+                    }
+                    if let Some(midi) = preview_midi {
+                        self.preview_active_note(midi);
+                    }
+                    if self.authoring_mode != AuthoringMode::VimStep {
+                        self.sync_ribbon_highlighting_selected_event(false, window, cx);
+                    }
+                    cx.notify();
+                }
+                return;
+            }
+            if !alt && !shift {
+                let drum_midi: Option<u8> = match k {
+                    "k" | "K" | "b" | "B" => Some(36),
+                    "s" | "S" => Some(38),
+                    "x" | "X" => Some(37),
+                    "h" | "H" => Some(42),
+                    "o" | "O" => Some(46),
+                    "p" | "P" => Some(44),
+                    "c" | "C" => Some(49),
+                    "r" | "R" => Some(51),
+                    "1" => Some(48),
+                    "2" => Some(45),
+                    "3" => Some(41),
+                    _ => None,
+                };
+                if let Some(midi) = drum_midi {
+                    self.toggle_drum_voice_on_selected(midi, window, cx);
+                    return;
+                }
+                match k {
+                    "g" | "G" => {
+                        self.toggle_drum_ghost_on_selected(window, cx);
+                        return;
+                    }
+                    "a" | "A" => {
+                        self.toggle_articulation_on_selected(ArticulationSet::ACCENT, window, cx);
+                        return;
+                    }
+                    "backspace" | "delete" => {
+                        self.clear_selection_to_rest(window, cx);
+                        return;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1568,6 +1684,86 @@ impl TacetStudio {
                             });
                         }
                     }
+                    'v' => {
+                        tech.vibrato = !tech.vibrato;
+                        ops.push(ScoreOp::SetNoteGuitarTechnique {
+                            measure: measure_id,
+                            event: ev_id,
+                            note_idx,
+                            technique: tech,
+                        });
+                    }
+                    't' => {
+                        tech.tap = !tech.tap;
+                        ops.push(ScoreOp::SetNoteGuitarTechnique {
+                            measure: measure_id,
+                            event: ev_id,
+                            note_idx,
+                            technique: tech,
+                        });
+                    }
+                    'g' => {
+                        tech.ghost_note = !tech.ghost_note;
+                        ops.push(ScoreOp::SetNoteGuitarTechnique {
+                            measure: measure_id,
+                            event: ev_id,
+                            note_idx,
+                            technique: tech,
+                        });
+                    }
+                    'l' => {
+                        let enable = !tech.let_ring;
+                        let count = match &ev.kind {
+                            EventKind::Note(_) => 1,
+                            EventKind::Chord(ns) => ns.len(),
+                            EventKind::Rest => 0,
+                        };
+                        for idx in 0..count {
+                            let mut t: GuitarTechnique = match &ev.kind {
+                                EventKind::Note(n) => n.technique,
+                                EventKind::Chord(ns) => ns[idx].technique,
+                                EventKind::Rest => GuitarTechnique::default(),
+                            };
+                            t.let_ring = enable;
+                            ops.push(ScoreOp::SetNoteGuitarTechnique {
+                                measure: measure_id,
+                                event: ev_id,
+                                note_idx: idx,
+                                technique: t,
+                            });
+                        }
+                    }
+                    'd' | 'u' => {
+                        let target_dir = if key_ch == 'd' {
+                            GuitarBrushDirection::Down
+                        } else {
+                            GuitarBrushDirection::Up
+                        };
+                        let next_brush = if tech.brush == Some(target_dir) {
+                            None
+                        } else {
+                            Some(target_dir)
+                        };
+                        let count = match &ev.kind {
+                            EventKind::Note(_) => 1,
+                            EventKind::Chord(ns) => ns.len(),
+                            EventKind::Rest => 0,
+                        };
+                        for idx in 0..count {
+                            let mut t: GuitarTechnique = match &ev.kind {
+                                EventKind::Note(n) => n.technique,
+                                EventKind::Chord(ns) => ns[idx].technique,
+                                EventKind::Rest => GuitarTechnique::default(),
+                            };
+                            t.brush = next_brush;
+                            ops.push(ScoreOp::SetNoteGuitarTechnique {
+                                measure: measure_id,
+                                event: ev_id,
+                                note_idx: idx,
+                                technique: t,
+                            });
+                        }
+                    }
                     _ => {}
                 }
                 if ops.is_empty() {
@@ -1580,6 +1776,250 @@ impl TacetStudio {
                     );
                     tab.apply_transaction(tx)
                 }
+            }
+        };
+        if mutated {
+            self.sync_after_mutation(window);
+            if self.authoring_mode != AuthoringMode::VimStep {
+                self.sync_ribbon_highlighting_selected_event(false, window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Direct Canvas Drum Kit Voice Entry & Ghost Notes (Clef::Percussion)
+    // -------------------------------------------------------------------------
+
+    fn toggle_drum_voice_on_selected(
+        &mut self,
+        drum_midi: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ev_id) = self.active_selected_event_id() else {
+            return;
+        };
+        let active_denom = self.vim_controller.active_denom();
+        let active_dur = duration_from_denom_and_dots(active_denom, 0);
+        let drum_pitch = Pitch::from_midi_with_key(drum_midi, KeySignature::new(0));
+
+        let (mutated, added) = {
+            let tab = self.active_tab_mut();
+            let p_idx = tab.selection.part_idx;
+            let m_idx = tab.selection.measure_idx;
+            let v_idx = tab.selection.voice_idx;
+            let Some(measure) = tab
+                .document
+                .parts
+                .get(p_idx)
+                .and_then(|p| p.measures.get(m_idx))
+            else {
+                return;
+            };
+            let measure_id = measure.id;
+            let Some(ev) = tab.document.events.get(ev_id).cloned() else {
+                return;
+            };
+
+            match &ev.kind {
+                EventKind::Rest => {
+                    let Some(voice) = measure.voices.get(v_idx) else {
+                        return;
+                    };
+                    let Some(ev_pos) = voice.events.iter().position(|&id| id == ev_id) else {
+                        return;
+                    };
+                    let new_note = NoteData::new(drum_pitch);
+                    let applied = if ev.duration > active_dur {
+                        let mut specs = Vec::with_capacity(voice.events.len() + 3);
+                        for (idx, &eid) in voice.events.iter().enumerate() {
+                            if idx == ev_pos {
+                                specs.push(VoiceEventSpec::simple(
+                                    Some(eid),
+                                    active_dur,
+                                    0,
+                                    EventKind::Note(new_note),
+                                ));
+                                let rem = ev.duration - active_dur;
+                                for (atom, dots) in split_duration_into_standard_atoms(rem) {
+                                    specs.push(VoiceEventSpec::simple(
+                                        None,
+                                        atom,
+                                        dots,
+                                        EventKind::Rest,
+                                    ));
+                                }
+                            } else if let Some(other) = tab.document.events.get(eid) {
+                                specs.push(VoiceEventSpec {
+                                    preserve_id: Some(eid),
+                                    duration: other.duration,
+                                    dots: other.dots,
+                                    kind: other.kind.clone(),
+                                    tie_to_next: Some(other.tie_to_next),
+                                    slur: Some(other.slur),
+                                    articulations: Some(other.articulations),
+                                    ornaments: Some(other.ornaments),
+                                    grace_notes: Some(other.grace_notes.clone()),
+                                    dynamic: Some(other.dynamic),
+                                });
+                            }
+                        }
+                        tab.apply_transaction(ScoreTransaction::new(
+                            format!("Drum hit MIDI {drum_midi}"),
+                            EditOrigin::CanvasInteraction,
+                            vec![ScoreOp::PatchMeasureVoice {
+                                measure: measure_id,
+                                voice_idx: v_idx,
+                                specs,
+                            }],
+                        ))
+                    } else {
+                        tab.apply_transaction(ScoreTransaction::new(
+                            format!("Drum hit MIDI {drum_midi}"),
+                            EditOrigin::CanvasInteraction,
+                            vec![ScoreOp::MutateEventKind {
+                                measure: measure_id,
+                                event: ev_id,
+                                new_kind: EventKind::Note(new_note),
+                            }],
+                        ))
+                    };
+                    (applied, true)
+                }
+                EventKind::Note(existing) => {
+                    let (new_kind, was_added) = if existing.pitch.to_midi() == drum_midi {
+                        (EventKind::Rest, false)
+                    } else {
+                        let mut notes = vec![*existing, NoteData::new(drum_pitch)];
+                        notes.sort_by_key(|n| n.pitch.to_midi());
+                        (EventKind::Chord(notes), true)
+                    };
+                    let applied = tab.apply_transaction(ScoreTransaction::new(
+                        format!("Toggle drum MIDI {drum_midi}"),
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::MutateEventKind {
+                            measure: measure_id,
+                            event: ev_id,
+                            new_kind,
+                        }],
+                    ));
+                    (applied, was_added)
+                }
+                EventKind::Chord(notes) => {
+                    let has_voice = notes.iter().any(|n| n.pitch.to_midi() == drum_midi);
+                    let (new_kind, was_added) = if has_voice {
+                        let remaining: Vec<NoteData> = notes
+                            .iter()
+                            .copied()
+                            .filter(|n| n.pitch.to_midi() != drum_midi)
+                            .collect();
+                        let kind = match remaining.len() {
+                            0 => EventKind::Rest,
+                            1 => EventKind::Note(remaining[0]),
+                            _ => EventKind::Chord(remaining),
+                        };
+                        (kind, false)
+                    } else {
+                        let mut next = notes.clone();
+                        next.push(NoteData::new(drum_pitch));
+                        next.sort_by_key(|n| n.pitch.to_midi());
+                        (EventKind::Chord(next), true)
+                    };
+                    let applied = tab.apply_transaction(ScoreTransaction::new(
+                        format!("Toggle drum MIDI {drum_midi}"),
+                        EditOrigin::CanvasInteraction,
+                        vec![ScoreOp::MutateEventKind {
+                            measure: measure_id,
+                            event: ev_id,
+                            new_kind,
+                        }],
+                    ));
+                    (applied, was_added)
+                }
+            }
+        };
+
+        if mutated {
+            self.sync_after_mutation(window);
+            if added {
+                self.audio.preview_note_on_channel(drum_midi, 9, 0);
+            }
+            if self.authoring_mode != AuthoringMode::VimStep {
+                self.sync_ribbon_highlighting_selected_event(false, window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn toggle_drum_ghost_on_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ev_id) = self.active_selected_event_id() else {
+            return;
+        };
+        let mutated = {
+            let tab = self.active_tab_mut();
+            let p_idx = tab.selection.part_idx;
+            let m_idx = tab.selection.measure_idx;
+            let Some(measure_id) = tab
+                .document
+                .parts
+                .get(p_idx)
+                .and_then(|p| p.measures.get(m_idx))
+                .map(|m| m.id)
+            else {
+                return;
+            };
+            let Some(ev) = tab.document.events.get(ev_id).cloned() else {
+                return;
+            };
+            let mut ops = Vec::new();
+            match &ev.kind {
+                EventKind::Rest => {}
+                EventKind::Note(n) => {
+                    let mut tech = n.technique;
+                    tech.ghost_note = !tech.ghost_note;
+                    ops.push(ScoreOp::SetNoteGuitarTechnique {
+                        measure: measure_id,
+                        event: ev_id,
+                        note_idx: 0,
+                        technique: tech,
+                    });
+                }
+                EventKind::Chord(ns) => {
+                    if let Some((sn_idx, sn)) =
+                        ns.iter().enumerate().find(|(_, n)| n.pitch.to_midi() == 38)
+                    {
+                        let mut tech = sn.technique;
+                        tech.ghost_note = !tech.ghost_note;
+                        ops.push(ScoreOp::SetNoteGuitarTechnique {
+                            measure: measure_id,
+                            event: ev_id,
+                            note_idx: sn_idx,
+                            technique: tech,
+                        });
+                    } else {
+                        let enable = !ns.iter().any(|n| n.technique.ghost_note);
+                        for (idx, n) in ns.iter().enumerate() {
+                            let mut tech = n.technique;
+                            tech.ghost_note = enable;
+                            ops.push(ScoreOp::SetNoteGuitarTechnique {
+                                measure: measure_id,
+                                event: ev_id,
+                                note_idx: idx,
+                                technique: tech,
+                            });
+                        }
+                    }
+                }
+            }
+            if ops.is_empty() {
+                false
+            } else {
+                tab.apply_transaction(ScoreTransaction::new(
+                    "Toggle drum ghost note",
+                    EditOrigin::CanvasInteraction,
+                    ops,
+                ))
             }
         };
         if mutated {

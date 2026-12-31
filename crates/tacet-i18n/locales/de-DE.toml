@@ -27,6 +27,8 @@ export_png = "Hochauflösendes PNG exportieren…"
 export_pdf = "Seitengerechtes PDF exportieren…"
 export_musicxml = "MusicXML exportieren…"
 export_mxl = "Komprimiertes MXL exportieren…"
+export_gp = "Guitar Pro (.gp) exportieren…"
+export_gp5 = "Guitar Pro 5 (.gp5) exportieren…"
 export_midi = "Standard-MIDI (.mid) exportieren…"
 export_wav = "Audio-WAV exportieren…"
 export_abc = "ABC-Notation exportieren…"
@@ -188,12 +190,41 @@ toggle_midi_record = "Hardware-MIDI-Liveaufnahme umschalten"
 gm_piano = "Instrument (aktive Stimme): Konzertflügel (GM 0)"
 gm_epiano = "Instrument (aktive Stimme): E-Piano 1 (GM 4)"
 gm_nylon_guitar = "Instrument (aktive Stimme): Konzertgitarre Nylon (GM 24)"
+gm_steel_guitar = "Instrument (aktive Stimme): Westerngitarre Stahl (GM 25)"
+gm_clean_electric = "Instrument (aktive Stimme): E-Gitarre Clean (GM 27)"
+gm_overdrive_guitar = "Instrument (aktive Stimme): E-Gitarre Overdrive (GM 29)"
 gm_acoustic_bass = "Instrument (aktive Stimme): Kontrabass (GM 32)"
+gm_electric_bass = "Instrument (aktive Stimme): E-Bass Finger (GM 33)"
 gm_violin = "Instrument (aktive Stimme): Violine (GM 40)"
 gm_cello = "Instrument (aktive Stimme): Violoncello (GM 42)"
 gm_trumpet = "Instrument (aktive Stimme): Trompete (GM 56)"
 gm_flute = "Instrument (aktive Stimme): Querflöte (GM 73)"
 gm_synth_pad = "Instrument (aktive Stimme): Warmer Synth-Pad (GM 89)"
+guitar_tuning_standard = "Gitarrenstimmung: 6-saitig Standard (E A D G B E)"
+guitar_tuning_drop_d = "Gitarrenstimmung: 6-saitig Drop D (D A D G B E)"
+guitar_tuning_eb = "Gitarrenstimmung: 6-saitig Es (−1 Halbton)"
+guitar_tuning_dadgad = "Gitarrenstimmung: 6-saitig DADGAD"
+guitar_tuning_open_g = "Gitarrenstimmung: 6-saitig Open G (D G D G B D)"
+guitar_tuning_7str = "Gitarrenstimmung: 7-saitig Standard (B E A D G B E)"
+guitar_tuning_bass4 = "Bassstimmung: 4-saitig Standard E-Bass (E A D G)"
+guitar_tuning_bass5 = "Bassstimmung: 5-saitig Standard E-Bass (B E A D G)"
+guitar_tuning_ukulele = "Ukulele-Stimmung: 4-saitig Standard (G C E A)"
+guitar_capo_0 = "Kapodaster: Entfernen (Kapo 0)"
+guitar_capo_2 = "Kapodaster: 2. Bund (Kapo II)"
+guitar_capo_3 = "Kapodaster: 3. Bund (Kapo III)"
+guitar_capo_4 = "Kapodaster: 4. Bund (Kapo IV)"
+guitar_capo_5 = "Kapodaster: 5. Bund (Kapo V)"
+guitar_capo_up = "Kapodaster: +1 Bund höher"
+guitar_capo_down = "Kapodaster: −1 Bund tiefer"
+guitar_toggle_chord_diagrams = "Akkord-Griffbilder umschalten (Auto-Befüllung)"
+mixer_toggle_solo = "Mixer: Aktive Stimme Solo (S)"
+mixer_toggle_mute = "Mixer: Aktive Stimme Stumm (M)"
+mixer_reset_all = "Mixer: Alle Stumm- & Solo-Schalter zurücksetzen"
+mixer_vol_up = "Mixer: Lautstärke der aktiven Stimme (+15%)"
+mixer_vol_down = "Mixer: Lautstärke der aktiven Stimme (−15%)"
+mixer_pan_left = "Mixer: Panorama links (L)"
+mixer_pan_center = "Mixer: Panorama Mitte (C)"
+mixer_pan_right = "Mixer: Panorama rechts (R)"
 refresh_midi = "Hardware-MIDI-Ports aktualisieren"
 synth_builtin = "Synthesizer: Integriertes Konzertklavier"
 synth_cycle = "Synthesizer: Installierte / letzte Klänge durchwechseln"
@@ -573,8 +604,21 @@ table = [
     ["B / ⇧B", "Bend-Intervall durchschalten (1/2 → full → 1½ → aus) / Release umschalten"],
     ["S / H", "Slide durchschalten (auf / ab / legato) / Hammer-On & Pull-Off (H/P) umschalten"],
     ["X / O / M", "Dead Note (✕) / Flageolett (<12> nat.→künstl.) / Palm Mute (P.M.) umschalten"],
+    ["V / T / L / G / D / U", "Vibrato (~~~) / Tapping (T) / Let Ring / Ghost Note (n) / Abschlag (↓) & Aufschlag (↑)"],
     ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6", "Notenwert setzen (Ganze / Halbe / Viertel / Achtel / Sechzehntel)"],
-    ["⌘O Guitar Pro importieren", "Nativer Import für .gp (GP7/GP8) & .gp3/.gp4/.gp5 (Stimmungen, Kapo, Griffbilder & Schlagzeug)"],
+    ["⌃⌥F / ⌘K Stimmungen & Kapo", "Griffbilder umschalten (Auto-Befüllung) / 9 Gitarren-, Bass- & Ukulele-Stimmungen & Kapo 0–12"],
+    ["⌃⌥G / ⌃⌥⇧G", "Guitar Pro (.gp) / Guitar Pro 5 (.gp5) exportieren (⌘O importiert .gp/.gp3/.gp4/.gp5)"],
+]
+
+[[manual.sections]]
+heading = "Direkte Schlagzeug-Eingabe & Live-Mehrspur-Mixer"
+table = [
+    ["K (B) / S / X", "Auf Schlagzeugsystem direkt umschalten: Kick / Snare / Side Stick"],
+    ["H / O / P / C / R", "Geschl. Hi-Hat / Offene Hi-Hat / Pedal-Hi-Hat / Crash / Ride"],
+    ["1 / 2 / 3 / G / A", "High Tom / Mid Tom / Floor Tom / Ghost Note (●) / Akzent"],
+    ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6 / ⌫", "Schlagzeug-Notenwert setzen / Ereignis als Pause löschen"],
+    ["⌃⌥S / ⌃⌥U / ⌃⌥⇧U", "Live-Mixer: Solo (S) / Stumm (M) / Alle zurücksetzen während der Wiedergabe"],
+    ["Seitenleiste Vol / Pan", "Lautstärke (100/75/50/25%) & Panorama (L/C/R) live im Spielbetrieb umschalten"],
 ]
 
 [[manual.sections]]

@@ -319,11 +319,21 @@ impl MidiOutputBridge {
         }
     }
 
+    pub fn send_pitch_bend(&mut self, channel: u8, value_14bit: u16) {
+        if let Some(conn) = self.connection.as_mut() {
+            let clamped = value_14bit.min(0x3FFF);
+            let lsb = (clamped & 0x7F) as u8;
+            let msb = ((clamped >> 7) & 0x7F) as u8;
+            let _ = conn.send(&[0xE0 | (channel & 0x0F), lsb, msb]);
+        }
+    }
+
     pub fn all_notes_off(&mut self) {
         if let Some(conn) = self.connection.as_mut() {
             for ch in 0u8..16 {
                 let _ = conn.send(&[0xB0 | ch, 123, 0]);
                 let _ = conn.send(&[0xB0 | ch, 64, 0]);
+                let _ = conn.send(&[0xE0 | ch, 0, 64]);
             }
         }
     }
