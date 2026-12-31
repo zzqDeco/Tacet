@@ -17,7 +17,6 @@ mod session;
 mod studio;
 mod tab;
 mod theme;
-mod ui_icons;
 mod ui_test;
 mod workspace_fs;
 

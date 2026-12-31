@@ -36,6 +36,10 @@ use tacet_i18n::{bundle, Locale};
 use tacet_ir::{ArticulationSet, ScoreDocument};
 use tacet_synth_protocol::{discover_adapters, DiscoveredAdapter};
 
+use tacet_ui::{
+    ChromeDivider, ChromeMetrics, DotTone, StatusBarShell, StatusDot, StatusItem, StatusTone,
+};
+
 use crate::autosave::AutosaveManager;
 use crate::inline_input::{Copy, Cut, InlineInputEvent, InlineTextInput, Paste, SelectAll};
 use crate::prefs::UserPreferences;
@@ -44,8 +48,7 @@ use crate::session::{
     restore_workspace_tabs, PersistedTabState, PersistedWindowBounds, WorkspaceSession,
 };
 use crate::tab::EditorTab;
-use crate::theme::StudioTheme;
-use crate::ui_icons::render_dirty_dot;
+use crate::theme::{StudioTheme, StudioThemeAppExt, UiTheme};
 use crate::workspace_fs::WorkspaceFolderState;
 
 /// State driving smooth music-stand-style playback auto-scroll and page turns while
@@ -242,6 +245,7 @@ impl TacetStudio {
             .unwrap_or_else(Locale::detect_system);
 
         let theme = StudioTheme::from_pref_key(&prefs.theme);
+        UiTheme::for_variant(theme).install(cx);
         let authoring_mode = AuthoringMode::from_pref_key(&prefs.authoring_mode);
         let downstream_compensation = prefs.downstream_compensation;
         let sidebar_open = prefs.sidebar_open;
@@ -1611,6 +1615,7 @@ impl TacetStudio {
 
     pub(crate) fn set_theme(&mut self, theme: StudioTheme, cx: &mut Context<Self>) {
         self.theme = theme;
+        UiTheme::for_variant(theme).install(cx);
         self.sync_input_themes(cx);
         self.save_prefs();
         self.refresh_app_menus(cx);
@@ -1648,10 +1653,10 @@ impl Render for TacetStudio {
                 arr[1] = None;
             }
         }
-        let palette = self.theme.palette();
+        let colors = UiTheme::get(cx).colors;
         let vp_w: f32 = window.viewport_size().width.into();
         let sidebar_px = if self.sidebar_open && !self.focus_mode {
-            224.0
+            ChromeMetrics::SIDEBAR_WIDTH
         } else {
             0.0
         };
@@ -1661,7 +1666,7 @@ impl Render for TacetStudio {
             let ratio = self.split_ratio.clamp(0.2, 0.8);
             let (p0_w, p1_w) = match dir {
                 SplitDirection::Horizontal => {
-                    let usable = (avail_editor_w - 4.0).max(360.0);
+                    let usable = (avail_editor_w - ChromeMetrics::SPLITTER_SIZE).max(360.0);
                     (usable * ratio, usable * (1.0 - ratio))
                 }
                 SplitDirection::Vertical => (avail_editor_w, avail_editor_w),
@@ -1675,8 +1680,11 @@ impl Render for TacetStudio {
                 .lock()
                 .ok()
                 .and_then(|b| b.map(|r| f32::from(r.size.height)))
-                .unwrap_or_else(|| (f32::from(window.viewport_size().height) - 24.0).max(320.0));
-            let p0_h = ((container_h - 4.0).max(200.0)) * ratio;
+                .unwrap_or_else(|| {
+                    (f32::from(window.viewport_size().height) - ChromeMetrics::STATUSBAR_HEIGHT)
+                        .max(320.0)
+                });
+            let p0_h = ((container_h - ChromeMetrics::SPLITTER_SIZE).max(200.0)) * ratio;
 
             div()
                 .id("split-pane-container")
@@ -1775,329 +1783,206 @@ impl Render for TacetStudio {
             .clone()
             .unwrap_or_else(|| b.workbench.builtin_piano_short.clone());
 
-        let status_sep = || div().w(px(1.0)).h(px(11.0)).bg(palette.border);
-
         // Interactive quiet status footer (zero guide/tutorial copy; clickable workbench controls).
-        let status_bar = div()
-            .w_full()
-            .h(px(24.0))
-            .px_3()
-            .bg(palette.chrome_bg)
-            .border_t_1()
-            .border_color(palette.border)
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .text_xs()
-            .text_color(palette.text_muted)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("status-measure")
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_quick_open(":", PaletteMode::Files, window, cx);
-                                }),
-                            )
-                            .child(b.measure_indicator(selected_measure + 1, doc_measure_count)),
-                    )
-                    .child(status_sep())
-                    .child(
-                        div()
-                            .id("status-dialect")
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.set_authoring_mode(this.authoring_mode.next(), window, cx);
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_quick_open(">", PaletteMode::Commands, window, cx);
-                                }),
-                            )
-                            .child(mode_badge),
-                    )
-                    .child(status_sep())
-                    .child(
-                        div()
-                            .id("status-notation")
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.notation_view = this.notation_view.next();
-                                    this.prefs.notation_view =
-                                        this.notation_view.pref_key().to_owned();
-                                    this.save_prefs();
-                                    this.bump_doc_revision(window);
-                                    this.refresh_app_menus(cx);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(notation_short),
-                    )
-                    .child(
-                        div()
-                            .id("status-layout")
-                            .px_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_color(if self.page_view_mode || self.source_view_mode {
-                                palette.accent
-                            } else {
-                                palette.text_muted
-                            })
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.page_view_mode = !this.page_view_mode;
-                                    if this.page_view_mode {
-                                        this.source_view_mode = false;
-                                    }
-                                    this.session_dirty = true;
-                                    this.clear_system_origins();
-                                    this.refresh_app_menus(cx);
-                                    cx.notify();
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_source_view(window, cx);
-                                    this.session_dirty = true;
-                                }),
-                            )
-                            .child(layout_short),
-                    )
-                    .when(self.concert_pitch_mode || has_transposing_parts, |el| {
-                        el.child(
-                            div()
-                                .id("status-concert-pitch")
-                                .px_1()
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .text_color(if self.concert_pitch_mode {
-                                    palette.accent
-                                } else {
-                                    palette.text_muted
-                                })
-                                .hover(|st| st.bg(palette.hover_bg))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.concert_pitch_mode = !this.concert_pitch_mode;
-                                        this.session_dirty = true;
-                                        this.refresh_app_menus(cx);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child("C"),
-                        )
-                    })
-                    .when(active_voice_idx > 0, |el| {
-                        el.child(b.voice_indicator(active_voice_idx + 1))
-                    })
-                    .child(
-                        div()
-                            .id("status-zoom")
-                            .px_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.px_per_sp = 11.5;
-                                    this.session_dirty = true;
-                                    cx.notify();
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.px_per_sp = if this.px_per_sp < 11.0 {
-                                        11.5
-                                    } else if this.px_per_sp < 14.0 {
-                                        14.5
-                                    } else if this.px_per_sp < 17.0 {
-                                        17.5
-                                    } else {
-                                        9.5
-                                    };
-                                    this.session_dirty = true;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(format!("{zoom_pct}%")),
-                    )
-                    .child(status_sep())
-                    .child(
-                        div()
-                            .id("status-active-synth")
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .text_color(if self.active_external_synth.is_some() {
-                                palette.accent
-                            } else {
-                                palette.text_muted
-                            })
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.cycle_synthesizer(window, cx);
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_quick_open(
-                                        ">synth",
-                                        PaletteMode::Commands,
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child(format!("♪ {synth_badge}")),
-                    ),
+        let mut status_bar = StatusBarShell::new()
+            .left(
+                StatusItem::new(
+                    "status-measure",
+                    b.measure_indicator(selected_measure + 1, doc_measure_count),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_quick_open(":", PaletteMode::Files, window, cx);
+                })),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .when(self.audio.loop_enabled(), |el| {
-                        let lbl = match self.loop_range {
-                            Some((lo, hi)) => {
-                                format!("{} M{}–M{}", b.workbench.badge_loop, lo + 1, hi + 1)
-                            }
-                            None => b.workbench.badge_loop.clone(),
-                        };
-                        el.child(
-                            div()
-                                .id("status-loop")
-                                .px_1()
-                                .rounded_sm()
-                                .text_color(palette.accent)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(lbl),
-                        )
+            .left(ChromeDivider::vertical(11.0))
+            .left(
+                StatusItem::new("status-dialect", mode_badge)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.set_authoring_mode(this.authoring_mode.next(), window, cx);
+                    }))
+                    .on_right_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_quick_open(">", PaletteMode::Commands, window, cx);
+                    })),
+            )
+            .left(ChromeDivider::vertical(11.0))
+            .left(
+                StatusItem::new("status-notation", notation_short).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.notation_view = this.notation_view.next();
+                        this.prefs.notation_view = this.notation_view.pref_key().to_owned();
+                        this.save_prefs();
+                        this.bump_doc_revision(window);
+                        this.refresh_app_menus(cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .left(
+                StatusItem::new("status-layout", layout_short)
+                    .tone(if self.page_view_mode || self.source_view_mode {
+                        StatusTone::Accent
+                    } else {
+                        StatusTone::Muted
                     })
-                    .when(self.count_in_enabled, |el| {
-                        el.child(
-                            div()
-                                .id("status-count-in")
-                                .px_1()
-                                .rounded_sm()
-                                .text_color(palette.accent)
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(b.workbench.badge_count_in.clone()),
-                        )
-                    })
-                    .when((self.playback_speed - 1.0).abs() > 0.01, |el| {
-                        let pct = (self.playback_speed * 100.0).round() as i32;
-                        el.child(
-                            div()
-                                .id("status-speed")
-                                .px_1()
-                                .rounded_sm()
-                                .text_color(palette.accent)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(format!("{pct}%")),
-                        )
-                    })
-                    .when(playback.is_playing, |el| {
-                        let speed_pct = (self.playback_speed * 100.0).round() as i32;
-                        let play_lbl = if speed_pct == 100 {
-                            format!("▶ {doc_bpm} BPM")
-                        } else {
-                            let eff_bpm = ((doc_bpm as f64) * self.playback_speed).round() as u16;
-                            format!("▶ {eff_bpm} BPM ({speed_pct}%)")
-                        };
-                        el.child(
-                            div()
-                                .text_color(palette.playback_cursor)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(play_lbl),
-                        )
-                    })
-                    .when(self.recorder.is_recording(), |el| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(gpui::hsla(0.0, 0.78, 0.50, 1.0))
-                                .child(b.sidebar.recording_badge.as_str()),
-                        )
-                    })
-                    .when(!self.status_toast.is_empty(), |el| {
-                        el.child(self.status_toast.clone())
-                    })
-                    .when(tab_dirty || saved_file_name.is_some(), |el| {
-                        let name = saved_file_name.unwrap_or_default();
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1p5()
-                                .text_color(if tab_dirty {
-                                    palette.warn_fg
-                                } else {
-                                    palette.text_muted
-                                })
-                                .when(tab_dirty, |el2| {
-                                    el2.child(render_dirty_dot(6.5, palette.warn_fg))
-                                })
-                                .when(!name.is_empty(), |el2| el2.child(name)),
-                        )
-                    }),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.page_view_mode = !this.page_view_mode;
+                        if this.page_view_mode {
+                            this.source_view_mode = false;
+                        }
+                        this.session_dirty = true;
+                        this.clear_system_origins();
+                        this.refresh_app_menus(cx);
+                        cx.notify();
+                    }))
+                    .on_right_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_source_view(window, cx);
+                        this.session_dirty = true;
+                    })),
             );
+
+        if self.concert_pitch_mode || has_transposing_parts {
+            status_bar = status_bar.left(
+                StatusItem::new("status-concert-pitch", "C")
+                    .tone(if self.concert_pitch_mode {
+                        StatusTone::Accent
+                    } else {
+                        StatusTone::Muted
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.concert_pitch_mode = !this.concert_pitch_mode;
+                        this.session_dirty = true;
+                        this.refresh_app_menus(cx);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        if active_voice_idx > 0 {
+            status_bar = status_bar.left(StatusItem::new(
+                "status-voice",
+                b.voice_indicator(active_voice_idx + 1),
+            ));
+        }
+
+        status_bar = status_bar
+            .left(
+                StatusItem::new("status-zoom", format!("{zoom_pct}%"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.px_per_sp = 11.5;
+                        this.session_dirty = true;
+                        cx.notify();
+                    }))
+                    .on_right_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.px_per_sp = if this.px_per_sp < 11.0 {
+                            11.5
+                        } else if this.px_per_sp < 14.0 {
+                            14.5
+                        } else if this.px_per_sp < 17.0 {
+                            17.5
+                        } else {
+                            9.5
+                        };
+                        this.session_dirty = true;
+                        cx.notify();
+                    })),
+            )
+            .left(ChromeDivider::vertical(11.0))
+            .left(
+                StatusItem::new("status-active-synth", format!("♪ {synth_badge}"))
+                    .tone(if self.active_external_synth.is_some() {
+                        StatusTone::Accent
+                    } else {
+                        StatusTone::Muted
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.cycle_synthesizer(window, cx);
+                    }))
+                    .on_right_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_quick_open(">synth", PaletteMode::Commands, window, cx);
+                    })),
+            );
+
+        if self.audio.loop_enabled() {
+            let lbl = match self.loop_range {
+                Some((lo, hi)) => format!("{} M{}–M{}", b.workbench.badge_loop, lo + 1, hi + 1),
+                None => b.workbench.badge_loop.clone(),
+            };
+            status_bar = status_bar.right(
+                StatusItem::new("status-loop", lbl)
+                    .tone(StatusTone::Accent)
+                    .font_weight(gpui::FontWeight::SEMIBOLD),
+            );
+        }
+        if self.count_in_enabled {
+            status_bar = status_bar.right(
+                StatusItem::new("status-count-in", b.workbench.badge_count_in.clone())
+                    .tone(StatusTone::Accent)
+                    .font_weight(gpui::FontWeight::MEDIUM),
+            );
+        }
+        if (self.playback_speed - 1.0).abs() > 0.01 {
+            let pct = (self.playback_speed * 100.0).round() as i32;
+            status_bar = status_bar.right(
+                StatusItem::new("status-speed", format!("{pct}%"))
+                    .tone(StatusTone::Accent)
+                    .font_weight(gpui::FontWeight::SEMIBOLD),
+            );
+        }
+        if playback.is_playing {
+            let speed_pct = (self.playback_speed * 100.0).round() as i32;
+            let play_lbl = if speed_pct == 100 {
+                format!("▶ {doc_bpm} BPM")
+            } else {
+                let eff_bpm = ((doc_bpm as f64) * self.playback_speed).round() as u16;
+                format!("▶ {eff_bpm} BPM ({speed_pct}%)")
+            };
+            status_bar = status_bar.right(
+                StatusItem::new("status-playback", play_lbl)
+                    .tone(StatusTone::Playback)
+                    .font_weight(gpui::FontWeight::SEMIBOLD),
+            );
+        }
+        if self.recorder.is_recording() {
+            status_bar = status_bar.right(
+                StatusItem::new("status-recording", b.sidebar.recording_badge.as_str())
+                    .tone(StatusTone::Danger)
+                    .font_weight(gpui::FontWeight::BOLD),
+            );
+        }
+        if !self.status_toast.is_empty() {
+            status_bar =
+                status_bar.right(StatusItem::new("status-toast", self.status_toast.clone()));
+        }
+        if tab_dirty || saved_file_name.is_some() {
+            let mut file_item =
+                StatusItem::new("status-file-state", saved_file_name.unwrap_or_default()).tone(
+                    if tab_dirty {
+                        StatusTone::Warning
+                    } else {
+                        StatusTone::Muted
+                    },
+                );
+            if tab_dirty {
+                file_item = file_item.leading(StatusDot::new(DotTone::Warning).size(6.5));
+            }
+            status_bar = status_bar.right(file_item);
+        }
 
         div()
             .relative()
             .size_full()
-            .bg(palette.window_bg)
+            .bg(colors.surface.desktop_bg)
             .flex()
             .flex_col()
             .key_context("TacetCanvas")
@@ -2986,12 +2871,12 @@ impl Render for TacetStudio {
                         .absolute()
                         .top_0()
                         .left(if cfg!(target_os = "macos") {
-                            px(78.0)
+                            px(ChromeMetrics::MACOS_TRAFFIC_LIGHT_INSET)
                         } else {
                             px(0.0)
                         })
                         .right_0()
-                        .h(px(28.0))
+                        .h(px(ChromeMetrics::FOCUS_DRAG_STRIP_H))
                         .window_control_area(gpui::WindowControlArea::Drag)
                         .on_mouse_down(
                             MouseButton::Left,

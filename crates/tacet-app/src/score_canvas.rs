@@ -12,7 +12,9 @@ use tacet_engraving::{
 };
 use tacet_ir::EventId;
 
-use crate::theme::{prefers_serif_latin, ThemePalette};
+use tacet_ui::{prefers_serif_latin, ColorTokens, RadiusTokens, TypographyTokens};
+
+use crate::theme::color_for_engraving_role;
 
 /// Translucent hover ghost notehead preview shown over rests/staff lines before click-to-insert.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,7 +32,7 @@ pub struct GhostNotePreview {
 pub struct ScoreSystemElement {
     pub system: Arc<EngravedSystem>,
     pub font_theme: MusicFontTheme,
-    pub palette: ThemePalette,
+    pub colors: ColorTokens,
     pub px_per_sp: f32,
     pub active_measure_frame: Option<RectSp>,
     pub selected_measure_frames: Vec<RectSp>,
@@ -195,10 +197,10 @@ impl Element for ScoreSystemElement {
                 let b = self.sp_to_bounds(origin, *frame_sp);
                 window.paint_quad(quad(
                     b,
-                    Corners::all(px(6.0)),
-                    self.palette.accent_soft,
+                    Corners::all(px(RadiusTokens::SM)),
+                    self.colors.score.spotlight_bg,
                     Edges::all(px(1.0)),
-                    self.palette.accent.opacity(0.35),
+                    self.colors.score.spotlight_range_border,
                     Default::default(),
                 ));
             }
@@ -206,10 +208,10 @@ impl Element for ScoreSystemElement {
             let b = self.sp_to_bounds(origin, frame_sp);
             window.paint_quad(quad(
                 b,
-                Corners::all(px(6.0)),
-                self.palette.accent_soft,
+                Corners::all(px(RadiusTokens::SM)),
+                self.colors.score.spotlight_bg,
                 Edges::all(px(1.0)),
-                self.palette.accent.opacity(0.32),
+                self.colors.score.spotlight_border,
                 Default::default(),
             ));
         }
@@ -220,10 +222,10 @@ impl Element for ScoreSystemElement {
                 let b = self.sp_to_bounds(origin, note_rect);
                 window.paint_quad(quad(
                     b,
-                    Corners::all(px(5.0)),
-                    self.palette.note_highlight,
+                    Corners::all(px(RadiusTokens::XS)),
+                    self.colors.score.note_halo_bg,
                     Edges::all(px(1.25)),
-                    self.palette.accent.opacity(0.75),
+                    self.colors.score.note_halo_border,
                     Default::default(),
                 ));
             }
@@ -237,7 +239,7 @@ impl Element for ScoreSystemElement {
                     role,
                     pixel_snap_y,
                 } => {
-                    let color = self.palette.color_for_role(*role);
+                    let color = color_for_engraving_role(&self.colors.score, *role);
                     let raw_x: f32 = f32::from(origin.x) + rect_sp.x * self.px_per_sp;
                     let raw_y: f32 = f32::from(origin.y) + rect_sp.y * self.px_per_sp;
                     let raw_w = rect_sp.w * self.px_per_sp;
@@ -263,9 +265,9 @@ impl Element for ScoreSystemElement {
                     event_id,
                 } => {
                     let color = if *event_id == self.active_note_id && event_id.is_some() {
-                        self.palette.accent
+                        self.colors.text.accent
                     } else {
-                        self.palette.color_for_role(*role)
+                        color_for_engraving_role(&self.colors.score, *role)
                     };
                     self.paint_commands(origin, commands, color, window);
                 }
@@ -278,9 +280,9 @@ impl Element for ScoreSystemElement {
                     ..
                 } => {
                     let color = if *event_id == self.active_note_id && event_id.is_some() {
-                        self.palette.accent
+                        self.colors.text.accent
                     } else {
-                        self.palette.color_for_role(*role)
+                        color_for_engraving_role(&self.colors.score, *role)
                     };
                     let _ = with_smufl_unit_outline(self.font_theme, *codepoint, |unit_cmds| {
                         self.paint_scaled_commands(
@@ -301,11 +303,11 @@ impl Element for ScoreSystemElement {
                     italic,
                     role,
                 } => {
-                    let color = self.palette.color_for_role(*role);
+                    let color = color_for_engraving_role(&self.colors.score, *role);
                     let label: SharedString = text.clone().into();
                     let font_size = px((*size_sp) * self.px_per_sp);
                     let family: SharedString = if prefers_serif_latin(text) {
-                        "Georgia".into()
+                        TypographyTokens::FONT_EDITORIAL_SERIF.into()
                     } else {
                         window.text_style().font().family
                     };
@@ -350,7 +352,7 @@ impl Element for ScoreSystemElement {
         // 4. Translucent hover ghost notehead + ledger lines when hovering over a rest/staff slot.
         if let Some(g) = self.ghost_note {
             if g.system_idx == self.system.system_idx {
-                let ledger_color = self.palette.accent.opacity(0.32);
+                let ledger_color = self.colors.score.spotlight_border;
                 let ledger_h = 0.12;
                 let ledger_x = g.x_sp - 0.32;
                 let ledger_w = 1.85;
@@ -388,7 +390,7 @@ impl Element for ScoreSystemElement {
                         PointSp::new(g.x_sp, g.y_sp),
                         1.0,
                         unit_cmds,
-                        self.palette.accent.opacity(0.36),
+                        self.colors.score.spotlight_range_border,
                         window,
                     );
                 });
@@ -399,16 +401,16 @@ impl Element for ScoreSystemElement {
         if let Some((drag_ev_id, ref badge_text)) = self.drag_pitch_badge {
             if let Some(note_rect) = self.system.event_bounds(drag_ev_id) {
                 let label: SharedString = badge_text.clone().into();
-                let font_size = px(11.0);
+                let font_size = px(TypographyTokens::MICRO_SIZE);
                 let run = TextRun {
                     len: label.len(),
                     font: Font {
-                        family: "Menlo".into(),
+                        family: TypographyTokens::FONT_MONO.into(),
                         weight: FontWeight::BOLD,
                         style: FontStyle::Normal,
                         ..Default::default()
                     },
-                    color: self.palette.accent,
+                    color: self.colors.text.accent,
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -428,10 +430,10 @@ impl Element for ScoreSystemElement {
                 let pill_bounds = Bounds::new(point(px_x, px_y), size(pill_w, pill_h));
                 window.paint_quad(quad(
                     pill_bounds,
-                    Corners::all(px(4.0)),
-                    self.palette.chrome_bg,
+                    Corners::all(px(RadiusTokens::XS)),
+                    self.colors.surface.chrome_bg,
                     Edges::all(px(1.0)),
-                    self.palette.accent.opacity(0.85),
+                    self.colors.score.note_halo_border,
                     Default::default(),
                 ));
                 let lh = shaped.ascent + shaped.descent;
@@ -452,7 +454,7 @@ impl Element for ScoreSystemElement {
             window.paint_quad(quad(
                 b,
                 Corners::all(px(1.5)),
-                self.palette.playback_cursor,
+                self.colors.score.playback_cursor,
                 Edges::all(px(0.0)),
                 gpui::transparent_black(),
                 Default::default(),

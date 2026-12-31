@@ -2,11 +2,14 @@ use gpui::{div, prelude::*, px, Context, MouseButton, MouseDownEvent, Window, Wi
 use tacet_authoring_api::{DiagnosticSeverity, DialectContext};
 use tacet_engraving::{EngravedPage, RectSp};
 use tacet_i18n::bundle;
+use tacet_ui::{
+    ui_icon, BadgeTone, ChromeMetrics, ControlSize, DotTone, IconButton, IconSize, ListItem,
+    PillBadge, RowDensity, SectionHeader, StatusDot, StyledRadiusExt, StyledTypographyExt, UiIcon,
+    UiTheme,
+};
 
 use crate::score_canvas::ScoreSystemElement;
 use crate::tab::compute_disambiguated_tab_titles;
-use crate::theme::prefers_serif_latin;
-use crate::ui_icons::{render_dirty_dot, ui_icon, UiIcon};
 
 use super::actions::*;
 use super::tabs_ui::OpenTabMode;
@@ -20,19 +23,8 @@ impl TacetStudio {
 
     /// Optional minimal file drawer (`⌘B`, closed by default): tabs, parts, rehearsals, recents, templates.
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.theme.palette();
+        let colors = UiTheme::get(cx).colors;
         let b = bundle(self.locale);
-
-        let section_hdr = |label: &'static str| {
-            div()
-                .mt_3()
-                .mb_1()
-                .px_1()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(palette.text_muted)
-                .child(label)
-        };
 
         let display_titles = compute_disambiguated_tab_titles(&self.tabs, self.locale);
         let mut open_tab_rows = Vec::with_capacity(self.tabs.len());
@@ -42,57 +34,24 @@ impl TacetStudio {
             let dirty = tab.is_dirty();
             let pinned = tab.is_pinned;
             let preview = tab.is_preview;
-            open_tab_rows.push(
-                div()
-                    .id(("side-tab", tab.id))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .bg(if is_cur {
-                        palette.accent_soft
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .hover(|st| st.bg(palette.hover_bg))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.switch_to_tab(idx, window, cx);
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .text_xs()
-                            .when(preview, |el| el.italic())
-                            .text_color(if is_cur {
-                                palette.accent
-                            } else {
-                                palette.text_primary
-                            })
-                            .font_weight(if is_cur {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .child(title),
-                    )
-                    .when(pinned, |el| {
-                        el.child(
-                            div()
-                                .text_color(palette.text_muted)
-                                .child(ui_icon(UiIcon::Pin, 11.5)),
-                        )
-                    })
-                    .when(dirty, |el| el.child(render_dirty_dot(6.0, palette.accent))),
-            );
+            let mut item = ListItem::new(("side-tab", tab.id), title)
+                .density(RowDensity::Compact)
+                .selected(is_cur)
+                .italic(preview)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.switch_to_tab(idx, window, cx);
+                }));
+            if pinned {
+                item = item.trailing(
+                    div()
+                        .text_color(colors.text.muted)
+                        .child(ui_icon(UiIcon::Pin, IconSize::Xs)),
+                );
+            }
+            if dirty {
+                item = item.trailing(StatusDot::new(DotTone::Accent).size(6.0));
+            }
+            open_tab_rows.push(item);
         }
 
         let mut recent_rows = Vec::new();
@@ -104,35 +63,23 @@ impl TacetStudio {
                 .to_owned();
             let p_clone = path.clone();
             recent_rows.push(
-                div()
-                    .id(("recent-file", i))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(palette.text_primary)
-                    .truncate()
-                    .hover(|st| st.bg(palette.hover_bg))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            let mode = if ev.click_count >= 2 {
-                                OpenTabMode::Permanent
-                            } else {
-                                OpenTabMode::Preview
-                            };
-                            if let Err(err) =
-                                this.open_path_in_tab_with_mode(p_clone.clone(), mode, window, cx)
-                            {
-                                let b = bundle(this.locale);
-                                this.status_toast =
-                                    b.notice_error(b.actions.open_file.as_str(), &err.to_string());
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .child(name),
+                ListItem::new(("recent-file", i), name)
+                    .density(RowDensity::Compact)
+                    .on_click(cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        let mode = if ev.click_count >= 2 {
+                            OpenTabMode::Permanent
+                        } else {
+                            OpenTabMode::Preview
+                        };
+                        if let Err(err) =
+                            this.open_path_in_tab_with_mode(p_clone.clone(), mode, window, cx)
+                        {
+                            let b = bundle(this.locale);
+                            this.status_toast =
+                                b.notice_error(b.actions.open_file.as_str(), &err.to_string());
+                            cx.notify();
+                        }
+                    })),
             );
         }
 
@@ -159,22 +106,11 @@ impl TacetStudio {
             .into_iter()
             .enumerate()
             .map(|(i, (label, preset))| {
-                div()
-                    .id(("side-tpl", i))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(palette.text_primary)
-                    .hover(|st| st.bg(palette.hover_bg))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.open_template_tab(preset, window, cx);
-                        }),
-                    )
-                    .child(label)
+                ListItem::new(("side-tpl", i), label)
+                    .density(RowDensity::Compact)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_template_tab(preset, window, cx);
+                    }))
             })
             .collect();
 
@@ -189,141 +125,117 @@ impl TacetStudio {
                 let solo = part.solo;
                 let pname = part.name.clone();
                 let is_focused = self.active_tab().focused_part_idx == Some(p_idx);
-                div()
-                    .id(("side-part", p_idx))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .bg(if is_focused {
-                        palette.active_bg
+                let mute_btn = div()
+                    .id(("part-m", p_idx))
+                    .px_1()
+                    .radius_xs()
+                    .cursor_pointer()
+                    .ui_micro()
+                    .font_weight(if muted {
+                        gpui::FontWeight::BOLD
                     } else {
-                        gpui::transparent_black()
+                        gpui::FontWeight::NORMAL
                     })
-                    .hover(|st| st.bg(palette.hover_bg))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(palette.text_primary)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    let next = if this.active_tab().focused_part_idx == Some(p_idx)
-                                    {
-                                        None
-                                    } else {
-                                        Some(p_idx)
-                                    };
-                                    this.active_tab_mut().focused_part_idx = next;
-                                    this.active_tab_mut().selection.part_idx = p_idx;
-                                    this.bump_doc_revision(window);
-                                    this.refresh_app_menus(cx);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(pname),
+                    .text_color(if muted {
+                        colors.semantic.rec_fg
+                    } else {
+                        colors.text.muted
+                    })
+                    .hover(|st| st.bg(colors.interactive.active_bg))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            let applied = {
+                                let tab = this.active_tab_mut();
+                                if let Some(p) = tab.document.parts.get(p_idx) {
+                                    let m = !p.muted;
+                                    let s = p.solo;
+                                    tab.apply_transaction(tacet_ir::ScoreTransaction::new(
+                                        "Toggle mute",
+                                        tacet_ir::EditOrigin::CanvasInteraction,
+                                        vec![tacet_ir::ScoreOp::SetPartMixer {
+                                            part_idx: p_idx,
+                                            muted: m,
+                                            solo: s,
+                                        }],
+                                    ))
+                                } else {
+                                    false
+                                }
+                            };
+                            if applied {
+                                this.sync_after_mutation(window);
+                            }
+                            cx.notify();
+                        }),
                     )
-                    .child(
-                        div()
-                            .id(("part-m", p_idx))
-                            .px_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_xs()
-                            .font_weight(if muted {
-                                gpui::FontWeight::BOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .text_color(if muted {
-                                gpui::hsla(0.0, 0.72, 0.50, 1.0)
-                            } else {
-                                palette.text_muted
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    let applied = {
-                                        let tab = this.active_tab_mut();
-                                        if let Some(p) = tab.document.parts.get(p_idx) {
-                                            let m = !p.muted;
-                                            let s = p.solo;
-                                            tab.apply_transaction(tacet_ir::ScoreTransaction::new(
-                                                "Toggle mute",
-                                                tacet_ir::EditOrigin::CanvasInteraction,
-                                                vec![tacet_ir::ScoreOp::SetPartMixer {
-                                                    part_idx: p_idx,
-                                                    muted: m,
-                                                    solo: s,
-                                                }],
-                                            ))
-                                        } else {
-                                            false
-                                        }
-                                    };
-                                    if applied {
-                                        this.sync_after_mutation(window);
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .child("M"),
+                    .child("M");
+
+                let solo_btn = div()
+                    .id(("part-s", p_idx))
+                    .px_1()
+                    .radius_xs()
+                    .cursor_pointer()
+                    .ui_micro()
+                    .font_weight(if solo {
+                        gpui::FontWeight::BOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
+                    .text_color(if solo {
+                        colors.text.accent
+                    } else {
+                        colors.text.muted
+                    })
+                    .hover(|st| st.bg(colors.interactive.active_bg))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            let applied = {
+                                let tab = this.active_tab_mut();
+                                if let Some(p) = tab.document.parts.get(p_idx) {
+                                    let m = p.muted;
+                                    let s = !p.solo;
+                                    tab.apply_transaction(tacet_ir::ScoreTransaction::new(
+                                        "Toggle solo",
+                                        tacet_ir::EditOrigin::CanvasInteraction,
+                                        vec![tacet_ir::ScoreOp::SetPartMixer {
+                                            part_idx: p_idx,
+                                            muted: m,
+                                            solo: s,
+                                        }],
+                                    ))
+                                } else {
+                                    false
+                                }
+                            };
+                            if applied {
+                                this.sync_after_mutation(window);
+                            }
+                            cx.notify();
+                        }),
                     )
-                    .child(
-                        div()
-                            .id(("part-s", p_idx))
-                            .px_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_xs()
-                            .font_weight(if solo {
-                                gpui::FontWeight::BOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .text_color(if solo {
-                                palette.accent
-                            } else {
-                                palette.text_muted
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    let applied = {
-                                        let tab = this.active_tab_mut();
-                                        if let Some(p) = tab.document.parts.get(p_idx) {
-                                            let m = p.muted;
-                                            let s = !p.solo;
-                                            tab.apply_transaction(tacet_ir::ScoreTransaction::new(
-                                                "Toggle solo",
-                                                tacet_ir::EditOrigin::CanvasInteraction,
-                                                vec![tacet_ir::ScoreOp::SetPartMixer {
-                                                    part_idx: p_idx,
-                                                    muted: m,
-                                                    solo: s,
-                                                }],
-                                            ))
-                                        } else {
-                                            false
-                                        }
-                                    };
-                                    if applied {
-                                        this.sync_after_mutation(window);
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .child("S"),
-                    )
+                    .child("S");
+
+                ListItem::new(("side-part", p_idx), pname)
+                    .density(RowDensity::Compact)
+                    .selected(is_focused)
+                    .trailing(mute_btn)
+                    .trailing(solo_btn)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let next = if this.active_tab().focused_part_idx == Some(p_idx) {
+                            None
+                        } else {
+                            Some(p_idx)
+                        };
+                        this.active_tab_mut().focused_part_idx = next;
+                        this.active_tab_mut().selection.part_idx = p_idx;
+                        this.bump_doc_revision(window);
+                        this.refresh_app_menus(cx);
+                        cx.notify();
+                    }))
             })
             .collect();
 
@@ -339,25 +251,14 @@ impl TacetStudio {
                     .filter_map(|(m_idx, m)| {
                         let lbl = m.rehearsal_mark.as_ref()?.clone();
                         Some(
-                            div()
-                                .id(("side-reh", m_idx))
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .text_xs()
-                                .text_color(palette.text_primary)
-                                .hover(|st| st.bg(palette.hover_bg))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.active_tab_mut().selection.measure_idx = m_idx;
-                                        this.pending_scroll_to_selection = true;
-                                        this.sync_active_ribbon_from_ir(window, cx);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(format!("[{lbl}] · M{}", m.number)),
+                            ListItem::new(("side-reh", m_idx), format!("[{lbl}] · M{}", m.number))
+                                .density(RowDensity::Compact)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.active_tab_mut().selection.measure_idx = m_idx;
+                                    this.pending_scroll_to_selection = true;
+                                    this.sync_active_ribbon_from_ir(window, cx);
+                                    cx.notify();
+                                })),
                         )
                     })
                     .collect()
@@ -376,7 +277,7 @@ impl TacetStudio {
                 .iter()
                 .enumerate()
                 .map(|(idx, node)| {
-                    let indent = px((node.depth as f32) * 12.0 + 6.0);
+                    let indent = (node.depth as f32) * 12.0 + 6.0;
                     let node_path = node.path.clone();
                     let is_dir = node.is_dir;
                     let is_cur = !is_dir
@@ -388,90 +289,58 @@ impl TacetStudio {
                     let node_name = node.name.clone();
                     let is_expanded = node.is_expanded;
                     let path_for_right = node_path.clone();
-                    div()
-                        .id(("ws-tree-node", idx))
-                        .pl(indent)
-                        .pr_2()
-                        .py_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .text_xs()
-                        .bg(if is_cur {
-                            palette.accent_soft
+                    let icon = if is_dir {
+                        if is_expanded {
+                            UiIcon::ChevronDown
                         } else {
-                            gpui::transparent_black()
-                        })
-                        .font_weight(if is_dir || is_cur {
-                            gpui::FontWeight::SEMIBOLD
-                        } else {
-                            gpui::FontWeight::NORMAL
-                        })
-                        .text_color(if is_cur {
-                            palette.accent
-                        } else if is_dir {
-                            palette.text_muted
-                        } else {
-                            palette.text_primary
-                        })
-                        .hover(|st| st.bg(palette.hover_bg))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                if is_dir {
-                                    if let Some(ws) = this.workspace_folder.as_mut() {
-                                        ws.toggle_dir(&node_path);
-                                        this.workspace_files = ws.all_score_files.clone();
-                                        cx.notify();
-                                    }
-                                } else {
-                                    let mode = if ev.click_count >= 2 {
-                                        OpenTabMode::Permanent
-                                    } else {
-                                        OpenTabMode::Preview
-                                    };
-                                    if let Err(err) = this.open_path_in_tab_with_mode(
-                                        node_path.clone(),
-                                        mode,
-                                        window,
-                                        cx,
-                                    ) {
-                                        let b = bundle(this.locale);
-                                        this.status_toast = b.notice_error(
-                                            b.actions.open_file.as_str(),
-                                            &err.to_string(),
-                                        );
-                                        cx.notify();
-                                    }
+                            UiIcon::ChevronRight
+                        }
+                    } else {
+                        UiIcon::MusicNote
+                    };
+
+                    let mut item = ListItem::new(("ws-tree-node", idx), node_name)
+                        .density(RowDensity::Compact)
+                        .indent_px(indent)
+                        .selected(is_cur)
+                        .bold_label(is_dir || is_cur)
+                        .muted_label(is_dir && !is_cur)
+                        .leading_icon(icon, IconSize::Xs)
+                        .on_click(cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            if is_dir {
+                                if let Some(ws) = this.workspace_folder.as_mut() {
+                                    ws.toggle_dir(&node_path);
+                                    this.workspace_files = ws.all_score_files.clone();
+                                    cx.notify();
                                 }
-                            }),
-                        )
-                        .when(!is_dir, |el| {
-                            el.on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.split_open_path(path_for_right.clone(), window, cx);
-                                }),
-                            )
-                        })
-                        .child(if is_dir {
-                            ui_icon(
-                                if is_expanded {
-                                    UiIcon::ChevronDown
+                            } else {
+                                let mode = if ev.click_count >= 2 {
+                                    OpenTabMode::Permanent
                                 } else {
-                                    UiIcon::ChevronRight
-                                },
-                                11.0,
-                            )
-                            .into_any_element()
-                        } else {
-                            ui_icon(UiIcon::MusicNote, 11.5).into_any_element()
-                        })
-                        .child(div().flex_1().truncate().child(node_name))
+                                    OpenTabMode::Preview
+                                };
+                                if let Err(err) = this.open_path_in_tab_with_mode(
+                                    node_path.clone(),
+                                    mode,
+                                    window,
+                                    cx,
+                                ) {
+                                    let b = bundle(this.locale);
+                                    this.status_toast = b.notice_error(
+                                        b.actions.open_file.as_str(),
+                                        &err.to_string(),
+                                    );
+                                    cx.notify();
+                                }
+                            }
+                        }));
+                    if !is_dir {
+                        item = item.on_right_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.split_open_path(path_for_right.clone(), window, cx);
+                        }));
+                    }
+                    item
                 })
                 .collect();
 
@@ -480,69 +349,22 @@ impl TacetStudio {
                 .flex_col()
                 .gap_0p5()
                 .child(
-                    div()
-                        .mt_2()
-                        .mb_1()
-                        .px_1()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(palette.text_primary)
-                                .child(ws.root_name.clone()),
+                    SectionHeader::new(ws.root_name.clone())
+                        .trailing(
+                            IconButton::new("ws-refresh-btn", UiIcon::Refresh)
+                                .size(ControlSize::Sm)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.refresh_workspace_folder(cx);
+                                })),
                         )
-                        .child(
-                            div()
-                                .id("ws-refresh-btn")
-                                .w(px(20.0))
-                                .h(px(20.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(palette.text_muted)
-                                .hover(|st| {
-                                    st.bg(palette.hover_bg).text_color(palette.text_primary)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.refresh_workspace_folder(cx);
-                                    }),
-                                )
-                                .child(ui_icon(UiIcon::Refresh, 12.5)),
-                        )
-                        .child(
-                            div()
-                                .id("ws-close-btn")
-                                .w(px(20.0))
-                                .h(px(20.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(palette.text_muted)
-                                .hover(|st| {
-                                    st.bg(palette.hover_bg).text_color(palette.text_primary)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.close_workspace_folder(cx);
-                                    }),
-                                )
-                                .child(ui_icon(UiIcon::Close, 11.5)),
+                        .trailing(
+                            IconButton::new("ws-close-btn", UiIcon::Close)
+                                .size(ControlSize::Sm)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.close_workspace_folder(cx);
+                                })),
                         ),
                 )
                 .children(tree_rows)
@@ -561,28 +383,14 @@ impl TacetStudio {
                         .unwrap_or("Folder")
                         .to_owned();
                     let dir_clone = dir.clone();
-                    div()
-                        .id(("recent-folder", i))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .text_xs()
-                        .text_color(palette.text_muted)
-                        .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.open_workspace_folder(dir_clone.clone(), cx);
-                                this.flush_workspace_session(Some(window));
-                            }),
-                        )
-                        .child(ui_icon(UiIcon::Folder, 12.0))
-                        .child(div().flex_1().truncate().child(label))
+                    ListItem::new(("recent-folder", i), label)
+                        .density(RowDensity::Compact)
+                        .muted_label(true)
+                        .leading_icon(UiIcon::Folder, IconSize::Sm)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_workspace_folder(dir_clone.clone(), cx);
+                            this.flush_workspace_session(Some(window));
+                        }))
                 })
                 .collect();
 
@@ -590,24 +398,19 @@ impl TacetStudio {
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .child(section_hdr(b.workbench.workspace_folder_section.as_str()))
+                .child(SectionHeader::new(
+                    b.workbench.workspace_folder_section.as_str(),
+                ))
                 .child(
-                    div()
-                        .id("btn-open-folder-sidebar")
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(palette.accent)
-                        .hover(|st| st.bg(palette.hover_bg))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                this.open_folder_dialog(window, cx);
-                            }),
-                        )
-                        .child(format!("{} (⌥⌘O)", b.workbench.no_folder_open)),
+                    ListItem::new(
+                        "btn-open-folder-sidebar",
+                        format!("{} (⌥⌘O)", b.workbench.no_folder_open),
+                    )
+                    .density(RowDensity::Compact)
+                    .accent_label(true)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_folder_dialog(window, cx);
+                    })),
                 )
                 .children(recent_folder_rows)
                 .into_any_element()
@@ -622,11 +425,11 @@ impl TacetStudio {
 
         div()
             .id("editor-sidebar")
-            .w(px(224.0))
+            .w(px(ChromeMetrics::SIDEBAR_WIDTH))
             .h_full()
-            .bg(palette.sidebar_bg)
+            .bg(colors.surface.sidebar_bg)
             .border_r_1()
-            .border_color(palette.border)
+            .border_color(colors.border.default)
             .flex()
             .flex_col()
             // Integrated 36px top header matching `#tab-bar` height & bottom border seamlessly.
@@ -635,15 +438,15 @@ impl TacetStudio {
                     .id("sidebar-titlebar")
                     .flex_none()
                     .w_full()
-                    .h(px(36.0))
+                    .h(px(ChromeMetrics::TITLEBAR_HEIGHT))
                     .pl(if has_macos_traffic_lights {
-                        px(78.0)
+                        px(ChromeMetrics::MACOS_TRAFFIC_LIGHT_INSET)
                     } else {
                         px(12.0)
                     })
                     .pr_2()
                     .border_b_1()
-                    .border_color(palette.border)
+                    .border_color(colors.border.default)
                     .flex()
                     .flex_row()
                     .items_center()
@@ -667,38 +470,25 @@ impl TacetStudio {
                         div()
                             .flex_1()
                             .truncate()
-                            .text_xs()
+                            .ui_caption()
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(palette.text_muted)
+                            .text_color(colors.text.muted)
                             .child(sidebar_header_title),
                     )
                     .child(
-                        div()
-                            .id("btn-sidebar-collapse")
-                            .flex_none()
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(palette.text_muted)
-                            .hover(|st| st.bg(palette.hover_bg).text_color(palette.text_primary))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.titlebar_drag_armed = false;
-                                    this.tab_context_menu = None;
-                                    this.tab_overflow_open = None;
-                                    this.sidebar_open = false;
-                                    this.save_prefs();
-                                    this.refresh_app_menus(cx);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(ui_icon(UiIcon::SidebarLeft, 15.0)),
+                        IconButton::new("btn-sidebar-collapse", UiIcon::SidebarLeft)
+                            .size(ControlSize::Md)
+                            .icon_size(IconSize::Lg)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.titlebar_drag_armed = false;
+                                this.tab_context_menu = None;
+                                this.tab_overflow_open = None;
+                                this.sidebar_open = false;
+                                this.save_prefs();
+                                this.refresh_app_menus(cx);
+                                cx.notify();
+                            })),
                     ),
             )
             .child(
@@ -712,21 +502,21 @@ impl TacetStudio {
                     .flex()
                     .flex_col()
                     .child(workspace_section)
-                    .child(section_hdr(b.sidebar.open_tabs.as_str()))
+                    .child(SectionHeader::new(b.sidebar.open_tabs.as_str()))
                     .child(div().flex().flex_col().gap_0p5().children(open_tab_rows))
-                    .child(section_hdr(b.sidebar.parts.as_str()))
+                    .child(SectionHeader::new(b.sidebar.parts.as_str()))
                     .child(div().flex().flex_col().gap_0p5().children(part_rows))
                     .when(!rehearsal_rows.is_empty(), |el| {
-                        el.child(section_hdr(b.sidebar.rehearsals.as_str()))
+                        el.child(SectionHeader::new(b.sidebar.rehearsals.as_str()))
                             .child(div().flex().flex_col().gap_0p5().children(rehearsal_rows))
                     })
-                    .child(section_hdr(b.sidebar.recent_files.as_str()))
+                    .child(SectionHeader::new(b.sidebar.recent_files.as_str()))
                     .child(if recent_rows.is_empty() {
                         div()
                             .px_2()
                             .py_1()
-                            .text_xs()
-                            .text_color(palette.text_muted)
+                            .ui_caption()
+                            .text_color(colors.text.muted)
                             .child(b.sidebar.no_recent.as_str())
                             .into_any_element()
                     } else {
@@ -737,7 +527,7 @@ impl TacetStudio {
                             .children(recent_rows)
                             .into_any_element()
                     })
-                    .child(section_hdr(b.sidebar.templates.as_str()))
+                    .child(SectionHeader::new(b.sidebar.templates.as_str()))
                     .child(div().flex().flex_col().gap_0p5().children(template_rows)),
             )
     }
@@ -750,14 +540,14 @@ impl TacetStudio {
         sys_width_sp: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let palette = self.theme.palette();
+        let colors = UiTheme::get(cx).colors;
         let b = bundle(self.locale);
         let tab = self.active_tab();
         let time = tab
             .document
             .effective_time(tab.selection.part_idx, tab.selection.measure_idx);
 
-        let (beat_text, beat_color, err_text) = if self.lyrics_mode {
+        let (beat_text, beat_tone, err_text) = if self.lyrics_mode {
             let (syllables, notes) = tab
                 .document
                 .parts
@@ -783,12 +573,12 @@ impl TacetStudio {
                     (m.lyrics.len(), pitched)
                 })
                 .unwrap_or((0, 0));
-            let color = if syllables > 0 && syllables == notes {
-                palette.ok_fg
+            let tone = if syllables > 0 && syllables == notes {
+                BadgeTone::Success
             } else {
-                palette.text_muted
+                BadgeTone::Neutral
             };
-            (format!("{syllables}/{notes}"), color, None)
+            (format!("{syllables}/{notes}"), tone, None)
         } else if let Some(sess) = &tab.inline_session {
             let (filled, expected, exact) = sess.beat_meter(time);
             let txt = if exact {
@@ -796,12 +586,12 @@ impl TacetStudio {
             } else {
                 format!("{filled:.1}/{expected:.0}")
             };
-            let color = if exact {
-                palette.ok_fg
+            let tone = if exact {
+                BadgeTone::Success
             } else if filled > expected {
-                palette.warn_fg
+                BadgeTone::Warning
             } else {
-                palette.text_muted
+                BadgeTone::Neutral
             };
             let err = sess
                 .parsed
@@ -809,9 +599,9 @@ impl TacetStudio {
                 .iter()
                 .find(|d| d.severity == DiagnosticSeverity::Error)
                 .map(|d| b.format_diagnostic(&d.kind));
-            (txt, color, err)
+            (txt, tone, err)
         } else {
-            (String::new(), palette.text_muted, None)
+            (String::new(), BadgeTone::Neutral, None)
         };
 
         let left_tag = if self.lyrics_mode {
@@ -851,14 +641,14 @@ impl TacetStudio {
             .mb_3()
             .px_2()
             .py_1()
-            .rounded_lg()
+            .radius_md()
             .shadow_sm()
-            .bg(palette.popover_bg)
+            .bg(colors.surface.elevated_bg)
             .border_1()
             .border_color(if err_text.is_some() {
-                palette.err_fg.opacity(0.7)
+                colors.semantic.err_border
             } else {
-                palette.ribbon_border.opacity(0.6)
+                colors.border.focus
             })
             .flex()
             .flex_row()
@@ -870,53 +660,20 @@ impl TacetStudio {
                     cx.stop_propagation();
                 }),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(22.0))
-                    .px_1p5()
-                    .rounded(px(4.0))
-                    .bg(palette.pill_bg.opacity(0.8))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(11.5))
-                    .line_height(px(13.0))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(palette.text_muted)
-                    .whitespace_nowrap()
-                    .child(left_tag),
-            )
+            .child(PillBadge::new(left_tag).tall(true))
             .child(self.inline_input.clone())
             .when_some(err_text, |el, msg| {
                 el.child(
                     div()
                         .max_w(px(180.0))
                         .truncate()
-                        .text_xs()
-                        .line_height(px(16.0))
-                        .text_color(palette.err_fg)
+                        .ui_caption()
+                        .text_color(colors.semantic.err_fg)
                         .child(msg),
                 )
             })
             .when(!beat_text.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .h(px(22.0))
-                        .px_1p5()
-                        .rounded(px(4.0))
-                        .bg(palette.pill_bg.opacity(0.8))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(11.5))
-                        .line_height(px(13.0))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(beat_color)
-                        .whitespace_nowrap()
-                        .child(beat_text),
-                )
+                el.child(PillBadge::new(beat_text).tone(beat_tone).tall(true))
             });
 
         div().w(px(sys_w_px)).pl(px(left_px)).child(ribbon)
@@ -929,7 +686,7 @@ impl TacetStudio {
         is_focused_pane: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let palette = self.theme.palette();
+        let colors = UiTheme::get(cx).colors;
         let b = bundle(self.locale);
         let Some(tab) = self.tabs.get(tab_idx) else {
             return div();
@@ -947,14 +704,12 @@ impl TacetStudio {
         let mut rows = Vec::new();
         for (p_idx, part) in tab.document.parts.iter().enumerate() {
             rows.push(
-                div()
-                    .mt_3()
-                    .mb_1()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(palette.text_muted)
-                    .child(b.part_header(p_idx + 1, &part.name, part.initial_clef.as_str()))
-                    .into_any_element(),
+                SectionHeader::new(b.part_header(
+                    p_idx + 1,
+                    &part.name,
+                    part.initial_clef.as_str(),
+                ))
+                .into_any_element(),
             );
             for (m_idx, measure) in part.measures.iter().enumerate() {
                 let ctx = DialectContext::from_document(
@@ -979,15 +734,15 @@ impl TacetStudio {
                             format!("{filled:.1}/{expected:.0}")
                         };
                         let col = if exact {
-                            palette.ok_fg
+                            colors.semantic.ok_fg
                         } else if filled > expected {
-                            palette.warn_fg
+                            colors.semantic.warn_fg
                         } else {
-                            palette.text_muted
+                            colors.text.muted
                         };
                         (txt, col)
                     } else {
-                        (String::new(), palette.text_muted)
+                        (String::new(), colors.text.muted)
                     };
                     div()
                         .flex_1()
@@ -1000,8 +755,7 @@ impl TacetStudio {
                         .child(
                             div()
                                 .px_1()
-                                .font_family("Menlo")
-                                .text_xs()
+                                .ui_mono_caption()
                                 .text_color(beat_color)
                                 .whitespace_nowrap()
                                 .child(beat_text),
@@ -1010,9 +764,8 @@ impl TacetStudio {
                 } else {
                     div()
                         .flex_1()
-                        .text_sm()
-                        .font_family("Menlo")
-                        .text_color(palette.text_primary)
+                        .ui_mono_body()
+                        .text_color(colors.text.primary)
                         .child(projected.text)
                         .into_any_element()
                 };
@@ -1022,19 +775,19 @@ impl TacetStudio {
                         .id(("src-row", pane_idx * 100_000 + p_idx * 1000 + m_idx))
                         .px_3()
                         .py_1p5()
-                        .rounded_md()
+                        .radius_sm()
                         .cursor_pointer()
                         .bg(if is_selected {
-                            palette.accent_soft
+                            colors.interactive.selected_bg
                         } else {
-                            palette.ribbon_bg
+                            colors.surface.input_bg
                         })
-                        .hover(|st| st.bg(palette.hover_bg))
+                        .hover(|st| st.bg(colors.interactive.hover_bg))
                         .border_1()
                         .border_color(if is_selected {
-                            palette.accent.opacity(0.6)
+                            colors.border.focus
                         } else {
-                            palette.border
+                            colors.border.default
                         })
                         .flex()
                         .flex_row()
@@ -1076,9 +829,8 @@ impl TacetStudio {
                         .child(
                             div()
                                 .w(px(44.0))
-                                .text_xs()
-                                .text_color(palette.text_muted)
-                                .font_family("Menlo")
+                                .ui_mono_caption()
+                                .text_color(colors.text.muted)
                                 .child(format!("M{:02} |", measure.number)),
                         )
                         .child(row_content)
@@ -1088,27 +840,24 @@ impl TacetStudio {
         }
 
         let title = tab.document.meta.title.clone();
-        let title_serif = prefers_serif_latin(&title);
         div()
             .w_full()
-            .max_w(px(920.0))
+            .max_w(px(ChromeMetrics::SOURCE_PAPER_MAX_W))
             .mx_auto()
             .p_7()
-            .rounded_xl()
+            .radius_lg()
             .shadow_md()
-            .bg(palette.page_bg)
+            .bg(colors.surface.paper_bg)
             .border_1()
-            .border_color(palette.border)
+            .border_color(colors.border.default)
             .flex()
             .flex_col()
             .gap_1p5()
             .child(
                 div()
                     .mb_2()
-                    .text_xl()
-                    .when(title_serif, |el| el.font_family("Georgia"))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(palette.text_primary)
+                    .ui_editorial_subtitle(&title)
+                    .text_color(colors.text.primary)
                     .child(title),
             )
             .children(rows)
@@ -1123,7 +872,7 @@ impl TacetStudio {
         playback_cursor: Option<(usize, RectSp)>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let palette = self.theme.palette();
+        let colors = UiTheme::get(cx).colors;
         let b = bundle(self.locale);
         let preview_scale = 1.25f32;
         let origins_sink = self.pane_system_origins(pane_idx).clone();
@@ -1133,7 +882,6 @@ impl TacetStudio {
             .map(|page| {
                 let page_w = px(page.width_pt * preview_scale);
                 let page_h = px(page.height_pt * preview_scale);
-                let title_serif = prefers_serif_latin(&page.title);
                 let sys_nodes: Vec<_> = page
                     .systems
                     .iter()
@@ -1149,8 +897,8 @@ impl TacetStudio {
                         div()
                             .id(elem_id)
                             .cursor_pointer()
-                            .rounded_md()
-                            .hover(|st| st.bg(palette.hover_bg))
+                            .radius_sm()
+                            .hover(|st| st.bg(colors.interactive.hover_bg))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, window, cx| {
@@ -1180,7 +928,7 @@ impl TacetStudio {
                             .child(ScoreSystemElement {
                                 system: sys.clone(),
                                 font_theme: page.font_theme,
-                                palette,
+                                colors,
                                 px_per_sp: page.pt_per_sp * preview_scale,
                                 active_measure_frame: None,
                                 selected_measure_frames: Vec::new(),
@@ -1198,11 +946,11 @@ impl TacetStudio {
                     .w(page_w)
                     .min_h(page_h)
                     .p(px(page.margin_pt * preview_scale))
-                    .rounded_md()
+                    .radius_sm()
                     .shadow_lg()
-                    .bg(palette.page_bg)
+                    .bg(colors.surface.paper_bg)
                     .border_1()
-                    .border_color(palette.border)
+                    .border_color(colors.border.default)
                     .overflow_x_hidden()
                     .flex()
                     .flex_col()
@@ -1222,17 +970,15 @@ impl TacetStudio {
                                         .gap_1()
                                         .child(
                                             div()
-                                                .text_2xl()
-                                                .when(title_serif, |t| t.font_family("Georgia"))
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(palette.text_primary)
+                                                .ui_editorial_title(&page.title)
+                                                .text_color(colors.text.primary)
                                                 .child(page.title.clone()),
                                         )
                                         .when(!page.composer.is_empty(), |el2| {
                                             el2.child(
                                                 div()
-                                                    .text_sm()
-                                                    .text_color(palette.text_muted)
+                                                    .ui_editorial_meta(&page.composer)
+                                                    .text_color(colors.text.muted)
                                                     .child(page.composer.clone()),
                                             )
                                         }),
@@ -1246,8 +992,8 @@ impl TacetStudio {
                             .pt_3()
                             .flex()
                             .justify_center()
-                            .text_xs()
-                            .text_color(palette.text_muted)
+                            .ui_caption()
+                            .text_color(colors.text.muted)
                             .child(b.page_footer(page.page_number, page.total_pages)),
                     )
             })

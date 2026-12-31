@@ -10,6 +10,7 @@ members = [
     "crates/tacet-synth-protocol",
     "crates/tacet-audio",
     "crates/tacet-i18n",
+    "crates/tacet-ui",
     "crates/tacet-app",
 ]
 
@@ -63,3 +64,4 @@ tacet-dialects = { version = "0.10.0", path = "crates/tacet-dialects" }
 tacet-synth-protocol = { version = "0.10.0", path = "crates/tacet-synth-protocol" }
 tacet-audio = { version = "0.10.0", path = "crates/tacet-audio" }
 tacet-i18n = { version = "0.10.0", path = "crates/tacet-i18n" }
+tacet-ui = { version = "0.10.0", path = "crates/tacet-ui" }

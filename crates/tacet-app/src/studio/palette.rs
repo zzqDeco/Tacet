@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gpui::{div, prelude::*, px, Context, MouseButton, Window};
+use gpui::{div, prelude::*, px, Context, Window};
 use num_rational::Ratio;
 use tacet_i18n::{bundle, Locale};
 use tacet_ir::{
@@ -8,9 +8,13 @@ use tacet_ir::{
     ScoreTransaction, SpannerKind, TimeSignature,
 };
 
+use tacet_ui::{
+    ui_icon, ChromeMetrics, DotTone, IconSize, KbdBadge, ListItem, ModalCard, RowDensity,
+    SearchHeader, SpacingTokens, StatusDot, StyledTypographyExt, UiIcon, UiTheme,
+};
+
 use crate::studio::tabs_ui::OpenTabMode;
 use crate::tab::compute_disambiguated_tab_titles;
-use crate::ui_icons::{render_dirty_dot, render_kbd_badge, ui_icon, ui_icon_colored, UiIcon};
 
 use super::TacetStudio;
 
@@ -1836,7 +1840,7 @@ impl TacetStudio {
     }
 
     pub(super) fn render_command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.theme.palette();
+        let colors = UiTheme::get(cx).colors;
         let b = bundle(self.locale);
         let query = self.palette_input.read(cx).content.to_string();
         let trimmed_q = query.trim_start();
@@ -1845,33 +1849,19 @@ impl TacetStudio {
             .palette_selected_idx
             .min(matches.len().saturating_sub(1));
 
-        let header_leading: gpui::AnyElement =
-            if trimmed_q.starts_with(':') || trimmed_q.starts_with('@') {
-                let prefix = if trimmed_q.starts_with(':') { ":" } else { "@" };
-                div()
-                    .flex_none()
-                    .h(px(20.0))
-                    .px_1p5()
-                    .rounded(px(4.0))
-                    .bg(palette.accent_soft)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .line_height(px(14.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(palette.accent)
-                    .child(prefix)
-                    .into_any_element()
-            } else if trimmed_q.starts_with('>') || self.palette_mode == PaletteMode::Commands {
-                ui_icon_colored(UiIcon::ChevronRight, 15.0, palette.accent).into_any_element()
-            } else {
-                div()
-                    .flex_none()
-                    .text_color(palette.text_muted)
-                    .child(ui_icon(UiIcon::Search, 15.0))
-                    .into_any_element()
-            };
+        let mut search_header = SearchHeader::new(self.palette_input.clone())
+            .height(ChromeMetrics::PALETTE_HEADER_H)
+            .bottom_border(true)
+            .trailing(KbdBadge::new("Esc"));
+        search_header = if trimmed_q.starts_with(':') {
+            search_header.leading_prefix_pill(":")
+        } else if trimmed_q.starts_with('@') {
+            search_header.leading_prefix_pill("@")
+        } else if trimmed_q.starts_with('>') || self.palette_mode == PaletteMode::Commands {
+            search_header.leading_icon(UiIcon::ChevronRight, IconSize::Lg, true)
+        } else {
+            search_header.leading_icon(UiIcon::Search, IconSize::Lg, false)
+        };
 
         let rows: Vec<_> = matches
             .into_iter()
@@ -1965,198 +1955,80 @@ impl TacetStudio {
                             false,
                         ),
                     };
-                div()
-                    .id(("pal-row", idx))
-                    .w_full()
-                    .px_2p5()
-                    .py_1p5()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2p5()
-                    .bg(if active {
-                        palette.accent_soft
+
+                let mut item = ListItem::new(("pal-row", idx), label)
+                    .density(RowDensity::Comfortable)
+                    .selected(active)
+                    .selected_accent_text(false)
+                    .leading_icon(icon, IconSize::Md)
+                    .subtitle(subtitle)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.execute_palette_entry(entry.clone(), window, cx);
+                    }));
+                if show_pin {
+                    item = item.trailing(
+                        div()
+                            .text_color(colors.text.muted)
+                            .child(ui_icon(UiIcon::Pin, IconSize::Xs)),
+                    );
+                }
+                if show_dirty {
+                    item = item.trailing(StatusDot::new(DotTone::Accent).size(6.5));
+                }
+                if !right_badge.is_empty() {
+                    if is_shortcut {
+                        item = item.trailing(KbdBadge::new(right_badge));
                     } else {
-                        gpui::transparent_black()
-                    })
-                    .hover(|s| s.bg(palette.hover_bg))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.execute_palette_entry(entry.clone(), window, cx);
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2p5()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(if active {
-                                        palette.accent
-                                    } else {
-                                        palette.text_muted.opacity(0.75)
-                                    })
-                                    .child(ui_icon(icon, 14.0)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_row()
-                                    .items_baseline()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(13.0))
-                                            .line_height(px(18.0))
-                                            .font_weight(if active {
-                                                gpui::FontWeight::MEDIUM
-                                            } else {
-                                                gpui::FontWeight::NORMAL
-                                            })
-                                            .text_color(palette.text_primary)
-                                            .child(label),
-                                    )
-                                    .when(!subtitle.is_empty(), |el| {
-                                        el.child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(12.0))
-                                                .line_height(px(18.0))
-                                                .text_color(palette.text_muted)
-                                                .child(subtitle),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .when(show_pin, |el| {
-                                el.child(
-                                    div()
-                                        .text_color(palette.text_muted)
-                                        .child(ui_icon(UiIcon::Pin, 11.5)),
-                                )
-                            })
-                            .when(show_dirty, |el| {
-                                el.child(render_dirty_dot(6.5, palette.accent))
-                            })
-                            .when(!right_badge.is_empty(), |el| {
-                                if is_shortcut {
-                                    el.child(render_kbd_badge(&right_badge, &palette))
+                        item = item.trailing(
+                            div()
+                                .ui_micro()
+                                .text_color(if active {
+                                    colors.text.accent
                                 } else {
-                                    el.child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .line_height(px(16.0))
-                                            .text_color(if active {
-                                                palette.accent
-                                            } else {
-                                                palette.text_muted
-                                            })
-                                            .child(right_badge),
-                                    )
-                                }
-                            }),
-                    )
+                                    colors.text.muted
+                                })
+                                .child(right_badge),
+                        );
+                    }
+                }
+                item
             })
             .collect();
 
         let is_empty = rows.is_empty();
 
-        div()
-            .id("command-palette-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(palette.modal_backdrop)
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(84.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.close_command_palette(window, cx);
-                }),
-            )
+        ModalCard::new("command-palette-card")
+            .width(ChromeMetrics::PALETTE_MODAL_W)
+            .top_offset(ChromeMetrics::PALETTE_TOP_OFFSET)
+            .on_dismiss(cx.listener(|this, _, window, cx| {
+                this.close_command_palette(window, cx);
+            }))
+            .child(search_header)
             .child(
                 div()
-                    .id("command-palette-card")
-                    .w(px(560.0))
-                    .max_w_full()
-                    .rounded_xl()
-                    .bg(palette.popover_bg)
-                    .border_1()
-                    .border_color(palette.border)
-                    .shadow_xl()
-                    .overflow_hidden()
+                    .id("command-palette-list")
+                    .w_full()
+                    .max_h(px(ChromeMetrics::PALETTE_LIST_MAX_H))
+                    .overflow_y_scroll()
+                    .p(px(SpacingTokens::MODAL_LIST_PAD))
                     .flex()
                     .flex_col()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| {
-                            cx.stop_propagation();
-                        }),
-                    )
-                    // Full-width flush search header (inherits card's rounded `popover_bg` so zero corner bleed)
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(44.0))
-                            .px_3p5()
-                            .border_b_1()
-                            .border_color(palette.border.opacity(0.8))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2p5()
-                            .child(header_leading)
-                            .child(self.palette_input.clone())
-                            .child(render_kbd_badge("Esc", &palette)),
-                    )
-                    // Scrollable results list
-                    .child(
-                        div()
-                            .id("command-palette-list")
-                            .w_full()
-                            .max_h(px(360.0))
-                            .overflow_y_scroll()
-                            .p_1p5()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .when(is_empty, |el| {
-                                el.child(
-                                    div()
-                                        .w_full()
-                                        .py_4()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_xs()
-                                        .text_color(palette.text_muted)
-                                        .child(b.workbench.find_no_results.clone()),
-                                )
-                            })
-                            .children(rows),
-                    ),
+                    .gap_0p5()
+                    .when(is_empty, |el| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .py_4()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .ui_caption()
+                                .text_color(colors.text.muted)
+                                .child(b.workbench.find_no_results.clone()),
+                        )
+                    })
+                    .children(rows),
             )
     }
 }

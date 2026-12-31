@@ -2,7 +2,7 @@ use gpui::{App, Menu, MenuItem, OsAction};
 use tacet_i18n::{bundle, Locale};
 
 use crate::inline_input::{Copy, Cut, Paste, SelectAll};
-use crate::theme::StudioTheme;
+use crate::theme::{StudioTheme, StudioThemeAppExt};
 
 use super::actions::*;
 use super::TacetStudio;

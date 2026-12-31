@@ -42,6 +42,7 @@ use crate::studio::{
 };
 use crate::tab::compute_disambiguated_tab_titles;
 use crate::theme::StudioTheme;
+use crate::theme::StudioThemeAppExt;
 use crate::workspace_fs::DiskConflictKind;
 
 fn fail(msg: impl AsRef<str>) -> ! {

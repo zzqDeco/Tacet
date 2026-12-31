@@ -1,15 +1,13 @@
-//! Crisp, zero-dependency GPU vector icons and keycap badges for Tacet workbench chrome.
+//! Crisp, zero-dependency GPU vector icons for Tacet workbench chrome.
 //!
 //! All icons are designed on a normalized `16.0 × 16.0` coordinate grid and stroked via GPUI's
 //! native `PathBuilder` with rounded caps & joins so every top-bar, tab, sidebar, and search
 //! control shares identical optical weight and vertical centering without font-baseline drift.
 
 use gpui::{
-    canvas, div, point, prelude::*, px, Bounds, Hsla, LineCap, LineJoin, Path, PathBuilder,
-    PathStyle, Pixels, Point, StrokeOptions,
+    canvas, point, prelude::*, px, Bounds, Hsla, LineCap, LineJoin, Path, PathBuilder, PathStyle,
+    Pixels, Point, StrokeOptions,
 };
-
-use crate::theme::ThemePalette;
 
 /// Standard workbench chrome icons rendered as crisp GPU vector paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +24,48 @@ pub enum UiIcon {
     SplitHorizontal,
     Refresh,
     Folder,
+    AlertTriangle,
+}
+
+impl UiIcon {
+    pub const ALL: &'static [UiIcon] = &[
+        Self::Plus,
+        Self::Close,
+        Self::ChevronDown,
+        Self::ChevronUp,
+        Self::ChevronRight,
+        Self::Search,
+        Self::Pin,
+        Self::MusicNote,
+        Self::SidebarLeft,
+        Self::SplitHorizontal,
+        Self::Refresh,
+        Self::Folder,
+        Self::AlertTriangle,
+    ];
+}
+
+/// Standardized icon optical sizing scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IconSize {
+    Xs,
+    Sm,
+    #[default]
+    Md,
+    Lg,
+}
+
+impl IconSize {
+    pub const ALL: &'static [IconSize] = &[Self::Xs, Self::Sm, Self::Md, Self::Lg];
+
+    pub const fn px_size(self) -> f32 {
+        match self {
+            Self::Xs => 11.0,
+            Self::Sm => 12.5,
+            Self::Md => 14.0,
+            Self::Lg => 15.5,
+        }
+    }
 }
 
 /// Maps a point on the normalized `16 × 16` icon grid into pixel coordinates inside `bounds`.
@@ -115,8 +155,8 @@ fn stroke_builder(bounds: Bounds<Pixels>, stroke_16: f32) -> PathBuilder {
     }))
 }
 
-/// Builds one or more GPU paths for `icon` inside `bounds`.
-fn build_icon_paths(icon: UiIcon, bounds: Bounds<Pixels>) -> Vec<Path> {
+/// Builds one or more GPU vector paths for `icon` inside `bounds`.
+pub(crate) fn build_icon_paths(icon: UiIcon, bounds: Bounds<Pixels>) -> Vec<Path> {
     let mut out = Vec::with_capacity(2);
     match icon {
         UiIcon::Plus => {
@@ -229,7 +269,6 @@ fn build_icon_paths(icon: UiIcon, bounds: Bounds<Pixels>) -> Vec<Path> {
             let cy = 8.0;
             let r = 4.4;
             let k = 0.552_284_8 * r;
-            // 270° clockwise arc: 3 o'clock -> 6 -> 9 -> 12 o'clock, ending with a right-pointing arrow.
             pb.move_to(map_pt(bounds, cx + r, cy));
             pb.cubic_bezier_to(
                 map_pt(bounds, cx, cy + r),
@@ -266,13 +305,30 @@ fn build_icon_paths(icon: UiIcon, bounds: Bounds<Pixels>) -> Vec<Path> {
                 out.push(path);
             }
         }
+        UiIcon::AlertTriangle => {
+            let mut pb = stroke_builder(bounds, 1.45);
+            pb.move_to(map_pt(bounds, 8.0, 2.8));
+            pb.line_to(map_pt(bounds, 13.8, 13.0));
+            pb.line_to(map_pt(bounds, 2.2, 13.0));
+            pb.close();
+            pb.move_to(map_pt(bounds, 8.0, 6.5));
+            pb.line_to(map_pt(bounds, 8.0, 9.5));
+            if let Ok(path) = pb.build() {
+                out.push(path);
+            }
+            let mut dot_pb = PathBuilder::fill();
+            add_circle(&mut dot_pb, bounds, 8.0, 11.4, 0.75);
+            if let Ok(path) = dot_pb.build() {
+                out.push(path);
+            }
+        }
     }
     out
 }
 
-/// Renders a crisp vector icon inheriting the enclosing element's `text_color` (`currentColor`),
-/// so parent `.hover(|st| st.text_color(...))` recolors the icon automatically.
-pub fn ui_icon(icon: UiIcon, size_px: f32) -> impl IntoElement {
+/// Renders a crisp vector icon inheriting the enclosing element's `text_color` (`currentColor`).
+pub fn ui_icon(icon: UiIcon, size: IconSize) -> impl IntoElement {
+    let px_sz = size.px_size();
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -283,12 +339,13 @@ pub fn ui_icon(icon: UiIcon, size_px: f32) -> impl IntoElement {
         },
     )
     .flex_none()
-    .w(px(size_px))
-    .h(px(size_px))
+    .w(px(px_sz))
+    .h(px(px_sz))
 }
 
 /// Renders a crisp vector icon with an explicit color override.
-pub fn ui_icon_colored(icon: UiIcon, size_px: f32, color: Hsla) -> impl IntoElement {
+pub fn ui_icon_colored(icon: UiIcon, size: IconSize, color: Hsla) -> impl IntoElement {
+    let px_sz = size.px_size();
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -298,68 +355,6 @@ pub fn ui_icon_colored(icon: UiIcon, size_px: f32, color: Hsla) -> impl IntoElem
         },
     )
     .flex_none()
-    .w(px(size_px))
-    .h(px(size_px))
-}
-
-/// Renders a crisp geometric unsaved/status indicator dot (no font baseline drift).
-pub fn render_dirty_dot(size_px: f32, color: Hsla) -> impl IntoElement {
-    div()
-        .flex_none()
-        .w(px(size_px))
-        .h(px(size_px))
-        .rounded_full()
-        .bg(color)
-}
-
-/// Renders a refined keycap shortcut pill (`⌘P`, `Esc`, `⇧⌘T`) using the native macOS UI font.
-pub fn render_kbd_badge(shortcut: &str, palette: &ThemePalette) -> impl IntoElement {
-    div()
-        .flex_none()
-        .h(px(20.0))
-        .px_1p5()
-        .rounded(px(4.0))
-        .bg(palette.pill_bg.opacity(0.75))
-        .border_1()
-        .border_color(palette.border.opacity(0.85))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(11.0))
-        .line_height(px(12.0))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(palette.text_muted)
-        .child(shortcut.to_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::size;
-
-    #[test]
-    fn every_ui_icon_builds_valid_non_empty_vector_paths() {
-        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(16.0), px(16.0)));
-        let all = [
-            UiIcon::Plus,
-            UiIcon::Close,
-            UiIcon::ChevronDown,
-            UiIcon::ChevronUp,
-            UiIcon::ChevronRight,
-            UiIcon::Search,
-            UiIcon::Pin,
-            UiIcon::MusicNote,
-            UiIcon::SidebarLeft,
-            UiIcon::SplitHorizontal,
-            UiIcon::Refresh,
-            UiIcon::Folder,
-        ];
-        for icon in all {
-            let paths = build_icon_paths(icon, bounds);
-            assert!(
-                !paths.is_empty(),
-                "UiIcon::{icon:?} produced zero vector paths"
-            );
-        }
-    }
+    .w(px(px_sz))
+    .h(px(px_sz))
 }
