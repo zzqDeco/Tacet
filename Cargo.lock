@@ -5151,7 +5151,7 @@ dependencies = [
  "tacet-engraving",
  "tacet-format",
  "tacet-ir",
- "toml 0.8.23",
+ "toml 1.2.3+spec-1.1.0",
  "wasmi",
 ]
 
@@ -5185,7 +5185,7 @@ dependencies = [
  "serde",
  "tacet-ir",
  "thiserror 2.0.24",
- "toml 0.8.23",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -5196,7 +5196,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "serde",
  "tacet-authoring-api",
- "toml 0.8.23",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -5218,7 +5218,7 @@ dependencies = [
  "memmap2",
  "serde",
  "serde_json",
- "toml 0.8.23",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
