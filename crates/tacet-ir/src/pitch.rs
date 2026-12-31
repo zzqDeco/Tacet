@@ -321,10 +321,15 @@ impl Pitch {
 
     /// Half-space position relative to the bottom staff line (`0` = bottom line, `4` = middle line, `8` = top line).
     pub fn staff_position(self, clef: Clef) -> i32 {
+        if clef == Clef::Percussion {
+            return crate::theory::drum_notation_spec(self.to_midi()).staff_pos;
+        }
         let bottom_line_diatonic = match clef {
             Clef::Treble => 7 * 4 + DiatonicStep::E as i32, // E4 = 30
             Clef::Bass => 7 * 2 + DiatonicStep::G as i32,   // G2 = 18
             Clef::Alto => 7 * 3 + DiatonicStep::F as i32,   // F3 = 24 (middle line = C4)
+            Clef::Tab => 7 * 3 + DiatonicStep::E as i32, // E3 = 23 (guitar 8vb sounding reference)
+            Clef::Percussion => unreachable!(),
         };
         self.diatonic_index() - bottom_line_diatonic
     }
@@ -332,10 +337,15 @@ impl Pitch {
     /// Inverse of `staff_position`: resolves a half-space staff position on `clef` into a spelled
     /// `Pitch` obeying the active `KeySignature`'s default accidentals.
     pub fn from_staff_position(staff_pos: i32, clef: Clef, key: KeySignature) -> Self {
+        if clef == Clef::Percussion {
+            return crate::theory::drum_pitch_for_staff_position(staff_pos);
+        }
         let bottom_line_diatonic = match clef {
             Clef::Treble => 7 * 4 + DiatonicStep::E as i32,
             Clef::Bass => 7 * 2 + DiatonicStep::G as i32,
             Clef::Alto => 7 * 3 + DiatonicStep::F as i32,
+            Clef::Tab => 7 * 3 + DiatonicStep::E as i32,
+            Clef::Percussion => unreachable!(),
         };
         let idx = (bottom_line_diatonic + staff_pos).clamp(0, 7 * 8 + 6);
         let step = DiatonicStep::from_euclid(idx);

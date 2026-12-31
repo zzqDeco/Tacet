@@ -20,7 +20,11 @@ pub use model::{
     Part, ScoreDocument, ScoreMetadata, ScoreSpanner, SlurRole, SpannerKind, TimedEvent, Voice,
 };
 pub use pitch::{DiatonicStep, IrError, Pitch};
-pub use theory::{transpose_chord_symbol, Clef, KeySignature, TimeSignature};
+pub use theory::{
+    drum_notation_spec, drum_pitch_for_staff_position, drum_pitch_from_unpitched_display,
+    resolve_guitar_tab_frets, transpose_chord_symbol, Clef, DrumHeadStyle, DrumNotationSpec,
+    FretPosition, KeySignature, TimeSignature, STANDARD_GUITAR_TUNING_MIDI,
+};
 pub use transaction::{
     DirtySummary, DocumentHistory, EditOrigin, ScoreOp, ScoreTransaction, VoiceEventSpec,
 };
@@ -785,5 +789,96 @@ mod tests {
         // Non-rest score bar is never a placeholder.
         let ode = ScoreDocument::sample_ode_to_joy();
         assert!(!ode.is_untouched_placeholder_rest_measure(0, 0, 0));
+    }
+
+    #[test]
+    fn tab_fret_solver_drum_specs_and_new_samples_behave_cleanly() {
+        assert_eq!(Clef::Treble.next().next().next(), Clef::Percussion);
+        assert_eq!(Clef::Percussion.next(), Clef::Tab);
+        assert_eq!(Clef::Tab.next(), Clef::Treble);
+        assert_eq!(Clef::from_name("percussion"), Some(Clef::Percussion));
+        assert_eq!(Clef::from_name("TAB"), Some(Clef::Tab));
+        assert!(Clef::Percussion.suppresses_key_and_accidentals());
+        assert!(Clef::Tab.suppresses_key_and_accidentals());
+        assert_eq!(Clef::Tab.staff_line_count(), 6);
+        assert_eq!(Clef::Percussion.staff_line_count(), 5);
+
+        // Explicit string:fret is preserved (E4 on string 2 fret 5 vs open string 1 fret 0).
+        let e4 = Pitch::new(DiatonicStep::E, 0, 4);
+        let explicit = vec![NoteData::with_fret(e4, 2, 5, false)];
+        let solved = resolve_guitar_tab_frets(&explicit);
+        assert_eq!(solved, vec![FretPosition::new(2, 5)]);
+
+        // Simultaneous E-minor guitar chord resolves onto distinct strings with non-negative frets.
+        let em_chord = vec![
+            NoteData::new(Pitch::new(DiatonicStep::E, 0, 2)),
+            NoteData::new(Pitch::new(DiatonicStep::B, 0, 2)),
+            NoteData::new(Pitch::new(DiatonicStep::E, 0, 3)),
+            NoteData::new(Pitch::new(DiatonicStep::G, 0, 3)),
+            NoteData::new(Pitch::new(DiatonicStep::B, 0, 3)),
+            NoteData::new(Pitch::new(DiatonicStep::E, 0, 4)),
+        ];
+        let solved_em = resolve_guitar_tab_frets(&em_chord);
+        assert_eq!(solved_em.len(), 6);
+        let unique_strings: std::collections::HashSet<u8> =
+            solved_em.iter().map(|f| f.string).collect();
+        assert_eq!(unique_strings.len(), 6);
+        for (n, fp) in em_chord.iter().zip(&solved_em) {
+            assert_eq!(fp.to_midi_standard(), n.pitch.to_midi());
+        }
+
+        // GM Drum kit specs & round-trip via unpitched display coordinates.
+        let bd_spec = drum_notation_spec(36);
+        assert_eq!(bd_spec.staff_pos, 1);
+        assert_eq!(bd_spec.head_style, DrumHeadStyle::Normal);
+        let hh_spec = drum_notation_spec(42);
+        assert_eq!(hh_spec.staff_pos, 9);
+        assert_eq!(hh_spec.head_style, DrumHeadStyle::Cross);
+        let oh_spec = drum_notation_spec(46);
+        assert_eq!(oh_spec.staff_pos, 9);
+        assert_eq!(oh_spec.head_style, DrumHeadStyle::CircleCross);
+        assert_eq!(
+            drum_pitch_from_unpitched_display(
+                oh_spec.display_step,
+                oh_spec.display_octave,
+                Some("circle-x")
+            )
+            .to_midi(),
+            46
+        );
+        let cr_spec = drum_notation_spec(49);
+        assert_eq!(cr_spec.staff_pos, 10);
+        assert_eq!(cr_spec.head_style, DrumHeadStyle::Cross);
+
+        // New built-in sample scores are structurally valid and route audio channels properly.
+        let tab_doc = ScoreDocument::sample_acoustic_guitar_tab();
+        assert_eq!(tab_doc.parts[0].initial_clef, Clef::Tab);
+        assert_eq!(tab_doc.parts[0].effective_gm_program(), 24);
+        assert_eq!(tab_doc.measure_count(), 8);
+
+        let mut drum_doc = ScoreDocument::sample_drum_kit_groove();
+        assert_eq!(drum_doc.parts[0].initial_clef, Clef::Percussion);
+        assert_eq!(drum_doc.parts[0].effective_midi_channel(0), 9);
+        assert_eq!(drum_doc.measure_count(), 8);
+
+        // Transposing a percussion score must never shift GM drum MIDI numbers!
+        let before_fp = drum_doc.content_fingerprint();
+        let mut hist = DocumentHistory::default();
+        hist.apply(
+            &mut drum_doc,
+            ScoreTransaction::new(
+                "Transpose band",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::TransposeRange {
+                    start_measure: 0,
+                    end_measure_exclusive: 8,
+                    semitones: 2,
+                    target_key: None,
+                    update_key_signature: false,
+                }],
+            ),
+        )
+        .unwrap();
+        assert_eq!(drum_doc.content_fingerprint(), before_fp);
     }
 }

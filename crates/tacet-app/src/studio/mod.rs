@@ -733,11 +733,13 @@ impl TacetStudio {
             .parts
             .get(p_idx)
             .map(|p| {
-                (
-                    p.effective_midi_channel(p_idx),
-                    p.effective_gm_program(),
-                    p.transposition_semitones,
-                )
+                let ch = p.effective_midi_channel(p_idx);
+                let trans = if ch == 9 || p.initial_clef.is_percussion() {
+                    0
+                } else {
+                    p.transposition_semitones
+                };
+                (ch, p.effective_gm_program(), trans)
             })
             .unwrap_or((0, 0, 0));
         let sounding = (midi as i32 + trans as i32).clamp(0, 127) as u8;
@@ -1759,6 +1761,7 @@ impl Render for TacetStudio {
             NotationViewMode::Staff => b.actions.notation_view_staff.as_str(),
             NotationViewMode::Jianpu => b.actions.notation_view_jianpu.as_str(),
             NotationViewMode::Dual => b.actions.notation_view_dual.as_str(),
+            NotationViewMode::StaffTab => b.actions.notation_view_staff_tab.as_str(),
         };
         let layout_short = if self.source_view_mode {
             b.workbench.layout_source.as_str()
@@ -2192,6 +2195,16 @@ impl Render for TacetStudio {
             .on_action(
                 cx.listener(|this, _: &OpenTemplateMinuetAction, window, cx| {
                     this.open_template_tab(SamplePreset::MinuetTwoPart, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenTemplateGuitarTabAction, window, cx| {
+                    this.open_template_tab(SamplePreset::GuitarTab, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenTemplateDrumGrooveAction, window, cx| {
+                    this.open_template_tab(SamplePreset::DrumGroove, window, cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &DismissModalOrRibbon, window, cx| {

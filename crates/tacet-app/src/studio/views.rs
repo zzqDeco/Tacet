@@ -146,6 +146,14 @@ impl TacetStudio {
                 b.sidebar.template_minuet.as_str(),
                 SamplePreset::MinuetTwoPart,
             ),
+            (
+                b.sidebar.template_guitar_tab.as_str(),
+                SamplePreset::GuitarTab,
+            ),
+            (
+                b.sidebar.template_drum_groove.as_str(),
+                SamplePreset::DrumGroove,
+            ),
         ];
         let template_rows: Vec<_> = templates
             .into_iter()

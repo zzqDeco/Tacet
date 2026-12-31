@@ -10,6 +10,8 @@ pub enum Clef {
     Treble,
     Bass,
     Alto,
+    Percussion,
+    Tab,
 }
 
 impl Clef {
@@ -18,6 +20,8 @@ impl Clef {
             Self::Treble => "treble",
             Self::Bass => "bass",
             Self::Alto => "alto",
+            Self::Percussion => "percussion",
+            Self::Tab => "tab",
         }
     }
 
@@ -26,6 +30,8 @@ impl Clef {
             "treble" | "g" | "violin" => Some(Self::Treble),
             "bass" | "f" => Some(Self::Bass),
             "alto" | "c" | "viola" => Some(Self::Alto),
+            "percussion" | "perc" | "drums" | "drum" | "neutral" => Some(Self::Percussion),
+            "tab" | "tablature" | "guitar-tab" => Some(Self::Tab),
             _ => None,
         }
     }
@@ -34,17 +40,256 @@ impl Clef {
         match self {
             Self::Treble => Self::Bass,
             Self::Bass => Self::Alto,
-            Self::Alto => Self::Treble,
+            Self::Alto => Self::Percussion,
+            Self::Percussion => Self::Tab,
+            Self::Tab => Self::Treble,
         }
     }
 
     pub fn prev(self) -> Self {
         match self {
-            Self::Treble => Self::Alto,
+            Self::Treble => Self::Tab,
             Self::Bass => Self::Treble,
             Self::Alto => Self::Bass,
+            Self::Percussion => Self::Alto,
+            Self::Tab => Self::Percussion,
         }
     }
+
+    pub const fn is_percussion(self) -> bool {
+        matches!(self, Self::Percussion)
+    }
+
+    pub const fn is_tab(self) -> bool {
+        matches!(self, Self::Tab)
+    }
+
+    pub const fn suppresses_key_and_accidentals(self) -> bool {
+        matches!(self, Self::Percussion | Self::Tab)
+    }
+
+    pub const fn staff_line_count(self) -> usize {
+        if self.is_tab() {
+            6
+        } else {
+            5
+        }
+    }
+}
+
+/// Standard 6-string guitar open-string MIDI pitches (`String 1 = e4 (64)` .. `String 6 = E2 (40)`).
+pub const STANDARD_GUITAR_TUNING_MIDI: [u8; 6] = [64, 59, 55, 50, 45, 40];
+
+/// Explicit guitar / fretted-instrument string (`1..=6`, 1 = highest string `e4`) and fret (`0..=29`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FretPosition {
+    pub string: u8,
+    pub fret: u8,
+}
+
+impl FretPosition {
+    pub const fn new(string: u8, fret: u8) -> Self {
+        let s = if string < 1 {
+            1
+        } else if string > 6 {
+            6
+        } else {
+            string
+        };
+        let f = if fret > 29 { 29 } else { fret };
+        Self { string: s, fret: f }
+    }
+
+    pub fn to_midi_standard(self) -> u8 {
+        let open = STANDARD_GUITAR_TUNING_MIDI[(self.string.clamp(1, 6) - 1) as usize];
+        open.saturating_add(self.fret).min(127)
+    }
+
+    pub fn pitch_in_key(self, key: KeySignature) -> Pitch {
+        Pitch::from_midi_with_key(self.to_midi_standard(), key)
+    }
+}
+
+/// Chord-aware EADGBE string/fret solver guaranteeing distinct physical strings across simultaneous
+/// notes while respecting explicit `NoteData::fretted` annotations whenever valid and non-colliding.
+pub fn resolve_guitar_tab_frets(notes: &[crate::model::NoteData]) -> Vec<FretPosition> {
+    let mut resolved: Vec<Option<FretPosition>> = vec![None; notes.len()];
+    let mut used_strings = [false; 6];
+
+    // Pass 1: Lock in valid, non-colliding explicit `(string, fret)` annotations.
+    for (idx, note) in notes.iter().enumerate() {
+        if let Some(fp) = note.fretted {
+            if (1..=6).contains(&fp.string) {
+                let s_idx = (fp.string - 1) as usize;
+                let expected_midi = fp.to_midi_standard();
+                if !used_strings[s_idx] && expected_midi == note.pitch.to_midi() {
+                    used_strings[s_idx] = true;
+                    resolved[idx] = Some(fp);
+                }
+            }
+        }
+    }
+
+    // Pass 2: Assign remaining notes (ordered low-to-high so bass strings stay in low register).
+    let mut pending: Vec<(usize, u8)> = notes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, n)| resolved[idx].is_none().then_some((idx, n.pitch.to_midi())))
+        .collect();
+    pending.sort_by_key(|&(_, m)| m);
+
+    for (idx, raw_midi) in pending {
+        let mut midi = raw_midi;
+        while midi < 40 {
+            midi = midi.saturating_add(12);
+        }
+        while midi > 88 {
+            midi = midi.saturating_sub(12);
+        }
+
+        let mut best: Option<(i32, usize, u8)> = None;
+        for (s_idx, &open) in STANDARD_GUITAR_TUNING_MIDI.iter().enumerate() {
+            if used_strings[s_idx] {
+                continue;
+            }
+            if midi >= open && midi - open <= 24 {
+                let fret = midi - open;
+                let high_penalty = if fret <= 5 { 0 } else { (fret as i32 - 5) * 2 };
+                // Slight tie-breaker favoring lower-numbered strings for higher pitches and higher-numbered for bass.
+                let register_bias = if midi < 55 {
+                    (5 - s_idx as i32).max(0)
+                } else {
+                    s_idx as i32
+                };
+                let cost = (fret as i32) * 3 + high_penalty + register_bias;
+                if best.is_none_or(|(bc, _, _)| cost < bc) {
+                    best = Some((cost, s_idx, fret));
+                }
+            }
+        }
+
+        if let Some((_, s_idx, fret)) = best {
+            used_strings[s_idx] = true;
+            resolved[idx] = Some(FretPosition::new((s_idx + 1) as u8, fret));
+        } else {
+            // Fallback when >6 simultaneous notes or extreme spacing occurs (e.g. piano cluster in StaffTab).
+            let mut fb_best: Option<(i32, usize, u8)> = None;
+            for (s_idx, &open) in STANDARD_GUITAR_TUNING_MIDI.iter().enumerate() {
+                let occupied_pen = if used_strings[s_idx] { 1000 } else { 0 };
+                let diff = (midi as i32) - (open as i32);
+                let fret = diff.clamp(0, 24) as u8;
+                let dist = (diff - fret as i32).abs() * 12 + (fret as i32);
+                let score = occupied_pen + dist;
+                if fb_best.is_none_or(|(bc, _, _)| score < bc) {
+                    fb_best = Some((score, s_idx, fret));
+                }
+            }
+            if let Some((_, s_idx, fret)) = fb_best {
+                used_strings[s_idx] = true;
+                resolved[idx] = Some(FretPosition::new((s_idx + 1) as u8, fret));
+            } else {
+                resolved[idx] = Some(FretPosition::new(1, 0));
+            }
+        }
+    }
+
+    resolved
+        .into_iter()
+        .map(|opt| opt.unwrap_or(FretPosition::new(1, 0)))
+        .collect()
+}
+
+/// SMuFL drum-kit notehead glyph family for unpitched percussion engraving.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DrumHeadStyle {
+    /// Standard solid/half/whole oval notehead (kick, snare, toms).
+    Normal,
+    /// Cross `×` notehead (`NoteheadXBlack` / `Half` / `Whole`) — hi-hat, crash, ride, side-stick.
+    Cross,
+    /// Circled cross `⊗` (`NoteheadCircleX` / `Half` / `Whole`) — open hi-hat (`oh`).
+    CircleCross,
+    /// Diamond notehead (`NoteheadDiamondBlack` / `Half` / `Whole`) — ride bell / cowbell.
+    Diamond,
+}
+
+/// Canonical 5-line PAS/Berklee drum-set placement and MusicXML `<unpitched>` display coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DrumNotationSpec {
+    /// Half-space staff position (`0` = bottom line `E4`, `4` = middle line `B4`, `8` = top line `F5`, `10` = ledger above `A5`).
+    pub staff_pos: i32,
+    pub head_style: DrumHeadStyle,
+    pub display_step: DiatonicStep,
+    pub display_octave: i8,
+}
+
+/// Maps a General MIDI Percussion note number (`0..=127`) onto canonical 5-line drum-kit notation.
+pub fn drum_notation_spec(midi: u8) -> DrumNotationSpec {
+    let (staff_pos, head_style, display_step, display_octave) = match midi {
+        35 | 36 => (1, DrumHeadStyle::Normal, DiatonicStep::F, 4), // Acoustic/Bass Drum 1 (`bd`)
+        37 => (5, DrumHeadStyle::Cross, DiatonicStep::C, 5),       // Side Stick
+        38 | 40 => (5, DrumHeadStyle::Normal, DiatonicStep::C, 5), // Acoustic/Electric Snare (`sn`)
+        41 | 43 => (3, DrumHeadStyle::Normal, DiatonicStep::A, 4), // Low/High Floor Tom (`lt`)
+        42 => (9, DrumHeadStyle::Cross, DiatonicStep::G, 5),       // Closed Hi-Hat (`hh`)
+        44 => (-1, DrumHeadStyle::Cross, DiatonicStep::D, 4),      // Pedal Hi-Hat
+        45 | 47 => (6, DrumHeadStyle::Normal, DiatonicStep::D, 5), // Low/Low-Mid Tom (`mt`)
+        46 => (9, DrumHeadStyle::CircleCross, DiatonicStep::G, 5), // Open Hi-Hat (`oh`)
+        48 | 50 => (7, DrumHeadStyle::Normal, DiatonicStep::E, 5), // Hi-Mid/High Tom (`ht`)
+        49 | 55 | 57 => (10, DrumHeadStyle::Cross, DiatonicStep::A, 5), // Crash/Splash Cymbal (`cr`)
+        51 | 52 | 59 => (8, DrumHeadStyle::Cross, DiatonicStep::F, 5),  // Ride/China Cymbal (`rd`)
+        53 | 54 | 56 => (8, DrumHeadStyle::Diamond, DiatonicStep::F, 5), // Ride Bell / Cowbell
+        other => {
+            let pos = (other as i32 - 35).rem_euclid(10);
+            let idx = (7 * 4 + DiatonicStep::E as i32) + pos;
+            (
+                pos,
+                DrumHeadStyle::Normal,
+                DiatonicStep::from_euclid(idx),
+                idx.div_euclid(7) as i8,
+            )
+        }
+    };
+    DrumNotationSpec {
+        staff_pos,
+        head_style,
+        display_step,
+        display_octave,
+    }
+}
+
+/// Maps a clicked 5-line Percussion staff position back to its canonical General MIDI drum `Pitch`.
+pub fn drum_pitch_for_staff_position(staff_pos: i32) -> Pitch {
+    match staff_pos {
+        i32::MIN..=-1 => Pitch::new(DiatonicStep::G, 1, 2), // MIDI 44 Pedal Hi-Hat
+        0..=2 => Pitch::new(DiatonicStep::C, 0, 2),         // MIDI 36 Bass Drum (`bd`)
+        3..=4 => Pitch::new(DiatonicStep::F, 0, 2),         // MIDI 41 Low Floor Tom (`lt`)
+        5 => Pitch::new(DiatonicStep::D, 0, 2),             // MIDI 38 Snare (`sn`)
+        6 => Pitch::new(DiatonicStep::A, 0, 2),             // MIDI 45 Mid Tom (`mt`)
+        7 => Pitch::new(DiatonicStep::C, 0, 3),             // MIDI 48 High Tom (`ht`)
+        8 => Pitch::new(DiatonicStep::D, 1, 3),             // MIDI 51 Ride Cymbal (`rd`)
+        9 => Pitch::new(DiatonicStep::F, 1, 2),             // MIDI 42 Closed Hi-Hat (`hh`)
+        _ => Pitch::new(DiatonicStep::C, 1, 3),             // MIDI 49 Crash Cymbal (`cr`)
+    }
+}
+
+/// Maps MusicXML `<unpitched><display-step>/<display-octave>` plus optional `<notehead>` text back
+/// to the canonical General MIDI drum `Pitch`.
+pub fn drum_pitch_from_unpitched_display(
+    step: DiatonicStep,
+    octave: i8,
+    notehead_hint: Option<&str>,
+) -> Pitch {
+    let pos = (7 * (octave as i32) + step as i32) - (7 * 4 + DiatonicStep::E as i32);
+    if pos == 9 && notehead_hint.is_some_and(|h| h.trim().eq_ignore_ascii_case("circle-x")) {
+        return Pitch::new(DiatonicStep::B, -1, 2); // MIDI 46 Open Hi-Hat (`oh`)
+    }
+    if pos == 5 && notehead_hint.is_some_and(|h| h.trim().eq_ignore_ascii_case("x")) {
+        return Pitch::new(DiatonicStep::C, 1, 2); // MIDI 37 Side Stick
+    }
+    if pos == 8 && notehead_hint.is_some_and(|h| h.trim().to_ascii_lowercase().contains("diamond"))
+    {
+        return Pitch::new(DiatonicStep::F, 0, 3); // MIDI 53 Ride Bell
+    }
+    drum_pitch_for_staff_position(pos)
 }
 
 /// Circle-of-fifths key signature (`-7` = Cb major .. `0` = C major .. `+7` = C# major).

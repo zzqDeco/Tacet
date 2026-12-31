@@ -20,6 +20,7 @@ pub use fonts::{
 };
 pub use jianpu_layout::{
     engrave_dual_score, engrave_jianpu_score, engrave_score_with_options, engrave_score_with_view,
+    engrave_staff_tab_score,
 };
 pub use layout::{
     engrave_score, engrave_score_incremental, engrave_score_with_mm_rests, IncrementalEngraveCache,

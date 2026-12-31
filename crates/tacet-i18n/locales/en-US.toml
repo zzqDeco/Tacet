@@ -61,7 +61,7 @@ cycle_repeat = "Cycle Repeat Barline (|: / :|)"
 toggle_volta_1 = "Toggle 1st Ending [1.]"
 toggle_volta_2 = "Toggle 2nd Ending [2.]"
 toggle_lyrics = "Inline Lyrics Entry"
-cycle_clef = "Cycle Clef (Treble/Bass/Alto)"
+cycle_clef = "Cycle Clef (Treble/Bass/Alto/Percussion/TAB)"
 add_staff_part = "Add Staff / Grand Staff"
 remove_last_part = "Remove Last Staff"
 switch_voice = "Switch Staff Voice (V1 / V2)"
@@ -81,6 +81,7 @@ export_parts_pdf = "Export All Parts (PDF)…"
 notation_view_staff = "Notation View: Five-Line Staff"
 notation_view_jianpu = "Notation View: Jianpu"
 notation_view_dual = "Notation View: Staff + Jianpu Dual"
+notation_view_staff_tab = "Notation View: Staff + Guitar TAB"
 part_view_full = "Part View: Full Score"
 part_view_prefix = "Part View"
 toggle_concert_pitch = "Concert Pitch View (Sounding)"
@@ -118,6 +119,8 @@ templates = "TEMPLATES"
 template_autumn = "Autumn Leaves Etude"
 template_ode = "Ode to Joy"
 template_minuet = "Minuet in G (2-Part)"
+template_guitar_tab = "Spanish Romance (Guitar TAB)"
+template_drum_groove = "Studio Rock & Funk Groove (Drums)"
 untitled_composer = "Composer"
 
 parts = "PARTS"
@@ -163,6 +166,8 @@ transpose_to_g = "Transpose Score to G Major (+1 sharp)"
 mid_clef_treble = "Set Clef Change: Treble (Current Measure)"
 mid_clef_bass = "Set Clef Change: Bass (Current Measure)"
 mid_clef_alto = "Set Clef Change: Alto (Current Measure)"
+mid_clef_percussion = "Set Clef Change: Percussion / Drum Kit (Current Measure)"
+mid_clef_tab = "Set Clef Change: 6-String Guitar TAB (Current Measure)"
 mid_time_3_4 = "Set Meter Change: 3/4 (Current Measure)"
 mid_time_6_8 = "Set Meter Change: 6/8 (Current Measure)"
 mid_time_4_4 = "Set Meter Change: 4/4 (Current Measure)"
@@ -175,6 +180,7 @@ lyric_v4 = "Edit Lyrics: Verse 4"
 view_staff = "Notation View: Five-Line Staff"
 view_jianpu = "Notation View: Jianpu (Numbered Notation)"
 view_dual = "Notation View: Synchronized Staff + Jianpu Dual"
+view_staff_tab = "Notation View: Synchronized Staff + Guitar TAB Dual"
 toggle_page_view = "Toggle A4 Print Page View"
 toggle_source_view = "Toggle Projected Text Source View"
 toggle_metronome = "Toggle Metronome Click"
@@ -209,6 +215,8 @@ dyn_fp = "Dynamic: Fortepiano (fp)"
 lily = "Lily-Relative"
 jianpu = "Jianpu Movable-Do"
 fixed_do_wasm = "Fixed-Do Numeric (WASM)"
+guitar_tab_wasm = "Guitar TAB (WASM)"
+drum_grid_wasm = "Drum Kit Grid (WASM)"
 vim = "Vim Step"
 theme_classic = "Classic Engraving (Bravura)"
 theme_realbook = "Real Book Jazz (Petaluma)"
@@ -421,6 +429,8 @@ table = [
     ["[Cmaj7] / [Dm7]", "Lead-sheet chord symbols anchored above the beat."],
     ["3{1_ 2_ 3_} & |: :|", "Tuplets, repeat barlines, and [1. / [2. volta endings."],
     ["Fixed-Do WASM (fixed-do-wasm)", "Bundled sandboxed WebAssembly Fixed-Do plugin (1=C..7=B regardless of key); place custom .wasm/.wat plugins in ~/Library/Application Support/Tacet/dialects/ and reload from Authoring menu."],
+    ["Guitar TAB WASM (guitar-tab-wasm)", "6-string tablature dialect using string:fret tokens (1:0..6:24), '+'-joined chords (6:0+5:2+4:2+3:1+2:0+1:0/2), and rhythm suffixes (/1, /2, _, =, ., ~). Works on both standalone TAB staves and synchronized Staff + TAB dual view."],
+    ["Drum Kit Grid WASM (drum-grid-wasm)", "Percussion dialect for channel-9 Drum Kit staves supporting simultaneous limbs with '+' (bd+cr_, sn+hh_, oh_, rd_, ht=, mt=, lt=) and built-in real-time acoustic drum kit synthesis with hi-hat choke."],
 ]
 code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
 
@@ -513,7 +523,7 @@ table = [
     ["⌘I", "Edit score title, composer, and tempo inline"],
     ["⇧⌘M / ⇧⌘⌫", "Append empty measure / Delete last measure"],
     ["⌥⇧⌘P / ⌥⇧⌘⌫", "Add Grand Staff part / Remove last staff part"],
-    ["⌃⌥C / ⌥V", "Cycle clef (Treble/Bass/Alto, or click clef) / Switch Voice 1–2"],
+    ["⌃⌥C / ⌥V", "Cycle clef (Treble/Bass/Alto/Percussion/TAB, or click clef) / Switch Voice 1–2"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "Select all / Copy / Cut / Paste measures (Shift+Click & Shift+←/→)"],
     ["⌘L", "Toggle inline lyric entry ribbon (auto-splits CJK characters)"],
     ["⌃⌥R / ⌃⌥1 / ⌃⌥2", "Cycle repeat barlines / Toggle Volta 1 / Toggle Volta 2"],
@@ -557,5 +567,5 @@ table = [
 heading = "Command Palette, Dual View, Parts & MIDI I/O (v0.5–v0.6)"
 paragraphs = [
     "Press ⌘K (or / on the canvas) to open the searchable Command Palette for hairpins, sustain pedal, ottava lines (8va/8vb), grace notes, ornaments (trill, mordent, turn, arpeggio, tremolo, glissando), rehearsal marks ([A]/[B]), pickup bars, D.C./D.S./Fine/Coda, multi-verse lyrics, GM instruments, and smart transposition.",
-    "Press ⌥⌘J to cycle Five-Line Staff, native Jianpu, and synchronized Staff + Jianpu Dual View across canvas, A4 print preview, SVG, and PDF. Press ⌥⌘E to switch between Full Score and individual extracted parts with automatic multi-measure rest collapsing. Use the Playback menu to select hardware MIDI In, virtual/hardware MIDI Out for DAWs, and live MIDI recording (⌥⌘R).",
+    "Press ⌥⌘J to cycle Five-Line Staff, native Jianpu, synchronized Staff + Jianpu Dual, and synchronized Staff + Guitar TAB Dual View across canvas, A4 print preview, SVG, PNG, and PDF. Press ⌥⌘E to switch between Full Score and individual extracted parts with automatic multi-measure rest collapsing. Use the Playback menu to select hardware MIDI In, virtual/hardware MIDI Out for DAWs, and live MIDI recording (⌥⌘R).",
 ]

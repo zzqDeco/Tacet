@@ -23,8 +23,8 @@ use tacet_authoring_api::{
     TextDialect,
 };
 use tacet_ir::{
-    decompose_duration, quarter, DiatonicStep, EventId, EventKind, Measure, NoteData, Pitch,
-    ScoreDocument, SlurRole,
+    decompose_duration, duration_from_denom_and_dots, quarter, DiatonicStep, EventId, EventKind,
+    FretPosition, KeySignature, Measure, NoteData, Pitch, ScoreDocument, SlurRole,
 };
 use wasmi::{Caller, Config, Engine, Linker, Module, Store};
 
@@ -64,6 +64,15 @@ pub struct WasmPluginManifest {
     pub chords: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct InputNoteSnapshot {
+    step: i32,
+    alter: i32,
+    octave: i32,
+    string: i32,
+    fret: i32,
+}
+
 #[derive(Debug, Clone)]
 struct InputEventSnapshot {
     id: EventId,
@@ -74,6 +83,7 @@ struct InputEventSnapshot {
     denom: i32,
     dots: i32,
     tie: bool,
+    notes: Vec<InputNoteSnapshot>,
 }
 
 #[derive(Default)]
@@ -162,7 +172,8 @@ pub fn default_plugin_dir() -> Option<PathBuf> {
     }
 }
 
-/// Seeds all bundled reference `.wat` dialect plugins into `dir` if missing.
+/// Seeds all bundled reference `.wat` dialect plugins into `dir` if missing (and safely
+/// upgrades unmodified legacy v0.10.0 seeded `guitar-tab.wat` / `drum-grid.wat` files).
 pub fn seed_default_plugins_in_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     for (stem, wat, manifest) in [
@@ -180,8 +191,18 @@ pub fn seed_default_plugins_in_dir(dir: &Path) -> std::io::Result<()> {
     ] {
         let wat_path = dir.join(format!("{stem}.wat"));
         let toml_path = dir.join(format!("{stem}.toml"));
-        if !wat_path.exists() {
-            fs::write(wat_path, wat)?;
+        let should_upgrade_stock = if let Ok(existing) = fs::read_to_string(&wat_path) {
+            (stem == "guitar-tab"
+                && existing.contains("(func $open_midi")
+                && !existing.contains("emit_fretted_event"))
+                || (stem == "drum-grid"
+                    && existing.contains(";; bd -> C2 (36)")
+                    && !existing.contains("append_chord_note"))
+        } else {
+            false
+        };
+        if !wat_path.exists() || should_upgrade_stock {
+            fs::write(&wat_path, wat)?;
         }
         if !toml_path.exists() {
             fs::write(toml_path, manifest)?;
@@ -358,6 +379,94 @@ impl WasmDialectPlugin {
         linker
             .func_wrap(
                 "tacet_host",
+                "emit_fretted_event",
+                |mut caller: Caller<'_, HostState>,
+                 string: i32,
+                 fret: i32,
+                 numer: i32,
+                 denom: i32,
+                 dots: i32,
+                 tie: i32,
+                 span_start: i32,
+                 span_end: i32| {
+                    let st = caller.data_mut();
+                    let s = string.clamp(1, 6) as u8;
+                    let f = fret.clamp(0, 29) as u8;
+                    let fp = FretPosition::new(s, f);
+                    let key = KeySignature::new(st.key_fifths.clamp(-7, 7) as i8);
+                    let pitch = fp.pitch_in_key(key);
+                    let clamped_dots = dots.clamp(0, 2) as u8;
+                    let dur = if numer == 1 && clamped_dots > 0 {
+                        duration_from_denom_and_dots(denom.max(1) as u32, clamped_dots)
+                    } else {
+                        Ratio::new(numer.max(1) as u32, denom.max(1) as u32)
+                    };
+                    let s0 = (span_start.max(0) as usize).min(st.source_bytes.len());
+                    let s1 = (span_end.max(span_start) as usize).min(st.source_bytes.len());
+                    let idx = st.emitted_events.len();
+                    st.span_map.push((s0..s1, idx));
+                    st.emitted_events.push(DraftEvent {
+                        duration: dur,
+                        dots: clamped_dots,
+                        kind: EventKind::Note(NoteData::with_fret(pitch, s, f, tie != 0)),
+                        tie_to_next: tie != 0,
+                        slur: SlurRole::None,
+                        articulations: None,
+                        ornaments: None,
+                        grace_notes: None,
+                        dynamic: None,
+                        source_span: s0..s1,
+                    });
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap(
+                "tacet_host",
+                "append_chord_note",
+                |mut caller: Caller<'_, HostState>,
+                 step: i32,
+                 alter: i32,
+                 octave: i32,
+                 string: i32,
+                 fret: i32,
+                 tie: i32| {
+                    let st = caller.data_mut();
+                    let key = KeySignature::new(st.key_fifths.clamp(-7, 7) as i8);
+                    let note = if (1..=6).contains(&string) && fret >= 0 {
+                        let s = string as u8;
+                        let f = fret.clamp(0, 29) as u8;
+                        let fp = FretPosition::new(s, f);
+                        NoteData::with_fret(fp.pitch_in_key(key), s, f, tie != 0)
+                    } else {
+                        let dstep = DiatonicStep::from_euclid(step);
+                        let pitch =
+                            Pitch::new(dstep, alter.clamp(-2, 2) as i8, octave.clamp(0, 8) as i8);
+                        NoteData::with_tie(pitch, tie != 0)
+                    };
+                    if let Some(last) = st.emitted_events.last_mut() {
+                        match &mut last.kind {
+                            EventKind::Note(first) => {
+                                let first_copy = *first;
+                                last.kind = EventKind::Chord(vec![first_copy, note]);
+                            }
+                            EventKind::Chord(notes) => {
+                                notes.push(note);
+                            }
+                            EventKind::Rest => {
+                                last.kind = EventKind::Note(note);
+                            }
+                        }
+                        if tie != 0 {
+                            last.tie_to_next = true;
+                        }
+                    }
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap(
+                "tacet_host",
                 "extend_last_event_quarter",
                 |mut caller: Caller<'_, HostState>, span_end: i32| {
                     let st = caller.data_mut();
@@ -515,6 +624,95 @@ impl WasmDialectPlugin {
         linker
             .func_wrap(
                 "tacet_host",
+                "input_event_note_count",
+                |caller: Caller<'_, HostState>, idx: i32| {
+                    caller
+                        .data()
+                        .input_events
+                        .get(idx as usize)
+                        .map(|e| e.notes.len() as i32)
+                        .unwrap_or(0)
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap(
+                "tacet_host",
+                "input_note_step",
+                |caller: Caller<'_, HostState>, idx: i32, n_idx: i32| {
+                    caller
+                        .data()
+                        .input_events
+                        .get(idx as usize)
+                        .and_then(|e| e.notes.get(n_idx as usize))
+                        .map(|n| n.step)
+                        .unwrap_or(0)
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap(
+                "tacet_host",
+                "input_note_alter",
+                |caller: Caller<'_, HostState>, idx: i32, n_idx: i32| {
+                    caller
+                        .data()
+                        .input_events
+                        .get(idx as usize)
+                        .and_then(|e| e.notes.get(n_idx as usize))
+                        .map(|n| n.alter)
+                        .unwrap_or(0)
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap(
+                "tacet_host",
+                "input_note_octave",
+                |caller: Caller<'_, HostState>, idx: i32, n_idx: i32| {
+                    caller
+                        .data()
+                        .input_events
+                        .get(idx as usize)
+                        .and_then(|e| e.notes.get(n_idx as usize))
+                        .map(|n| n.octave)
+                        .unwrap_or(4)
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap(
+                "tacet_host",
+                "input_note_string",
+                |caller: Caller<'_, HostState>, idx: i32, n_idx: i32| {
+                    caller
+                        .data()
+                        .input_events
+                        .get(idx as usize)
+                        .and_then(|e| e.notes.get(n_idx as usize))
+                        .map(|n| n.string)
+                        .unwrap_or(0)
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap(
+                "tacet_host",
+                "input_note_fret",
+                |caller: Caller<'_, HostState>, idx: i32, n_idx: i32| {
+                    caller
+                        .data()
+                        .input_events
+                        .get(idx as usize)
+                        .and_then(|e| e.notes.get(n_idx as usize))
+                        .map(|n| n.fret)
+                        .unwrap_or(-1)
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap(
+                "tacet_host",
                 "begin_token_anchor",
                 |mut caller: Caller<'_, HostState>, event_idx: i32| {
                     let st = caller.data_mut();
@@ -586,18 +784,40 @@ impl TextDialect for WasmDialectPlugin {
             for &ev_id in &voice.events {
                 if let Some(ev) = doc.events.get(ev_id) {
                     let (denom, dots) = decompose_duration(ev.duration).unwrap_or((4, ev.dots));
-                    match ev.kind.primary_pitch() {
-                        Some(p) => input_events.push(InputEventSnapshot {
+                    let notes_vec: Vec<InputNoteSnapshot> = match &ev.kind {
+                        EventKind::Rest => Vec::new(),
+                        EventKind::Note(n) => vec![InputNoteSnapshot {
+                            step: n.pitch.step as i32,
+                            alter: i32::from(n.pitch.alter),
+                            octave: i32::from(n.pitch.octave),
+                            string: n.fretted.map(|fp| i32::from(fp.string)).unwrap_or(0),
+                            fret: n.fretted.map(|fp| i32::from(fp.fret)).unwrap_or(-1),
+                        }],
+                        EventKind::Chord(notes) => notes
+                            .iter()
+                            .map(|n| InputNoteSnapshot {
+                                step: n.pitch.step as i32,
+                                alter: i32::from(n.pitch.alter),
+                                octave: i32::from(n.pitch.octave),
+                                string: n.fretted.map(|fp| i32::from(fp.string)).unwrap_or(0),
+                                fret: n.fretted.map(|fp| i32::from(fp.fret)).unwrap_or(-1),
+                            })
+                            .collect(),
+                    };
+                    if let Some(first) = notes_vec.first().copied() {
+                        input_events.push(InputEventSnapshot {
                             id: ev_id,
                             is_rest: false,
-                            step: p.step as i32,
-                            alter: i32::from(p.alter),
-                            octave: i32::from(p.octave),
+                            step: first.step,
+                            alter: first.alter,
+                            octave: first.octave,
                             denom: denom as i32,
                             dots: i32::from(dots),
-                            tie: ev.tie_to_next,
-                        }),
-                        None => input_events.push(InputEventSnapshot {
+                            tie: ev.has_any_tie(),
+                            notes: notes_vec,
+                        });
+                    } else {
+                        input_events.push(InputEventSnapshot {
                             id: ev_id,
                             is_rest: true,
                             step: -1,
@@ -606,7 +826,8 @@ impl TextDialect for WasmDialectPlugin {
                             denom: denom as i32,
                             dots: i32::from(dots),
                             tie: false,
-                        }),
+                            notes: Vec::new(),
+                        });
                     }
                 }
             }

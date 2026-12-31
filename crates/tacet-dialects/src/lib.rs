@@ -845,4 +845,110 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn wasm_guitar_tab_and_drum_grid_preserve_frets_and_chords_roundtrip() {
+        let tab = WasmDialectPlugin::bundled_guitar_tab().expect("bundled guitar-tab");
+        let drums = WasmDialectPlugin::bundled_drum_grid().expect("bundled drum-grid");
+
+        // 1. Guitar TAB: explicit 2:5 (E4 on B string fret 5) vs 1:0 (E4 open) + 6-string chord + rhythm suffixes.
+        let tab_ctx = DialectContext {
+            active_clef: Clef::Tab,
+            active_key: KeySignature::new(1),
+            active_time: TimeSignature::new(4, 4),
+            prev_ending_pitch: None,
+            downstream_compensation: false,
+            is_pickup: false,
+        };
+        let src_tab = "2:5_ 1:0_ 6:0+5:2+4:2+3:1+2:0+1:0/2 0";
+        let parsed_tab = tab.parse_measure(&tab_ctx, src_tab);
+        assert!(
+            parsed_tab.diagnostics.is_empty(),
+            "guitar-tab diagnostics: {:?}",
+            parsed_tab.diagnostics
+        );
+        assert_eq!(parsed_tab.events.len(), 4);
+        match &parsed_tab.events[0].kind {
+            tacet_ir::EventKind::Note(n) => {
+                assert_eq!(n.pitch.to_midi(), 64);
+                assert_eq!(n.fretted, Some(tacet_ir::FretPosition::new(2, 5)));
+            }
+            other => panic!("expected fretted note 2:5, got {other:?}"),
+        }
+        match &parsed_tab.events[2].kind {
+            tacet_ir::EventKind::Chord(notes) => {
+                assert_eq!(notes.len(), 6);
+                assert_eq!(notes[0].fretted, Some(tacet_ir::FretPosition::new(6, 0)));
+                assert_eq!(notes[5].fretted, Some(tacet_ir::FretPosition::new(1, 0)));
+            }
+            other => panic!("expected 6-string guitar chord, got {other:?}"),
+        }
+        let mut tab_doc = ScoreDocument::sample_blank_lead_sheet();
+        tab_doc.parts[0].initial_clef = Clef::Tab;
+        let tx = tacet_authoring_api::build_measure_patch_transaction(
+            tab.capabilities(),
+            &tab_doc.parts[0].measures[0],
+            0,
+            &parsed_tab,
+        );
+        DocumentHistory::default().apply(&mut tab_doc, tx).unwrap();
+        let proj_tab = tab.project_measure(&tab_ctx, &tab_doc.parts[0].measures[0], &tab_doc, 0);
+        assert_eq!(
+            proj_tab.text, src_tab,
+            "guitar-tab must preserve explicit string:fret and '+' chords losslessly"
+        );
+
+        // 2. Drum Grid: simultaneous multi-limb hits (`bd+cr_`, `sn+hh_`, `oh_`, 16th tom fills).
+        let drum_ctx = DialectContext {
+            active_clef: Clef::Percussion,
+            active_key: KeySignature::new(0),
+            active_time: TimeSignature::new(4, 4),
+            prev_ending_pitch: None,
+            downstream_compensation: false,
+            is_pickup: false,
+        };
+        let src_drums = "bd+cr_ hh_ sn+hh_ oh_ ht= mt= lt= sn= bd+hh";
+        let parsed_drums = drums.parse_measure(&drum_ctx, src_drums);
+        assert!(
+            parsed_drums.diagnostics.is_empty(),
+            "drum-grid diagnostics: {:?}",
+            parsed_drums.diagnostics
+        );
+        assert_eq!(parsed_drums.events.len(), 9);
+        assert_eq!(
+            parsed_drums.events[0]
+                .kind
+                .pitches()
+                .iter()
+                .map(|p| p.to_midi())
+                .collect::<Vec<_>>(),
+            vec![36, 49]
+        );
+        assert_eq!(
+            parsed_drums.events[2]
+                .kind
+                .pitches()
+                .iter()
+                .map(|p| p.to_midi())
+                .collect::<Vec<_>>(),
+            vec![38, 42]
+        );
+        let mut drum_doc = ScoreDocument::sample_blank_lead_sheet();
+        drum_doc.parts[0].initial_clef = Clef::Percussion;
+        let dtx = tacet_authoring_api::build_measure_patch_transaction(
+            drums.capabilities(),
+            &drum_doc.parts[0].measures[0],
+            0,
+            &parsed_drums,
+        );
+        DocumentHistory::default()
+            .apply(&mut drum_doc, dtx)
+            .unwrap();
+        let proj_drums =
+            drums.project_measure(&drum_ctx, &drum_doc.parts[0].measures[0], &drum_doc, 0);
+        assert_eq!(
+            proj_drums.text, src_drums,
+            "drum-grid must preserve '+' multi-limb hits and 8th/16th rhythms losslessly"
+        );
+    }
 }

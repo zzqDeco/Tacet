@@ -434,7 +434,18 @@ fn audit_staff_system_pixel_layers(
             DrawPrimitive::SmuflGlyph { glyph, .. } => {
                 staff_notation_ink.push(prim);
                 match glyph {
-                    Glyph::NoteheadBlack | Glyph::NoteheadHalf | Glyph::NoteheadWhole => {
+                    Glyph::NoteheadBlack
+                    | Glyph::NoteheadHalf
+                    | Glyph::NoteheadWhole
+                    | Glyph::NoteheadXBlack
+                    | Glyph::NoteheadXHalf
+                    | Glyph::NoteheadXWhole
+                    | Glyph::NoteheadCircleX
+                    | Glyph::NoteheadCircleXHalf
+                    | Glyph::NoteheadCircleXWhole
+                    | Glyph::NoteheadDiamondBlack
+                    | Glyph::NoteheadDiamondHalf
+                    | Glyph::NoteheadDiamondWhole => {
                         noteheads.push(prim);
                         noteheads_and_curves.push(prim);
                     }
@@ -1133,8 +1144,11 @@ fn jianpu_and_dual_golden_png_ssim_and_pixel_regression() {
     let compound_6_8 = build_compound_6_8_fixture();
     let transposing = build_transposing_ensemble_fixture();
     let multirest = build_transposing_multirest_fixture();
+    let guitar_tab = ScoreDocument::sample_acoustic_guitar_tab();
+    let guitar_staff_tab = make_guitar_staff_tab_fixture();
+    let drum_groove = ScoreDocument::sample_drum_kit_groove();
 
-    let cases: [(&Path, &str, &ScoreDocument, EngraveOptions, f32); 7] = [
+    let cases: [(&Path, &str, &ScoreDocument, EngraveOptions, f32); 10] = [
         (
             golden_jianpu_dir.as_path(),
             "jianpu_polyphonic_piano",
@@ -1204,6 +1218,36 @@ fn jianpu_and_dual_golden_png_ssim_and_pixel_regression() {
                 collapse_multimeasure_rests: true,
             },
             84.0,
+        ),
+        (
+            golden_staff_dir.as_path(),
+            "guitar_tab_romance_bravura",
+            &guitar_tab,
+            EngraveOptions {
+                view_mode: NotationViewMode::Staff,
+                collapse_multimeasure_rests: false,
+            },
+            88.0,
+        ),
+        (
+            golden_staff_dir.as_path(),
+            "staff_tab_dual_romance_bravura",
+            &guitar_staff_tab,
+            EngraveOptions {
+                view_mode: NotationViewMode::StaffTab,
+                collapse_multimeasure_rests: false,
+            },
+            88.0,
+        ),
+        (
+            golden_staff_dir.as_path(),
+            "drum_kit_groove_bravura",
+            &drum_groove,
+            EngraveOptions {
+                view_mode: NotationViewMode::Staff,
+                collapse_multimeasure_rests: false,
+            },
+            88.0,
         ),
     ];
 
@@ -1276,6 +1320,171 @@ fn jianpu_and_dual_golden_png_ssim_and_pixel_regression() {
                 actual_out.display(),
                 diff_out.display()
             );
+        }
+    }
+}
+
+fn make_guitar_staff_tab_fixture() -> ScoreDocument {
+    let mut doc = ScoreDocument::sample_acoustic_guitar_tab();
+    doc.meta.title = "Spanish Romance Study (Staff + TAB)".to_owned();
+    doc.parts[0].initial_clef = Clef::Treble;
+    // Standard classical guitar treble notation is written 1 octave higher than sounding pitch (-12 semitones).
+    doc.parts[0].transposition_semitones = -12;
+    for ev in doc.events.values_mut() {
+        match &mut ev.kind {
+            EventKind::Rest => {}
+            EventKind::Note(n) => n.pitch = n.pitch.transpose_octaves(1),
+            EventKind::Chord(notes) => {
+                for n in notes {
+                    n.pitch = n.pitch.transpose_octaves(1);
+                }
+            }
+        }
+    }
+    doc
+}
+
+fn build_rock_quartet_fixture() -> ScoreDocument {
+    let mut doc = ScoreDocument::new(ScoreMetadata {
+        title: "Rock Quartet Band Score".to_owned(),
+        composer: "Tacet Band QA".to_owned(),
+        initial_key: KeySignature::new(1), // G major / E minor
+        initial_time: TimeSignature::new(4, 4),
+        initial_tempo_bpm: 112,
+    });
+    let vocal = doc.add_part("vocal", "Lead Vocal", Clef::Treble);
+    let gtr = doc.add_part("gtr", "Guitar TAB", Clef::Tab);
+    let bass = doc.add_part("bass", "Electric Bass", Clef::Bass);
+    let drums = doc.add_part("drums", "Drum Kit", Clef::Percussion);
+    doc.parts[gtr].gm_program = Some(25);
+    doc.parts[bass].gm_program = Some(33);
+    doc.parts[drums].midi_channel = Some(9);
+
+    for m in 0..4 {
+        for p in [vocal, gtr, bass, drums] {
+            doc.alloc_measure(p);
+        }
+        // Vocal
+        for step in [
+            DiatonicStep::E,
+            DiatonicStep::G,
+            DiatonicStep::B,
+            DiatonicStep::A,
+        ] {
+            doc.push_event(vocal, m, 0, TimedEvent::note(Pitch::new(step, 0, 4), 4, 0));
+        }
+        // Guitar TAB with explicit frets
+        let tab_chord = TimedEvent {
+            duration: Ratio::new(1, 2),
+            dots: 0,
+            kind: EventKind::Chord(vec![
+                NoteData::with_fret(Pitch::new(DiatonicStep::E, 0, 2), 6, 0, false),
+                NoteData::with_fret(Pitch::new(DiatonicStep::B, 0, 2), 5, 2, false),
+                NoteData::with_fret(Pitch::new(DiatonicStep::E, 0, 3), 4, 2, false),
+                NoteData::with_fret(Pitch::new(DiatonicStep::G, 0, 3), 3, 0, false),
+            ]),
+            articulations: ArticulationSet::empty(),
+            ornaments: OrnamentSet::empty(),
+            grace_notes: Vec::new(),
+            dynamic: (m == 0).then_some(DynamicMark::MF),
+            tie_to_next: false,
+            slur: SlurRole::None,
+        };
+        doc.push_event(gtr, m, 0, tab_chord);
+        doc.push_event(
+            gtr,
+            m,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 4), 4, 0),
+        );
+        doc.push_event(
+            gtr,
+            m,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::G, 0, 4), 4, 0),
+        );
+        // Bass
+        doc.push_event(
+            bass,
+            m,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 2), 2, 0),
+        );
+        doc.push_event(
+            bass,
+            m,
+            0,
+            TimedEvent::note(Pitch::new(DiatonicStep::G, 0, 2), 2, 0),
+        );
+        // Drums (bd+hh / sn+hh / bd+cr / oh)
+        let bd = Pitch::new(DiatonicStep::C, 0, 2);
+        let sn = Pitch::new(DiatonicStep::D, 0, 2);
+        let hh = Pitch::new(DiatonicStep::F, 1, 2);
+        let oh = Pitch::new(DiatonicStep::B, -1, 2);
+        let cr = Pitch::new(DiatonicStep::C, 1, 3);
+        let mk = |ps: &[Pitch]| TimedEvent {
+            duration: Ratio::new(1, 4),
+            dots: 0,
+            kind: EventKind::Chord(ps.iter().copied().map(NoteData::new).collect()),
+            articulations: ArticulationSet::empty(),
+            ornaments: OrnamentSet::empty(),
+            grace_notes: Vec::new(),
+            dynamic: None,
+            tie_to_next: false,
+            slur: SlurRole::None,
+        };
+        doc.push_event(drums, m, 0, mk(&[bd, if m == 0 { cr } else { hh }]));
+        doc.push_event(drums, m, 0, mk(&[sn, hh]));
+        doc.push_event(drums, m, 0, mk(&[bd, hh]));
+        doc.push_event(drums, m, 0, mk(&[sn, oh]));
+    }
+    doc
+}
+
+#[test]
+fn guitar_tab_staff_tab_and_percussion_pixel_aesthetics_zero_collision() {
+    let opt = deterministic_usvg_options();
+
+    let guitar_tab = ScoreDocument::sample_acoustic_guitar_tab();
+    let guitar_staff_tab = make_guitar_staff_tab_fixture();
+    let drum_groove = ScoreDocument::sample_drum_kit_groove();
+    let rock_quartet = build_rock_quartet_fixture();
+
+    let cases: [(&str, &ScoreDocument, NotationViewMode); 4] = [
+        ("guitar-tab", &guitar_tab, NotationViewMode::Staff),
+        (
+            "guitar-staff-tab",
+            &guitar_staff_tab,
+            NotationViewMode::StaffTab,
+        ),
+        ("drum-groove", &drum_groove, NotationViewMode::Staff),
+        ("rock-quartet", &rock_quartet, NotationViewMode::Staff),
+    ];
+
+    for theme in [MusicFontTheme::Bravura, MusicFontTheme::Petaluma] {
+        for (name, doc, mode) in cases {
+            let eng = engrave_score_with_view(doc, theme, 88.0, mode);
+            let bbox_viols =
+                audit_engraved_score_with_measurer(doc, &eng, measure_embedded_text_bbox_sp);
+            assert!(
+                bbox_viols.is_empty(),
+                "{name} ({theme:?} {mode:?}) Tuffy bbox audit failed: {bbox_viols:#?}"
+            );
+            let aes_viols = audit_typographic_aesthetics(doc, &eng);
+            assert!(
+                aes_viols.is_empty(),
+                "{name} ({theme:?} {mode:?}) typographic aesthetics lint failed: {aes_viols:#?}"
+            );
+            for sys in &eng.systems {
+                audit_staff_system_pixel_layers(
+                    &format!("{name}-{theme:?}"),
+                    &eng,
+                    sys,
+                    &opt,
+                    false,
+                );
+            }
+            audit_rendered_note_ink_density(&format!("{name}-{theme:?}"), &eng, &opt);
         }
     }
 }

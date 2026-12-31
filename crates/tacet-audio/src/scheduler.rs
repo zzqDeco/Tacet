@@ -597,7 +597,8 @@ pub fn compile_score_timeline_with_options(
             };
             let part_ch = part.effective_midi_channel(p_idx);
             let part_prog = part.effective_gm_program();
-            let is_piano = part_prog <= 7;
+            let is_percussion = part_ch == 9 || part.initial_clef == tacet_ir::Clef::Percussion;
+            let is_piano = !is_percussion && part_prog <= 7;
             let grand_partner = doc.piano_grand_staff_partner(p_idx);
             let is_lower_piano_hand = grand_partner.is_some_and(|partner| partner < p_idx);
 
@@ -689,7 +690,11 @@ pub fn compile_score_timeline_with_options(
                     let ev_vel =
                         (attack_base_vel as i16 + vel_boost + hp_delta).clamp(16, 127) as u8;
                     let (_, ottava_semi) = doc.ottava_displacement_at(p_idx, m_idx, offset);
-                    let pitch_shift = ottava_semi as i32 + part.transposition_semitones as i32;
+                    let pitch_shift = if is_percussion {
+                        0
+                    } else {
+                        ottava_semi as i32 + part.transposition_semitones as i32
+                    };
                     let pedal_end = active_pedal_release_beat(
                         doc,
                         p_idx,

@@ -479,18 +479,58 @@ fn parse_ratio_offset(s: &str) -> Option<MusicalDuration> {
     }
 }
 
+fn encode_note_head(n: &NoteData) -> String {
+    match n.fretted {
+        Some(fp) => format!(
+            "{}:{}:{}",
+            n.pitch.to_canonical_string(),
+            fp.string,
+            fp.fret
+        ),
+        None => n.pitch.to_canonical_string(),
+    }
+}
+
+fn decode_note_head(raw: &str, tie_to_next: bool) -> Result<NoteData, FormatError> {
+    let mut parts = raw.split(':');
+    let p_str = parts
+        .next()
+        .ok_or_else(|| FormatError::Parse(format!("empty note head: {raw}")))?;
+    let pitch = Pitch::from_canonical_str(p_str).map_err(|e| FormatError::Parse(e.to_string()))?;
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, _, _) => Ok(NoteData::with_tie(pitch, tie_to_next)),
+        (Some(s_str), Some(f_str), None) => {
+            let string: u8 = s_str
+                .parse()
+                .map_err(|_| FormatError::Parse(format!("invalid TAB string in '{raw}'")))?;
+            let fret: u8 = f_str
+                .parse()
+                .map_err(|_| FormatError::Parse(format!("invalid TAB fret in '{raw}'")))?;
+            if !(1..=6).contains(&string) || fret > 29 {
+                return Err(FormatError::Parse(format!(
+                    "out-of-range TAB string:fret in '{raw}'"
+                )));
+            }
+            Ok(NoteData::with_fret(pitch, string, fret, tie_to_next))
+        }
+        _ => Err(FormatError::Parse(format!(
+            "invalid fretted note head '{raw}'"
+        ))),
+    }
+}
+
 /// Canonical token encoding:
 /// `<head>/<dur>[~][<slur>][!<arts>][%<orns>][^<graces>][@<dyn>]`
 fn encode_event_token(ev: &TimedEvent) -> String {
     let head = match &ev.kind {
         EventKind::Rest => "r".to_owned(),
-        EventKind::Note(n) => n.pitch.to_canonical_string(),
+        EventKind::Note(n) => encode_note_head(n),
         EventKind::Chord(notes) => {
             let inner: Vec<String> = notes
                 .iter()
                 .enumerate()
                 .map(|(idx, n)| {
-                    let mut p = n.pitch.to_canonical_string();
+                    let mut p = encode_note_head(n);
                     if ev.is_note_tied(idx) {
                         p.push('~');
                     }
@@ -667,9 +707,7 @@ fn decode_event_token(token: &str) -> Result<TimedEvent, FormatError> {
                 }
                 None => (raw_p, false),
             };
-            let pitch =
-                Pitch::from_canonical_str(p_str).map_err(|e| FormatError::Parse(e.to_string()))?;
-            notes.push(NoteData::with_tie(pitch, note_tied));
+            notes.push(decode_note_head(p_str, note_tied)?);
         }
         if tie_to_next && !chord_has_per_note_tie {
             for n in &mut notes {
@@ -678,9 +716,7 @@ fn decode_event_token(token: &str) -> Result<TimedEvent, FormatError> {
         }
         EventKind::Chord(notes)
     } else {
-        let pitch =
-            Pitch::from_canonical_str(head).map_err(|e| FormatError::Parse(e.to_string()))?;
-        EventKind::Note(NoteData::with_tie(pitch, tie_to_next))
+        EventKind::Note(decode_note_head(head, tie_to_next)?)
     };
 
     let normalized_dots = decompose_duration(duration).map(|(_, d)| d).unwrap_or(dots);

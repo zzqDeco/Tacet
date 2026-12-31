@@ -61,7 +61,7 @@ cycle_repeat = "Wiederholungszeichen wechseln (|: / :|)"
 toggle_volta_1 = "1. Klammer [1.] umschalten"
 toggle_volta_2 = "2. Klammer [2.] umschalten"
 toggle_lyrics = "Inline-Liedtext eingeben"
-cycle_clef = "Schlüssel wechseln (Violin/Bass/Alt)"
+cycle_clef = "Schlüssel wechseln (Violin/Bass/Alt/Schlagzeug/TAB)"
 add_staff_part = "Notensystem / Klavierakkolade hinzufügen"
 remove_last_part = "Letztes Notensystem entfernen"
 switch_voice = "Stimme wechseln (V1 / V2)"
@@ -81,6 +81,7 @@ export_parts_pdf = "Alle Stimmen exportieren (PDF)…"
 notation_view_staff = "Notation: Fünfliniensystem"
 notation_view_jianpu = "Notation: Jianpu"
 notation_view_dual = "Notation: System + Jianpu"
+notation_view_staff_tab = "Notation: System + Gitarren-TAB"
 part_view_full = "Stimmenansicht: Gesamtpartitur"
 part_view_prefix = "Stimmenansicht"
 toggle_concert_pitch = "Klingende Notation (Concert Pitch)"
@@ -118,6 +119,8 @@ templates = "VORLAGEN"
 template_autumn = "Autumn-Leaves-Etüde"
 template_ode = "Ode an die Freude"
 template_minuet = "Menuett in G-Dur (2-stimmig)"
+template_guitar_tab = "Spanische Romanze (Gitarren-TAB)"
+template_drum_groove = "Rock- & Funk-Groove (Schlagzeug)"
 untitled_composer = "Komponist"
 
 parts = "STIMMEN"
@@ -163,6 +166,8 @@ transpose_to_g = "Partitur nach G-Dur (1 ♯) transponieren"
 mid_clef_treble = "Schlüsselwechsel: Violinschlüssel (aktueller Takt)"
 mid_clef_bass = "Schlüsselwechsel: Bassschlüssel (aktueller Takt)"
 mid_clef_alto = "Schlüsselwechsel: Altschlüssel (aktueller Takt)"
+mid_clef_percussion = "Schlüsselwechsel: Schlagzeugschlüssel (aktueller Takt)"
+mid_clef_tab = "Schlüsselwechsel: 6-saitige Gitarren-TAB (aktueller Takt)"
 mid_time_3_4 = "Taktartwechsel: 3/4 (aktueller Takt)"
 mid_time_6_8 = "Taktartwechsel: 6/8 (aktueller Takt)"
 mid_time_4_4 = "Taktartwechsel: 4/4 (aktueller Takt)"
@@ -175,6 +180,7 @@ lyric_v4 = "Liedtext bearbeiten: Strophe 4"
 view_staff = "Notationsansicht: Fünflinien-System"
 view_jianpu = "Notationsansicht: Jianpu (Ziffernnotation)"
 view_dual = "Notationsansicht: Synchronisierte Dual-Ansicht"
+view_staff_tab = "Notationsansicht: System + Gitarren-TAB synchronisiert"
 toggle_page_view = "A4-Druckseitenansicht umschalten"
 toggle_source_view = "Projizierte Textquellansicht umschalten"
 toggle_metronome = "Metronom-Klick umschalten"
@@ -209,6 +215,8 @@ dyn_fp = "Dynamik: Fortepiano (fp)"
 lily = "LilyPond relativ"
 jianpu = "Jianpu-Ziffernnotation"
 fixed_do_wasm = "Festes Do (WASM)"
+guitar_tab_wasm = "Gitarren-TAB (WASM)"
+drum_grid_wasm = "Schlagzeug-Grid (WASM)"
 vim = "Vim-Schrittmodus"
 theme_classic = "Klassischer Stich (Bravura)"
 theme_realbook = "Real-Book-Jazz (Petaluma)"
@@ -421,6 +429,8 @@ table = [
     ["[Cmaj7] / [Dm7]", "Akkordsymbole über der jeweiligen Zählzeit."],
     ["3{1_ 2_ 3_} & |: :|", "N-olen, Wiederholungszeichen und [1. / [2. Klammern."],
     ["Festes Do WASM (fixed-do-wasm)", "Mitgeliefertes WebAssembly-Sandbox-Plugin (1=C..7=B unabhängig von der Tonart); eigene .wasm/.wat-Dateien in ~/Library/Application Support/Tacet/dialects/ ablegen und über das Menü neu laden."],
+    ["Gitarren-TAB (guitar-tab-wasm)", "6-saitiger Tabulatur-Dialekt mit Saite:Bund-Notation (1:0..6:24), '+'-Akkorden (6:0+5:2+4:2+3:1+2:0+1:0/2) und Rhythmussuffixen (/1, /2, _, =, ., ~) für reine TAB-Systeme und synchronisierte System + TAB-Ansicht."],
+    ["Schlagzeug-Grid (drum-grid-wasm)", "Perkussionsdialekt (MIDI-Kanal 9) für gleichzeitige Schläge mit '+' (bd+cr_, sn+hh_, oh_, rd_, ht=, mt=, lt=) samt integrierter Echtzeit-Schlagzeugsynthese mit Hi-Hat-Choke."],
 ]
 code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
 
@@ -513,7 +523,7 @@ table = [
     ["⌘I", "Titel, Komponist und Tempo direkt bearbeiten"],
     ["⇧⌘M / ⇧⌘⌫", "Leeren Takt anfügen / Letzten Takt löschen"],
     ["⌥⇧⌘P / ⌥⇧⌘⌫", "Akkoladen-System hinzufügen / Letztes System entfernen"],
-    ["⌃⌥C / ⌥V", "Schlüssel wechseln (Violin/Bass/Alt, oder Klick) / Stimme 1–2"],
+    ["⌃⌥C / ⌥V", "Schlüssel wechseln (Violin/Bass/Alt/Schlagzeug/TAB, oder Klick) / Stimme 1–2"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "Alle Takte / Kopieren / Ausschneiden / Einfügen (Shift+Klick / Shift+←→)"],
     ["⌘L", "Inline-Liedtextzeile umschalten (automatische CJK-Zeichentrennung)"],
     ["⌃⌥R / ⌃⌥1 / ⌃⌥2", "Wiederholungen / 1. Klammer / 2. Klammer umschalten"],
@@ -557,5 +567,5 @@ table = [
 heading = "Befehlspalette, Doppelansicht, Stimmen & MIDI (v0.5–v0.6)"
 paragraphs = [
     "Drücken Sie ⌘K (oder / auf der Partitur), um die Befehlspalette zu öffnen: Dynamikgabeln, Pedal, Oktavierungslinien, Verzierungen (inkl. Tremolo & Glissando), Studienziffern, Auftakt, D.C./D.S./Coda, mehrstrophige Texte, GM-Instrumente und intelligente Transposition.",
-    "Mit ⌥⌘J wechseln Sie zwischen Fünfliniensystem, Jianpu und synchronisierter Doppelansicht; mit ⌥⌘E zwischen Gesamtpartitur und Einzelstimmen (Mehrtaktpausen). Im Wiedergabe-Menü finden Sie MIDI-Eingang, virtuellen/Hardware-MIDI-Ausgang sowie MIDI-Aufnahme (⌥⌘R).",
+    "Mit ⌥⌘J wechseln Sie zwischen Fünfliniensystem, Jianpu, System + Jianpu und synchronisierter System + Gitarren-TAB-Ansicht; mit ⌥⌘E zwischen Gesamtpartitur und Einzelstimmen (Mehrtaktpausen). Im Wiedergabe-Menü finden Sie MIDI-Eingang, virtuellen/Hardware-MIDI-Ausgang sowie MIDI-Aufnahme (⌥⌘R).",
 ]

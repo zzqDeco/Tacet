@@ -274,6 +274,9 @@ impl TacetStudio {
                 f32::from(local_pos.y) / self.px_per_sp,
             );
             let hit = resolve_rest_target_in_system(sys, &self.active_tab().document, pt_sp)?;
+            if hit.clef == Clef::Tab {
+                return None;
+            }
             let staff_pos = staff_pos_from_y_sp(hit.staff_top_y_sp, pt_sp.y);
             let y_sp = y_sp_from_staff_pos(hit.staff_top_y_sp, staff_pos);
             Some(GhostNotePreview {
@@ -391,18 +394,20 @@ impl TacetStudio {
             self.hover_ghost = None;
             self.sync_after_mutation(window);
             self.preview_active_note(clicked_pitch.to_midi());
-            self.active_drag = Some(ActiveNoteDrag {
-                part_idx: hit.part_idx,
-                measure_idx: hit.measure_idx,
-                event_id: ev_id,
-                start_y_px: f32::from(local_pos.y),
-                initial_pitch: clicked_pitch,
-                current_pitch: clicked_pitch,
-                last_steps_delta: 0,
-                last_chromatic: false,
-                engaged: false,
-                pushed_tx: false,
-            });
+            if hit.clef != Clef::Tab && hit.clef != Clef::Percussion {
+                self.active_drag = Some(ActiveNoteDrag {
+                    part_idx: hit.part_idx,
+                    measure_idx: hit.measure_idx,
+                    event_id: ev_id,
+                    start_y_px: f32::from(local_pos.y),
+                    initial_pitch: clicked_pitch,
+                    current_pitch: clicked_pitch,
+                    last_steps_delta: 0,
+                    last_chromatic: false,
+                    engaged: false,
+                    pushed_tx: false,
+                });
+            }
             if self.authoring_mode != AuthoringMode::VimStep {
                 self.ribbon_open = true;
             }
@@ -449,8 +454,10 @@ impl TacetStudio {
             if let Some(rest_hit) =
                 resolve_rest_target_in_system(sys, &self.active_tab().document, pt_sp)
             {
-                self.insert_pitched_note_on_rest(rest_hit, local_pos, pt_sp, window, cx);
-                return;
+                if rest_hit.clef != Clef::Tab {
+                    self.insert_pitched_note_on_rest(rest_hit, local_pos, pt_sp, window, cx);
+                    return;
+                }
             }
         }
 
@@ -535,6 +542,7 @@ impl TacetStudio {
                 voice_idx,
                 event_idx,
                 event_id,
+                clef,
                 ..
             } => {
                 if shift_held {
@@ -578,18 +586,20 @@ impl TacetStudio {
                 self.hover_ghost = None;
                 if let Some(pitch) = pitch {
                     self.preview_active_note(pitch.to_midi());
-                    self.active_drag = Some(ActiveNoteDrag {
-                        part_idx,
-                        measure_idx,
-                        event_id,
-                        start_y_px: f32::from(local_pos.y),
-                        initial_pitch: pitch,
-                        current_pitch: pitch,
-                        last_steps_delta: 0,
-                        last_chromatic: false,
-                        engaged: false,
-                        pushed_tx: false,
-                    });
+                    if clef != Clef::Tab && clef != Clef::Percussion {
+                        self.active_drag = Some(ActiveNoteDrag {
+                            part_idx,
+                            measure_idx,
+                            event_id,
+                            start_y_px: f32::from(local_pos.y),
+                            initial_pitch: pitch,
+                            current_pitch: pitch,
+                            last_steps_delta: 0,
+                            last_chromatic: false,
+                            engaged: false,
+                            pushed_tx: false,
+                        });
+                    }
                 }
                 if self.authoring_mode != AuthoringMode::VimStep {
                     self.ribbon_open = true;

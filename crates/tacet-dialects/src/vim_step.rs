@@ -1,6 +1,6 @@
 use tacet_authoring_api::{KeystrokeInput, ModalInputController, ModalOutcome, ScoreSelection};
 use tacet_ir::{
-    duration_from_denom_and_dots, DiatonicStep, EditOrigin, EventKind, Pitch, ScoreDocument,
+    duration_from_denom_and_dots, Clef, DiatonicStep, EditOrigin, EventKind, Pitch, ScoreDocument,
     ScoreOp, ScoreTransaction, VoiceEventSpec,
 };
 
@@ -261,8 +261,33 @@ fn transpose_selected(
         return ModalOutcome::ignored();
     };
     let key = doc.effective_key(selection.part_idx, selection.measure_idx);
-    let new_pitch = if octave_jump {
+    let clef = doc.effective_clef(selection.part_idx, selection.measure_idx);
+    let new_pitch = if clef == Clef::Percussion {
+        const DRUM_RING: &[u8] = &[44, 36, 41, 38, 45, 48, 51, 42, 49];
+        let midi = pitch.to_midi();
+        let cur_idx = DRUM_RING
+            .iter()
+            .position(|&m| m == midi)
+            .unwrap_or_else(|| {
+                DRUM_RING
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|&(_, &m)| (m as i32 - midi as i32).abs())
+                    .map(|(i, _)| i)
+                    .unwrap_or(1)
+            });
+        let step = if octave_jump {
+            delta_steps * 2
+        } else {
+            delta_steps
+        };
+        let next_idx =
+            (cur_idx as isize + step as isize).clamp(0, (DRUM_RING.len() - 1) as isize) as usize;
+        Pitch::from_midi_with_key(DRUM_RING[next_idx], tacet_ir::KeySignature::new(0))
+    } else if octave_jump {
         pitch.transpose_octaves(delta_steps as i8)
+    } else if clef == Clef::Tab {
+        pitch.transpose_chromatic(delta_steps, key)
     } else {
         pitch.transpose_diatonic(delta_steps, key)
     };

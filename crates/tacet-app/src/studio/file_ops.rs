@@ -103,6 +103,8 @@ impl TacetStudio {
             SamplePreset::AutumnLeaves => ScoreDocument::sample_autumn_leaves_etude(),
             SamplePreset::OdeToJoy => ScoreDocument::sample_ode_to_joy(),
             SamplePreset::MinuetTwoPart => ScoreDocument::sample_minuet_two_part(),
+            SamplePreset::GuitarTab => ScoreDocument::sample_acoustic_guitar_tab(),
+            SamplePreset::DrumGroove => ScoreDocument::sample_drum_kit_groove(),
         };
         let id = self.next_tab_id;
         self.next_tab_id += 1;
@@ -114,6 +116,23 @@ impl TacetStudio {
         };
         tab.pane_idx = pane_idx;
         tab.view = self.default_new_tab_view_config();
+        match preset {
+            SamplePreset::GuitarTab => {
+                tab.view.notation_view = tacet_engraving::NotationViewMode::Staff;
+                if self.registry.get_text_dialect("guitar-tab-wasm").is_some() {
+                    tab.view.authoring_mode =
+                        AuthoringMode::ExternalWasm("guitar-tab-wasm".to_owned());
+                }
+            }
+            SamplePreset::DrumGroove => {
+                tab.view.notation_view = tacet_engraving::NotationViewMode::Staff;
+                if self.registry.get_text_dialect("drum-grid-wasm").is_some() {
+                    tab.view.authoring_mode =
+                        AuthoringMode::ExternalWasm("drum-grid-wasm".to_owned());
+                }
+            }
+            _ => {}
+        }
         self.tabs.push(tab);
         let idx = self.tabs.len() - 1;
         self.active_tab_idx = idx;
@@ -123,6 +142,9 @@ impl TacetStudio {
         self.scroll_tab_into_view(idx);
         self.session_dirty = true;
         let should_focus = !self.source_view_mode && self.authoring_mode != AuthoringMode::VimStep;
+        if should_focus && matches!(preset, SamplePreset::GuitarTab | SamplePreset::DrumGroove) {
+            self.ribbon_open = true;
+        }
         self.refresh_inline_ribbon(window, cx, should_focus);
         self.sync_window_title(window);
         self.refresh_app_menus(cx);
@@ -144,6 +166,8 @@ impl TacetStudio {
             SamplePreset::AutumnLeaves => ScoreDocument::sample_autumn_leaves_etude(),
             SamplePreset::OdeToJoy => ScoreDocument::sample_ode_to_joy(),
             SamplePreset::MinuetTwoPart => ScoreDocument::sample_minuet_two_part(),
+            SamplePreset::GuitarTab => ScoreDocument::sample_acoustic_guitar_tab(),
+            SamplePreset::DrumGroove => ScoreDocument::sample_drum_kit_groove(),
         };
         let tab_id = self.active_tab().id;
         let view = self.active_tab().view.clone();

@@ -63,9 +63,163 @@ impl Default for PianoVoice {
     }
 }
 
-/// Zero-dependency 48-voice polyphonic acoustic piano synthesizer with per-channel sustain &
-/// damper isolation, same-pitch re-strike damping, click-free voice stealing, bichord unison
-/// string detuning, felt-hammer strike transient, and a fixed-size stereo soundboard resonator.
+fn drum_lifetime_sec(midi: u8) -> f32 {
+    match midi {
+        35 | 36 => 0.28,                     // Kick
+        37 => 0.09,                          // Side Stick / Rim
+        38 | 40 => 0.22,                     // Snare
+        42 | 44 => 0.08,                     // Closed / Pedal Hi-Hat
+        46 => 0.44,                          // Open Hi-Hat
+        41 | 43 | 45 | 47 | 48 | 50 => 0.34, // Toms
+        49 | 55 | 57 => 1.05,                // Crash / Splash Cymbal
+        51 | 52 | 53 | 59 => 0.68,           // Ride Cymbal / Bell
+        _ => 0.18,
+    }
+}
+
+/// Real-time zero-allocation procedural General MIDI percussion voice renderer for channel 9.
+/// Reuses `PianoVoice`'s inline fixed arrays (`phases[0..8]`, `unison_phases[0..2]`, `hammer_rng`).
+/// Returns `(mono_sample, pan_0_to_1)`.
+#[inline]
+fn render_drum_voice_sample(v: &mut PianoVoice, dt: f32, two_pi: f32) -> (f32, f32) {
+    // Advance deterministic xorshift32 white noise + simple 1-pole high-pass filter.
+    let mut x = v.hammer_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    v.hammer_rng = x;
+    let white = ((x as i32) as f32) / (i32::MAX as f32);
+    let lp = 0.84 * v.unison_phases[0] + 0.16 * white;
+    v.unison_phases[0] = lp;
+    let hp_noise = white - lp;
+    let t = v.age_sec;
+    let attack = (t / 0.0012).min(1.0);
+
+    match v.midi {
+        // Acoustic Bass Drum (35) / Bass Drum 1 (36)
+        35 | 36 => {
+            let base = if v.midi == 35 { 44.0 } else { 49.0 };
+            let freq = base + 122.0 * (-t * 68.0).exp();
+            v.phases[0] = (v.phases[0] + two_pi * freq * dt) % two_pi;
+            v.phases[1] = (v.phases[1] + two_pi * freq * 2.0 * dt) % two_pi;
+            let body = (v.phases[0].sin() + 0.24 * v.phases[1].sin()) * (-t * 13.5).exp();
+            let beater = if t < 0.005 {
+                white * (1.0 - t / 0.005).powi(2) * 0.45
+            } else {
+                0.0
+            };
+            ((body + beater) * attack * 1.45, 0.50)
+        }
+        // Side Stick / Rimshot (37)
+        37 => {
+            v.phases[0] = (v.phases[0] + two_pi * 435.0 * dt) % two_pi;
+            v.phases[1] = (v.phases[1] + two_pi * 910.0 * dt) % two_pi;
+            let wood = (0.65 * v.phases[0].sin() + 0.35 * v.phases[1].sin()) * (-t * 48.0).exp();
+            let snap = if t < 0.004 {
+                hp_noise * (1.0 - t / 0.004) * 0.55
+            } else {
+                0.0
+            };
+            ((wood + snap) * attack * 1.15, 0.46)
+        }
+        // Acoustic Snare (38) / Electric Snare (40)
+        38 | 40 => {
+            let f1 = (if v.midi == 40 { 196.0 } else { 182.0 }) * (1.0 + 0.22 * (-t * 55.0).exp());
+            let f2 = f1 * 1.82;
+            v.phases[0] = (v.phases[0] + two_pi * f1 * dt) % two_pi;
+            v.phases[1] = (v.phases[1] + two_pi * f2 * dt) % two_pi;
+            let head = (0.70 * v.phases[0].sin() + 0.30 * v.phases[1].sin()) * (-t * 24.0).exp();
+            let wires = hp_noise * (-t * 16.5).exp() * 0.85;
+            ((head * 0.72 + wires) * attack * 1.15, 0.45)
+        }
+        // Toms: Low Floor (41), High Floor (43), Low (45), Low-Mid (47), Hi-Mid (48), High (50)
+        41 | 43 | 45 | 47 | 48 | 50 => {
+            let (f0, pan) = match v.midi {
+                41 => (86.0, 0.68),
+                43 => (102.0, 0.64),
+                45 => (124.0, 0.56),
+                47 => (145.0, 0.50),
+                48 => (172.0, 0.42),
+                _ => (198.0, 0.36),
+            };
+            let freq = f0 * (1.0 + 0.36 * (-t * 42.0).exp());
+            v.phases[0] = (v.phases[0] + two_pi * freq * dt) % two_pi;
+            v.phases[1] = (v.phases[1] + two_pi * freq * 1.58 * dt) % two_pi;
+            let body = (0.82 * v.phases[0].sin() + 0.18 * v.phases[1].sin()) * (-t * 9.5).exp();
+            let stick = if t < 0.006 {
+                hp_noise * (1.0 - t / 0.006).powi(2) * 0.30
+            } else {
+                0.0
+            };
+            ((body + stick) * attack * 1.25, pan)
+        }
+        // Closed Hi-Hat (42), Pedal Hi-Hat (44), Open Hi-Hat (46)
+        42 | 44 | 46 => {
+            const HH_FREQS: [f32; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0];
+            let mut metal = 0.0f32;
+            for (i, &f) in HH_FREQS.iter().enumerate() {
+                v.phases[i] = (v.phases[i] + two_pi * f * 4.5 * dt) % two_pi;
+                metal += if v.phases[i].sin() >= 0.0 { 1.0 } else { -1.0 };
+            }
+            metal *= 1.0 / 6.0;
+            // High-pass metallic blend so hi-hat stays crisp and airy.
+            let m_lp = 0.72 * v.unison_phases[1] + 0.28 * metal;
+            v.unison_phases[1] = m_lp;
+            let m_hp = metal - m_lp;
+            let decay_rate = if v.midi == 46 { 7.2 } else { 52.0 };
+            let env = (-t * decay_rate).exp();
+            let sig = (0.48 * m_hp + 0.52 * hp_noise) * env * attack * 0.82;
+            (sig, 0.34)
+        }
+        // Crash / Splash Cymbal (49, 55, 57)
+        49 | 55 | 57 => {
+            const CRASH_FREQS: [f32; 6] = [242.0, 359.0, 478.0, 628.0, 795.0, 1045.0];
+            let detune = if v.midi == 57 { 1.09 } else { 1.0 };
+            let mut metal = 0.0f32;
+            for (i, &f) in CRASH_FREQS.iter().enumerate() {
+                v.phases[i] = (v.phases[i] + two_pi * f * 3.2 * detune * dt) % two_pi;
+                metal += v.phases[i].sin() * (0.28 + 0.72 * ((i % 2) as f32));
+            }
+            metal *= 0.24;
+            let wash = (0.44 * metal + 0.56 * hp_noise) * (-t * 3.4).exp();
+            let pan = if v.midi == 57 { 0.68 } else { 0.32 };
+            (wash * attack * 0.92, pan)
+        }
+        // Ride Cymbal / Ride Bell (51, 52, 53, 59)
+        51 | 52 | 53 | 59 => {
+            let bell_boost = if v.midi == 53 { 0.78 } else { 0.42 };
+            let f1 = if v.midi == 59 { 940.0 } else { 885.0 };
+            let f2 = f1 * 1.52;
+            let f3 = f1 * 2.38;
+            v.phases[0] = (v.phases[0] + two_pi * f1 * dt) % two_pi;
+            v.phases[1] = (v.phases[1] + two_pi * f2 * dt) % two_pi;
+            v.phases[2] = (v.phases[2] + two_pi * f3 * dt) % two_pi;
+            let bell =
+                (0.55 * v.phases[0].sin() + 0.30 * v.phases[1].sin() + 0.15 * v.phases[2].sin())
+                    * (-t * 6.5).exp()
+                    * bell_boost;
+            let shimmer = hp_noise * (-t * 5.2).exp() * 0.36;
+            ((bell + shimmer) * attack * 0.95, 0.66)
+        }
+        // General GM Percussion fallback (claves, conga, cowbell, hand percussion)
+        other => {
+            let freq = 110.0 * 2.0f32.powf(((other as f32 - 36.0).clamp(-12.0, 48.0)) / 24.0);
+            v.phases[0] = (v.phases[0] + two_pi * freq * dt) % two_pi;
+            let tone = v.phases[0].sin() * (-t * 22.0).exp();
+            let click = if t < 0.005 {
+                hp_noise * (1.0 - t / 0.005) * 0.35
+            } else {
+                0.0
+            };
+            ((tone + click) * attack * 0.95, 0.50)
+        }
+    }
+}
+
+/// Zero-dependency 48-voice polyphonic acoustic piano + GM channel-9 drum kit synthesizer with
+/// per-channel sustain & damper isolation, same-pitch re-strike damping, hi-hat pedal choke,
+/// click-free voice stealing, bichord unison string detuning, felt-hammer strike transient,
+/// and a fixed-size stereo soundboard resonator.
 /// Safe for real-time audio callbacks (zero heap allocations, zero locks).
 pub struct BuiltinPianoSynth {
     sample_rate: f32,
@@ -103,8 +257,14 @@ impl BuiltinPianoSynth {
 
         // Same-pitch re-strike damping: smoothly crossfade any existing vibration on this key
         // over 14 ms instead of stacking out-of-phase duplicate oscillators under sustain pedal.
+        // On GM percussion channel 9, closed/pedal hi-hat (42/44) also chokes ringing open hi-hat (46).
+        let is_hh_choke = ch == 9 && matches!(midi, 42 | 44);
         for v in &mut self.voices {
-            if v.active && v.midi == midi && !v.restrike_damping {
+            if v.active
+                && v.channel == ch
+                && (v.midi == midi || (is_hh_choke && v.midi == 46))
+                && !v.restrike_damping
+            {
                 v.restrike_damping = true;
                 v.restrike_sec = 0.0;
                 v.pedal_held = false;
@@ -147,20 +307,31 @@ impl BuiltinPianoSynth {
             .wrapping_add((ch as u32).wrapping_mul(277_803_737))
             | 1;
 
+        let auto_release = if ch == 9 {
+            drum_lifetime_sec(midi)
+        } else {
+            duration_sec.max(0.05)
+        };
+        let velocity_gain = if ch == 9 {
+            0.34 * vel.powf(1.15)
+        } else {
+            0.22 * vel.powf(1.22)
+        };
+
         self.voices[slot] = PianoVoice {
             active: true,
             channel: ch,
             midi,
             base_freq: freq,
             velocity_norm: vel,
-            velocity_gain: 0.22 * vel.powf(1.22),
+            velocity_gain,
             age_sec: 0.0,
             releasing: false,
             release_sec: 0.0,
             pedal_held: false,
             restrike_damping: false,
             restrike_sec: 0.0,
-            auto_release_after: duration_sec.max(0.05),
+            auto_release_after: auto_release,
             phases: [0.0; 8],
             unison_phases: [0.0; 2],
             hammer_rng: seed,
@@ -175,6 +346,10 @@ impl BuiltinPianoSynth {
 
     pub fn note_off_ch(&mut self, channel: u8, midi: u8) {
         let ch = channel.min(15);
+        // GM percussion channel 9 uses natural one-shot drum envelopes (choked only by restrike/hi-hat pedal).
+        if ch == 9 {
+            return;
+        }
         let pedal_active = self.pedal_down[ch as usize];
         for v in &mut self.voices {
             if v.active && v.channel == ch && v.midi == midi && !v.releasing {
@@ -236,7 +411,7 @@ impl BuiltinPianoSynth {
                 }
                 v.age_sec += dt;
                 if !v.releasing && !v.restrike_damping && v.age_sec >= v.auto_release_after {
-                    if self.pedal_down[v.channel as usize] {
+                    if v.channel != 9 && self.pedal_down[v.channel as usize] {
                         v.pedal_held = true;
                     } else {
                         v.releasing = true;
@@ -264,6 +439,20 @@ impl BuiltinPianoSynth {
                 } else {
                     1.0
                 };
+
+                if v.channel == 9 {
+                    let (drum_raw, pan) = render_drum_voice_sample(v, dt, two_pi);
+                    let declick = if v.age_sec < 0.004 {
+                        v.declick_offset * (1.0 - v.age_sec / 0.004)
+                    } else {
+                        0.0
+                    };
+                    let sig = drum_raw * release_env * restrike_env * v.velocity_gain + declick;
+                    v.last_mono_out = sig;
+                    sum_l += sig * (1.0 - pan * 0.45);
+                    sum_r += sig * (0.55 + pan * 0.45);
+                    continue;
+                }
 
                 // Fast 3.5ms hammer attack + two-stage string decay (prompt transfer + singing aftersound).
                 let midi_norm = ((v.midi as f32 - 21.0) / 87.0).clamp(0.0, 1.0);
@@ -947,5 +1136,63 @@ mod tests {
         let abs_ev1 = chunk0_start + 30;
         let abs_ev2 = chunk1_start + chunk_events[0].frame_offset as u64;
         assert_eq!(abs_ev2 - abs_ev1, 280);
+    }
+
+    #[test]
+    fn builtin_synth_renders_distinct_channel_9_drums_and_hihat_choke() {
+        let sr = 44_100u32;
+        let rms_of = |midi: u8| -> f32 {
+            let mut synth = BuiltinPianoSynth::new(sr);
+            synth.note_on_ch(9, midi, 110, 0.25);
+            let mut l = vec![0.0f32; 4096];
+            let mut r = vec![0.0f32; 4096];
+            synth.render(&mut l, &mut r);
+            let sum_sq: f32 = l.iter().zip(&r).map(|(a, b)| a * a + b * b).sum();
+            (sum_sq / (2.0 * l.len() as f32)).sqrt()
+        };
+        for midi in [36u8, 38, 41, 42, 45, 46, 48, 49, 51] {
+            let rms = rms_of(midi);
+            assert!(
+                rms > 0.01,
+                "GM drum MIDI {midi} on channel 9 must produce audible non-zero RMS (got {rms})"
+            );
+        }
+
+        // Open hi-hat (46) followed 30ms later by closed hi-hat (42) must choke the ringing tail.
+        let mut s_open = BuiltinPianoSynth::new(sr);
+        let mut s_choked = BuiltinPianoSynth::new(sr);
+        s_open.note_on_ch(9, 46, 110, 0.5);
+        s_choked.note_on_ch(9, 46, 110, 0.5);
+        let mut l1 = vec![0.0f32; 1323]; // 30ms
+        let mut r1 = vec![0.0f32; 1323];
+        s_open.render(&mut l1, &mut r1);
+        s_choked.render(&mut l1, &mut r1);
+        s_choked.note_on_ch(9, 42, 100, 0.1);
+        // Advance 120ms so closed hi-hat has decayed and open hi-hat tail differs clearly.
+        let mut l_tail_open = vec![0.0f32; 5292];
+        let mut r_tail_open = vec![0.0f32; 5292];
+        let mut l_tail_choked = vec![0.0f32; 5292];
+        let mut r_tail_choked = vec![0.0f32; 5292];
+        s_open.render(&mut l_tail_open, &mut r_tail_open);
+        s_choked.render(&mut l_tail_choked, &mut r_tail_choked);
+        let tail_rms = |buf: &[f32]| -> f32 {
+            let slice = &buf[3500..];
+            (slice.iter().map(|v| v * v).sum::<f32>() / slice.len() as f32).sqrt()
+        };
+        assert!(
+            tail_rms(&l_tail_open) > tail_rms(&l_tail_choked) * 3.0,
+            "closed hi-hat must choke open hi-hat tail (open={} vs choked={})",
+            tail_rms(&l_tail_open),
+            tail_rms(&l_tail_choked)
+        );
+
+        // Compile drum sample score timeline and confirm all events target MIDI channel 9.
+        let drum_doc = tacet_ir::ScoreDocument::sample_drum_kit_groove();
+        let tl = crate::scheduler::compile_score_timeline(&drum_doc, 0);
+        assert!(!tl.events.is_empty());
+        assert!(
+            tl.events.iter().all(|e| e.channel == 9),
+            "every event in sample_drum_kit_groove must route to GM percussion channel 9"
+        );
     }
 }

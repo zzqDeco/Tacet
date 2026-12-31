@@ -61,7 +61,7 @@ cycle_repeat = "Changer la barre de reprise (|: / :|)"
 toggle_volta_1 = "Basculer la 1re fois [1.]"
 toggle_volta_2 = "Basculer la 2e fois [2.]"
 toggle_lyrics = "Saisie des paroles en ligne"
-cycle_clef = "Changer la clé (Sol/Fa/Ut)"
+cycle_clef = "Changer la clé (Sol/Fa/Ut/Percussion/TAB)"
 add_staff_part = "Ajouter une portée / Grand système"
 remove_last_part = "Supprimer la dernière portée"
 switch_voice = "Changer de voix (V1 / V2)"
@@ -81,6 +81,7 @@ export_parts_pdf = "Exporter toutes les parties (PDF)…"
 notation_view_staff = "Affichage : Portée standard"
 notation_view_jianpu = "Affichage : Jianpu"
 notation_view_dual = "Affichage : Portée + Jianpu"
+notation_view_staff_tab = "Affichage : Portée + Tablature guitare"
 part_view_full = "Vue partie : Partition complète"
 part_view_prefix = "Vue partie"
 toggle_concert_pitch = "Sons réels (Concert Pitch)"
@@ -118,6 +119,8 @@ templates = "MODÈLES"
 template_autumn = "Étude Les Feuilles mortes"
 template_ode = "Ode à la joie"
 template_minuet = "Menuet en Sol (2 voix)"
+template_guitar_tab = "Romance espagnole (Tablature guitare)"
+template_drum_groove = "Groove Rock & Funk (Batterie)"
 untitled_composer = "Compositeur"
 
 parts = "PARTIES"
@@ -163,6 +166,8 @@ transpose_to_g = "Transposer en Sol majeur (1 dièse)"
 mid_clef_treble = "Changement de clé : Sol (mesure courante)"
 mid_clef_bass = "Changement de clé : Fa (mesure courante)"
 mid_clef_alto = "Changement de clé : Ut 3e (mesure courante)"
+mid_clef_percussion = "Changement de clé : Percussion / Batterie (mesure courante)"
+mid_clef_tab = "Changement de clé : Tablature guitare 6 cordes (mesure courante)"
 mid_time_3_4 = "Changement de mesure : 3/4 (mesure courante)"
 mid_time_6_8 = "Changement de mesure : 6/8 (mesure courante)"
 mid_time_4_4 = "Changement de mesure : 4/4 (mesure courante)"
@@ -175,6 +180,7 @@ lyric_v4 = "Éditer les paroles : Couplet 4"
 view_staff = "Vue notation : Portée classique"
 view_jianpu = "Vue notation : Jianpu (notation chiffrée)"
 view_dual = "Vue notation : Double vue Portée + Jianpu"
+view_staff_tab = "Vue notation : Double vue Portée + Tablature guitare"
 toggle_page_view = "Basculer l'aperçu page A4"
 toggle_source_view = "Basculer la vue source texte projetée"
 toggle_metronome = "Basculer le clic du métronome"
@@ -209,6 +215,8 @@ dyn_fp = "Nuance : Fortepiano (fp)"
 lily = "LilyPond relatif"
 jianpu = "Jianpu do mobile"
 fixed_do_wasm = "Do fixe numérique (WASM)"
+guitar_tab_wasm = "Tablature guitare (WASM)"
+drum_grid_wasm = "Grille batterie (WASM)"
 vim = "Vim pas-à-pas"
 theme_classic = "Gravure classique (Bravura)"
 theme_realbook = "Jazz Real Book (Petaluma)"
@@ -421,6 +429,8 @@ table = [
     ["[Cmaj7] / [Dm7]", "Chiffrages d'accords placés au-dessus du temps."],
     ["3{1_ 2_ 3_} et |: :|", "N-olets, barres de reprise et boîtes [1. / [2."],
     ["Do fixe WASM (fixed-do-wasm)", "Extension WebAssembly do fixe intégrée en bac à sable (1=C..7=B quelle que soit l'armure) ; ajoutez vos .wasm/.wat dans ~/Library/Application Support/Tacet/dialects/ et rechargez depuis le menu Saisie."],
+    ["Tablature guitare (guitar-tab-wasm)", "Dialecte 6 cordes avec jetons corde:case (1:0..6:24), accords reliés par '+' (6:0+5:2+4:2+3:1+2:0+1:0/2) et suffixes rythmiques (/1, /2, _, =, ., ~), compatible TAB seule et double vue Portée + TAB."],
+    ["Grille batterie (drum-grid-wasm)", "Dialecte percussion (canal MIDI 9) gérant les frappes simultanées avec '+' (bd+cr_, sn+hh_, oh_, rd_, ht=, mt=, lt=) et la synthèse batterie temps réel intégrée avec étouffement charleston."],
 ]
 code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
 
@@ -513,7 +523,7 @@ table = [
     ["⌘I", "Modifier titre, compositeur et tempo sur place"],
     ["⇧⌘M / ⇧⌘⌫", "Ajouter une mesure / Supprimer la dernière mesure"],
     ["⌥⇧⌘P / ⌥⇧⌘⌫", "Ajouter une portée (grand système) / Supprimer la dernière portée"],
-    ["⌃⌥C / ⌥V", "Changer la clé (Sol/Fa/Ut, ou clic sur la clé) / Voix 1–2"],
+    ["⌃⌥C / ⌥V", "Changer la clé (Sol/Fa/Ut/Percussion/TAB, ou clic sur la clé) / Voix 1–2"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "Tout sélectionner / Copier / Couper / Coller des mesures (Shift+clic / Shift+←→)"],
     ["⌘L", "Ouvrir / fermer le ruban de paroles (découpage auto CJK)"],
     ["⌃⌥R / ⌃⌥1 / ⌃⌥2", "Reprises / Boîte 1 / Boîte 2"],
@@ -557,5 +567,5 @@ table = [
 heading = "Palette de commandes, double vue, parties et MIDI (v0.5–v0.6)"
 paragraphs = [
     "Appuyez sur ⌘K (ou / sur la partition) pour ouvrir la palette de commandes : soufflets, pédale, lignes d'octave, ornements (trémolo, glissando), repères de répétition, anacrouse, D.C./D.S./Coda, paroles multi-couplets, instruments GM et transposition intelligente.",
-    "Appuyez sur ⌥⌘J pour alterner entre Portée, Jianpu et Double vue synchronisée, et ⌥⌘E pour basculer entre partition complète et parties séparées (pauses multi-mesures regroupées). Le menu Lecture gère les entrées/sorties MIDI et l'enregistrement (⌥⌘R).",
+    "Appuyez sur ⌥⌘J pour alterner entre Portée, Jianpu, Double vue Portée + Jianpu et Double vue Portée + Tablature guitare, et ⌥⌘E pour basculer entre partition complète et parties séparées (pauses multi-mesures regroupées). Le menu Lecture gère les entrées/sorties MIDI et l'enregistrement (⌥⌘R).",
 ]

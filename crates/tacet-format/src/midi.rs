@@ -186,8 +186,11 @@ pub fn export_midi(doc: &ScoreDocument) -> Vec<u8> {
     for (p_idx, part) in doc.parts.iter().enumerate() {
         let ch = part.effective_midi_channel(p_idx);
         let gm_program = part.effective_gm_program();
+        let is_percussion = ch == 9 || part.initial_clef == Clef::Percussion;
         let mut scheduled: Vec<(u32, u8, Vec<u8>)> = Vec::new();
-        scheduled.push((0, 0, vec![0xC0 | ch, gm_program]));
+        if !is_percussion {
+            scheduled.push((0, 0, vec![0xC0 | ch, gm_program]));
+        }
 
         let mut active_vel: u8 = 88;
         let mut measure_start_tick: u32 = 0;
@@ -231,8 +234,12 @@ pub fn export_midi(doc: &ScoreDocument) -> Vec<u8> {
                     }
 
                     for pitch in ev.kind.pitches() {
-                        let midi = (pitch.to_midi() as i32 + part.transposition_semitones as i32)
-                            .clamp(0, 127) as u8;
+                        let trans = if is_percussion {
+                            0
+                        } else {
+                            part.transposition_semitones as i32
+                        };
+                        let midi = (pitch.to_midi() as i32 + trans).clamp(0, 127) as u8;
                         if let Some(off_idx) = tied_note_offs.remove(&(v_idx, midi)) {
                             scheduled[off_idx].0 = end_t;
                         } else {
@@ -536,7 +543,9 @@ pub fn import_midi(bytes: &[u8]) -> Result<ScoreDocument, FormatError> {
         let mut sorted_pitches: Vec<u8> = trk.notes.iter().map(|n| n.midi).collect();
         sorted_pitches.sort_unstable();
         let median = sorted_pitches[sorted_pitches.len() / 2];
-        let clef = if median < 57 {
+        let clef = if trk.midi_channel == Some(9) {
+            Clef::Percussion
+        } else if median < 57 {
             Clef::Bass
         } else {
             Clef::Treble

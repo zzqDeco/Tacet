@@ -16,6 +16,12 @@ pub(super) struct PlacedNoteInfo {
     pub(super) base_denom: u32,
     pub(super) beat_bucket: u32,
     pub(super) stem_up: bool,
+    pub(super) force_stem_dir: Option<bool>,
+    pub(super) custom_stem_len: Option<f32>,
+    pub(super) center_stem_x: bool,
+    pub(super) stem_up_se_y: f32,
+    pub(super) stem_down_nw_y: f32,
+    pub(super) staff_bottom_y: f32,
     pub(super) tuplet: Option<(u8, u8)>,
     pub(super) has_fermata: bool,
     pub(super) tremolo_strokes: u8,
@@ -94,6 +100,10 @@ pub(super) fn draw_tuplet_markings(primitives: &mut Vec<DrawPrimitive>, notes: &
                         .fold(f32::MAX, f32::min);
                     (min_ink - 0.85).min(-0.85)
                 } else {
+                    let staff_bot = group
+                        .iter()
+                        .map(|n| n.staff_bottom_y)
+                        .fold(STAFF_HEIGHT_SP, f32::max);
                     let max_ink = group
                         .iter()
                         .map(|n| {
@@ -104,7 +114,7 @@ pub(super) fn draw_tuplet_markings(primitives: &mut Vec<DrawPrimitive>, notes: &
                             }
                         })
                         .fold(f32::MIN, f32::max);
-                    (max_ink + 0.85).max(STAFF_HEIGHT_SP + 0.95)
+                    (max_ink + 0.85).max(staff_bot + 0.95)
                 };
                 let tick_h = if stem_up { 0.45 } else { -0.45 };
 
@@ -187,17 +197,29 @@ pub(super) fn draw_stems_and_beams(
         }
 
         let n = &mut notes[i];
-        let stem_up = n.stem_up;
+        let stem_up = n.force_stem_dir.unwrap_or(n.stem_up);
+        n.stem_up = stem_up;
+        let stem_len = n.custom_stem_len.unwrap_or(3.5);
         let (stem_x, stem_start_y, stem_end_y) = if stem_up {
-            let sx = n.x + metrics.stem_up_se.0.min(n.head_w) - metrics.stem_thickness;
-            let sy_bot = n.bot_y - metrics.stem_up_se.1;
-            let sy_top = n.top_y - 3.5;
+            let sx = if n.center_stem_x {
+                n.x + n.head_w * 0.5 - metrics.stem_thickness * 0.5
+            } else if n.force_stem_dir == Some(true) && n.head_w > metrics.stem_up_se.0 + 0.05 {
+                n.x + n.head_w - metrics.stem_thickness
+            } else {
+                n.x + metrics.stem_up_se.0.min(n.head_w) - metrics.stem_thickness
+            };
+            let sy_bot = n.bot_y - n.stem_up_se_y;
+            let sy_top = n.top_y - stem_len;
             n.stem_tip_y = sy_top;
             (sx, sy_top, sy_bot)
         } else {
-            let sx = n.x + metrics.stem_down_nw.0;
-            let sy_top = n.top_y - metrics.stem_down_nw.1;
-            let sy_bot = n.bot_y + 3.5;
+            let sx = if n.center_stem_x {
+                n.x + n.head_w * 0.5 - metrics.stem_thickness * 0.5
+            } else {
+                n.x + metrics.stem_down_nw.0
+            };
+            let sy_top = n.top_y - n.stem_down_nw_y;
+            let sy_bot = n.bot_y + stem_len;
             n.stem_tip_y = sy_bot;
             (sx, sy_top, sy_bot)
         };
@@ -242,7 +264,9 @@ fn draw_beamed_group(
     voice_idx: usize,
 ) {
     let mean_pos: f32 = group.iter().map(|n| n.avg_pos).sum::<f32>() / (group.len() as f32);
-    let stem_up = if multi_voice {
+    let stem_up = if let Some(forced) = group.first().and_then(|n| n.force_stem_dir) {
+        forced
+    } else if multi_voice {
         voice_idx == 0
     } else {
         mean_pos < 4.0
@@ -251,7 +275,9 @@ fn draw_beamed_group(
     let stem_xs: Vec<f32> = group
         .iter()
         .map(|n| {
-            if stem_up {
+            if n.center_stem_x {
+                n.x + n.head_w * 0.5 - metrics.stem_thickness * 0.5
+            } else if stem_up {
                 n.x + metrics.stem_up_se.0.min(n.head_w) - metrics.stem_thickness
             } else {
                 n.x + metrics.stem_down_nw.0
@@ -265,16 +291,18 @@ fn draw_beamed_group(
         return;
     };
     let span_x = (last_x - first_x).max(0.1);
+    let first_len = first_note.custom_stem_len.unwrap_or(3.5);
+    let last_len = last_note.custom_stem_len.unwrap_or(3.5);
 
     let first_ref_y = if stem_up {
-        first_note.top_y - 3.5
+        first_note.top_y - first_len
     } else {
-        first_note.bot_y + 3.5
+        first_note.bot_y + first_len
     };
     let last_ref_y = if stem_up {
-        last_note.top_y - 3.5
+        last_note.top_y - last_len
     } else {
-        last_note.bot_y + 3.5
+        last_note.bot_y + last_len
     };
 
     let raw_slope = (last_ref_y - first_ref_y) / span_x;
@@ -284,13 +312,14 @@ fn draw_beamed_group(
 
     for (idx, n) in group.iter().enumerate() {
         let beam_y_at_x = y0 + slope * (stem_xs[idx] - first_x);
+        let min_clear = n.custom_stem_len.map(|l| l * 0.88).unwrap_or(2.6);
         if stem_up {
-            let max_y = n.top_y - 2.6;
+            let max_y = n.top_y - min_clear;
             if beam_y_at_x > max_y {
                 y0 -= beam_y_at_x - max_y;
             }
         } else {
-            let min_y = n.bot_y + 2.6;
+            let min_y = n.bot_y + min_clear;
             if beam_y_at_x < min_y {
                 y0 += min_y - beam_y_at_x;
             }
@@ -306,9 +335,9 @@ fn draw_beamed_group(
         n.stem_tip_y = beam_y;
         n.is_beamed = true;
         let (sy_top, sy_bot) = if stem_up {
-            (beam_y, n.bot_y - metrics.stem_up_se.1)
+            (beam_y, n.bot_y - n.stem_up_se_y)
         } else {
-            (n.top_y - metrics.stem_down_nw.1, beam_y)
+            (n.top_y - n.stem_down_nw_y, beam_y)
         };
         primitives.push(DrawPrimitive::Rect {
             rect_sp: RectSp::new(

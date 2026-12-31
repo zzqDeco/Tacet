@@ -46,7 +46,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
-             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg> [--view staff|jianpu|dual]\n  tacet --export-png <INPUT> <OUTPUT.png> [--view staff|jianpu|dual]\n  tacet --export-pdf <INPUT> <OUTPUT.pdf> [--view staff|jianpu|dual]\n  tacet --export-parts-pdf <INPUT> <OUT_DIR> [--view staff|jianpu|dual]\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav> [--synth <ADAPTER_ID[:TARGET]>]\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --generate-ico <OUT.ico>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --benchmark\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-png <INPUT> <OUTPUT.png> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-pdf <INPUT> <OUTPUT.pdf> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-parts-pdf <INPUT> <OUT_DIR> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav> [--synth <ADAPTER_ID[:TARGET]>]\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --generate-ico <OUT.ico>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --benchmark\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -60,7 +60,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
         if args[i] == "--view" {
             let val = args
                 .get(i + 1)
-                .context("--view requires one of: staff, jianpu, dual")?;
+                .context("--view requires one of: staff, jianpu, dual, staff-tab")?;
             cli_view = parse_cli_view_mode(val)?;
             i += 2;
             continue;
@@ -496,6 +496,8 @@ fn dump_visual_regression_suite(out_dir: &Path) -> Result<()> {
         ("autumn", ScoreDocument::sample_autumn_leaves_etude()),
         ("ode", ScoreDocument::sample_ode_to_joy()),
         ("minuet", ScoreDocument::sample_minuet_two_part()),
+        ("guitar-tab", ScoreDocument::sample_acoustic_guitar_tab()),
+        ("drum-groove", ScoreDocument::sample_drum_kit_groove()),
         ("torture", build_visual_torture_score()),
     ];
     for (name, doc) in &suite {
@@ -531,10 +533,12 @@ fn dump_visual_regression_suite(out_dir: &Path) -> Result<()> {
         fs::write(out_dir.join(format!("{name}.pdf")), pdf)?;
     }
     let ode = ScoreDocument::sample_ode_to_joy();
+    let autumn = ScoreDocument::sample_autumn_leaves_etude();
     let torture = build_visual_torture_score();
     for (suffix, doc, mode) in [
         ("ode-jianpu", &ode, NotationViewMode::Jianpu),
         ("ode-dual", &ode, NotationViewMode::Dual),
+        ("autumn-staff-tab", &autumn, NotationViewMode::StaffTab),
         ("torture-jianpu", &torture, NotationViewMode::Jianpu),
         ("torture-dual", &torture, NotationViewMode::Dual),
     ] {
@@ -571,7 +575,7 @@ fn dump_visual_regression_suite(out_dir: &Path) -> Result<()> {
         fs::write(out_dir.join(format!("{suffix}.pdf")), pdf)?;
     }
     println!(
-        "tacet {} visual-suite OK: 5 staff + 4 jianpu/dual scores audited (0 collisions) -> {}",
+        "tacet {} visual-suite OK: 7 staff/TAB/drum + 5 jianpu/dual/staff-tab scores audited (0 collisions) -> {}",
         env!("CARGO_PKG_VERSION"),
         out_dir.display()
     );
@@ -621,6 +625,8 @@ fn run_headless_smoke_test() -> Result<()> {
         ScoreDocument::sample_ode_to_joy(),
         ScoreDocument::sample_autumn_leaves_etude(),
         ScoreDocument::sample_minuet_two_part(),
+        ScoreDocument::sample_acoustic_guitar_tab(),
+        ScoreDocument::sample_drum_kit_groove(),
     ];
     for sample in &samples {
         let tacet_text = to_tacet_string(sample)?;
@@ -628,10 +634,22 @@ fn run_headless_smoke_test() -> Result<()> {
         if decoded.measure_count() != sample.measure_count() {
             bail!("measure count mismatch on .tacet round-trip");
         }
-        let abc_text = export_abc(sample);
-        let imported_abc = import_abc(&abc_text)?;
-        if imported_abc.measure_count() != sample.measure_count() {
-            bail!("measure count mismatch on ABC round-trip");
+        if !sample.parts[0].initial_clef.is_percussion() && !sample.parts[0].initial_clef.is_tab() {
+            let abc_text = export_abc(sample);
+            let imported_abc = import_abc(&abc_text)?;
+            if imported_abc.measure_count() != sample.measure_count() {
+                bail!("measure count mismatch on ABC round-trip");
+            }
+        }
+        let xml = export_musicxml(sample);
+        let decoded_xml = import_musicxml(&xml)?;
+        if decoded_xml.measure_count() != sample.measure_count() {
+            bail!("measure count mismatch on MusicXML round-trip");
+        }
+        let mid = export_midi(sample);
+        let decoded_mid = import_midi(&mid)?;
+        if decoded_mid.parts.is_empty() {
+            bail!("empty parts on MIDI round-trip");
         }
 
         // 2. SMuFL Engraving (both Bravura & Petaluma) + SVG + hit-testing + beat cursor
@@ -659,6 +677,17 @@ fn run_headless_smoke_test() -> Result<()> {
                 .cursor_for_global_quarter_beat(1.0)
                 .context("cursor interpolation failed")?;
         }
+    }
+    let staff_tab_eng = engrave_score_with_view(
+        &samples[1],
+        MusicFontTheme::Bravura,
+        92.0,
+        NotationViewMode::StaffTab,
+    );
+    if staff_tab_eng.systems.is_empty()
+        || !audit_engraved_score(&samples[1], &staff_tab_eng).is_empty()
+    {
+        bail!("Staff+TAB dual view smoke audit failed");
     }
 
     // 3. Pluggable Authoring Dialects: Lily-Relative downstream compensation + Jianpu + VimStep + Undo/Redo
@@ -704,7 +733,7 @@ fn run_headless_smoke_test() -> Result<()> {
     history.undo(&mut doc).context("undo vim tx")?;
     history.redo(&mut doc).context("redo vim tx")?;
 
-    // 4. Audio Engine (graceful headless fallback) + Built-in Piano DSP synthesis
+    // 4. Audio Engine (graceful headless fallback) + Built-in Piano & Ch-9 Drum DSP synthesis
     let mut piano = BuiltinPianoSynth::new(44_100);
     piano.note_on(60, 100, 0.2);
     let mut l = vec![0.0f32; 512];
@@ -713,6 +742,16 @@ fn run_headless_smoke_test() -> Result<()> {
     let peak = l.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
     if peak <= 0.01 {
         bail!("piano DSP produced silent audio");
+    }
+    let mut drum_synth = BuiltinPianoSynth::new(44_100);
+    drum_synth.note_on_ch(9, 36, 110, 0.25);
+    drum_synth.note_on_ch(9, 42, 95, 0.15);
+    let mut dl = vec![0.0f32; 512];
+    let mut dr = vec![0.0f32; 512];
+    drum_synth.render(&mut dl, &mut dr);
+    let drum_peak = dl.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+    if drum_peak <= 0.01 {
+        bail!("channel-9 drum kit DSP produced silent audio");
     }
     let engine = AudioEngine::new_headless();
     engine.preview_note(60);
@@ -753,7 +792,7 @@ fn run_headless_smoke_test() -> Result<()> {
     }
 
     println!(
-        "tacet {} smoke-test OK: 3 sample scores, .tacet/ABC/MusicXML/MXL/MIDI round-trips, Bravura+Petaluma SMuFL+SVG+PDF, lily-relative/jianpu/fixed-do-wasm/vim-step, Undo/Redo, WAV & piano DSP ({} peak={peak:.3})",
+        "tacet {} smoke-test OK: 5 sample scores (incl. Guitar TAB + Drum Kit), Staff+TAB dual, .tacet/ABC/MusicXML/MXL/MIDI round-trips, Bravura+Petaluma SMuFL+SVG+PDF, lily-relative/jianpu/fixed-do-wasm/vim-step, Undo/Redo, WAV & piano/drum DSP ({} peak={peak:.3} drum={drum_peak:.3})",
         env!("CARGO_PKG_VERSION"),
         engine.backend_label
     );
@@ -765,7 +804,8 @@ fn parse_cli_view_mode(raw: &str) -> Result<NotationViewMode> {
         "staff" => Ok(NotationViewMode::Staff),
         "jianpu" => Ok(NotationViewMode::Jianpu),
         "dual" => Ok(NotationViewMode::Dual),
-        other => bail!("unsupported --view '{other}' (expected staff, jianpu, or dual)"),
+        "staff-tab" | "tab-dual" => Ok(NotationViewMode::StaffTab),
+        other => bail!("unsupported --view '{other}' (expected staff, jianpu, dual, or staff-tab)"),
     }
 }
 
@@ -786,6 +826,14 @@ mod real_score_visual_tests {
         assert_eq!(
             parse_cli_view_mode("dual").unwrap(),
             tacet_engraving::NotationViewMode::Dual
+        );
+        assert_eq!(
+            parse_cli_view_mode("staff-tab").unwrap(),
+            tacet_engraving::NotationViewMode::StaffTab
+        );
+        assert_eq!(
+            parse_cli_view_mode("tab-dual").unwrap(),
+            tacet_engraving::NotationViewMode::StaffTab
         );
         assert!(parse_cli_view_mode("invalid").is_err());
 

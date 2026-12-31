@@ -61,7 +61,7 @@ cycle_repeat = "도돌이표 순환 전환 (|: / :|)"
 toggle_volta_1 = "1번 괄호 [1.] 전환"
 toggle_volta_2 = "2번 괄호 [2.] 전환"
 toggle_lyrics = "인라인 가사 입력"
-cycle_clef = "음자리표 전환 (높/낮/가온)"
+cycle_clef = "음자리표 전환 (높/낮/가온/타악기/TAB)"
 add_staff_part = "보표 / 대보표 추가"
 remove_last_part = "마지막 보표 삭제"
 switch_voice = "보표 내 성부 전환 (V1 / V2)"
@@ -81,6 +81,7 @@ export_parts_pdf = "모든 파트보 내보내기 (PDF)…"
 notation_view_staff = "악보 보기: 오선보"
 notation_view_jianpu = "악보 보기: 숫자보 (간보)"
 notation_view_dual = "악보 보기: 오선보 + 숫자보"
+notation_view_staff_tab = "악보 보기: 오선보 + 기타 TAB"
 part_view_full = "파트 보기: 총보"
 part_view_prefix = "파트 보기"
 toggle_concert_pitch = "실음 총보 보기 (Concert Pitch)"
@@ -118,6 +119,8 @@ templates = "템플릿"
 template_autumn = "가을 낙엽 에튀드 (Autumn Leaves)"
 template_ode = "환희의 송가 (Ode to Joy)"
 template_minuet = "사장조 미뉴에트 (2성부)"
+template_guitar_tab = "스패니시 로망스 (기타 TAB 악보)"
+template_drum_groove = "스튜디오 록 & 펑크 드럼 그루브 (타악기)"
 untitled_composer = "작곡가"
 
 parts = "파트"
@@ -163,6 +166,8 @@ transpose_to_g = "악보를 G 장조(♯1)로 조옮김"
 mid_clef_treble = "중간 음자리표 변경: 높은음자리표 (현재 마디)"
 mid_clef_bass = "중간 음자리표 변경: 낮은음자리표 (현재 마디)"
 mid_clef_alto = "중간 음자리표 변경: 가온음자리표 (현재 마디)"
+mid_clef_percussion = "중간 음자리표 변경: 타악기 / 드럼 음자리표 (현재 마디)"
+mid_clef_tab = "중간 음자리표 변경: 6현 기타 TAB (현재 마디)"
 mid_time_3_4 = "중간 박자 변경: 3/4 (현재 마디)"
 mid_time_6_8 = "중간 박자 변경: 6/8 (현재 마디)"
 mid_time_4_4 = "중간 박자 변경: 4/4 (현재 마디)"
@@ -175,6 +180,7 @@ lyric_v4 = "가사 편집: 4절"
 view_staff = "기보 보기: 오선보"
 view_jianpu = "기보 보기: 숫자보 (간보)"
 view_dual = "기보 보기: 오선보 + 간보 동기화 듀얼"
+view_staff_tab = "기보 보기: 오선보 + 기타 TAB 동기화 듀얼"
 toggle_page_view = "A4 인쇄 페이지 보기 전환"
 toggle_source_view = "투영 텍스트 소스 보기 전환"
 toggle_metronome = "메트로놈 클릭 전환"
@@ -209,6 +215,8 @@ dyn_fp = "셈여림: 포르테피아노 (fp)"
 lily = "LilyPond 상대 음고"
 jianpu = "이동도 숫자보"
 fixed_do_wasm = "고정도 숫자보 (WASM)"
+guitar_tab_wasm = "기타 TAB (WASM)"
+drum_grid_wasm = "드럼 킷 그리드 (WASM)"
 vim = "Vim 스텝"
 theme_classic = "클래식 정서 (Bravura)"
 theme_realbook = "재즈 필사체 (Petaluma)"
@@ -421,6 +429,8 @@ table = [
     ["[Cmaj7] / [Dm7]", "해당 박 위에 부착되는 코드 기호."],
     ["3{1_ 2_ 3_} 및 |: :|", "연음표, 도돌이표, [1. / [2. 괄호."],
     ["고정도 WASM (fixed-do-wasm)", "내장 샌드박스 WebAssembly 고정도 플러그인(조표와 무관하게 1=C..7=B). 사용자 .wasm/.wat 파일은 ~/Library/Application Support/Tacet/dialects/에 넣어 메뉴에서 다시 불러올 수 있습니다."],
+    ["기타 TAB (guitar-tab-wasm)", "6현 기타 타브 방언: 줄:프렛 표기(1:0..6:24), '+' 연결 화음(6:0+5:2+4:2+3:1+2:0+1:0/2), 리듬 접미사(/1, /2, _, =, ., ~)를 지원하며 단독 TAB 보표와 오선보 + TAB 동기화 보기 모두에서 동작합니다."],
+    ["드럼 킷 그리드 (drum-grid-wasm)", "채널 9 타악기 보표 전용 방언: '+' 동시 타격(bd+cr_, sn+hh_, oh_, rd_, ht=, mt=, lt=)과 하이햇 초크가 구현된 내장 실시간 드럼 신스를 지원합니다."],
 ]
 code_example = "1=C (4/4):  [C] 3 3 4 5   |   [G] 5 4 3 2   |   [Am] 1 1 2 3   |   [G] 3. 2_ 2 -"
 
@@ -513,7 +523,7 @@ table = [
     ["⌘I", "제목, 작곡가, 템포 인라인 편집"],
     ["⇧⌘M / ⇧⌘⌫", "끝에 빈 마디 추가 / 마지막 마디 삭제"],
     ["⌥⇧⌘P / ⌥⇧⌘⌫", "큰보표 파트 추가 / 마지막 파트 삭제"],
-    ["⌃⌥C / ⌥V", "음자리표 순환(높은/낮은/가온, 클릭 가능) / 성부 1–2 전환"],
+    ["⌃⌥C / ⌥V", "음자리표 순환(높은/낮은/가온/타악기/TAB, 클릭 가능) / 성부 1–2 전환"],
     ["⌘A / ⌘C / ⌘X / ⌘V", "전체 선택 / 복사 / 잘라내기 / 붙여넣기 (Shift+클릭 / Shift+←→)"],
     ["⌘L", "인라인 가사 입력줄 열기 / 닫기 (CJK 글자 자동 정렬)"],
     ["⌃⌥R / ⌃⌥1 / ⌃⌥2", "도돌이표 순환 / 1번 괄호 / 2번 괄호"],
@@ -557,5 +567,5 @@ table = [
 heading = "명령 팔레트, 이중 보기, 파트보 및 MIDI 입출력 (v0.5–v0.6)"
 paragraphs = [
     "⌘K(또는 캔버스에서 /)로 명령 팔레트를 열어 크레센도/디미누엔도, 페달, 옥타브 기호, 꾸밈음(트레몰로·글리산도 포함), 리허설 마크, 못갖춘마디, D.C./D.S./Coda, 다절 가사, GM 악기 및 스마트 조옮김을 빠르게 실행할 수 있습니다.",
-    "⌥⌘J로 오선보·숫자보(간보)·동시 보기를 전환하고, ⌥⌘E로 총보와 개별 파트보(연속 쉼표 자동 병합)를 전환합니다. 재생 메뉴에서 MIDI 입력, 가상/하드웨어 MIDI 출력 및 실시간 녹음(⌥⌘R)을 설정할 수 있습니다.",
+    "⌥⌘J로 오선보·숫자보(간보)·오선보+간보·오선보+기타 TAB 동시 보기를 전환하고, ⌥⌘E로 총보와 개별 파트보(연속 쉼표 자동 병합)를 전환합니다. 재생 메뉴에서 MIDI 입력, 가상/하드웨어 MIDI 출력 및 실시간 녹음(⌥⌘R)을 설정할 수 있습니다.",
 ]

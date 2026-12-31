@@ -637,7 +637,8 @@ impl TextDialect for LilyRelativeDialect {
 fn default_seed_pitch(clef: Clef) -> Pitch {
     match clef {
         Clef::Treble | Clef::Alto => Pitch::new(DiatonicStep::C, 0, 4),
-        Clef::Bass => Pitch::new(DiatonicStep::C, 0, 3),
+        Clef::Bass | Clef::Tab => Pitch::new(DiatonicStep::C, 0, 3),
+        Clef::Percussion => Pitch::new(DiatonicStep::C, 0, 2),
     }
 }
 

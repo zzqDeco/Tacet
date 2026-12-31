@@ -15,7 +15,8 @@ use tacet_ir::{
 };
 
 use crate::fonts::{
-    digit_optical_center_ratio, measure_embedded_text_advance_sp, smufl_glyph_bbox,
+    digit_optical_center_ratio, measure_embedded_text_advance_sp, measure_embedded_text_bbox_sp,
+    smufl_glyph_bbox,
 };
 use crate::layout::estimate_text_width_sp;
 use crate::pagination::EngravedPage;
@@ -114,7 +115,18 @@ where
 fn is_notehead_glyph(g: Glyph) -> bool {
     matches!(
         g,
-        Glyph::NoteheadBlack | Glyph::NoteheadHalf | Glyph::NoteheadWhole
+        Glyph::NoteheadBlack
+            | Glyph::NoteheadHalf
+            | Glyph::NoteheadWhole
+            | Glyph::NoteheadXBlack
+            | Glyph::NoteheadXHalf
+            | Glyph::NoteheadXWhole
+            | Glyph::NoteheadCircleX
+            | Glyph::NoteheadCircleXHalf
+            | Glyph::NoteheadCircleXWhole
+            | Glyph::NoteheadDiamondBlack
+            | Glyph::NoteheadDiamondHalf
+            | Glyph::NoteheadDiamondWhole
     )
 }
 
@@ -144,7 +156,14 @@ fn is_tuplet_glyph(g: Glyph) -> bool {
 }
 
 fn is_clef_glyph(g: Glyph) -> bool {
-    matches!(g, Glyph::GClef | Glyph::FClef | Glyph::CClef)
+    matches!(
+        g,
+        Glyph::GClef
+            | Glyph::FClef
+            | Glyph::CClef
+            | Glyph::UnpitchedPercussionClef1
+            | Glyph::_6StringTabClef
+    )
 }
 
 /// Audits every system of `score` against strict geometric containment, non-collision,
@@ -177,12 +196,13 @@ where
         let mut pedal_label_boxes: Vec<RectSp> = Vec::new();
         let mut horizontal_ink_lines: Vec<RectSp> = Vec::new();
 
-        // Collect top staff Y per part in this system.
-        let mut part_staff_tops: HashMap<usize, f32> = HashMap::new();
+        // Collect top staff Y and height per part in this system.
+        let mut part_staff_bands: HashMap<usize, (f32, f32)> = HashMap::new();
         for f in &sys.measure_frames {
-            part_staff_tops
+            let sh = if f.clef.is_tab() { 6.75 } else { 4.0 };
+            part_staff_bands
                 .entry(f.part_idx)
-                .or_insert(f.staff_top_y_sp);
+                .or_insert((f.staff_top_y_sp, sh));
         }
 
         for prim in &sys.primitives {
@@ -208,8 +228,10 @@ where
 
             match prim {
                 DrawPrimitive::Rect { role, rect_sp, .. } => {
-                    if *role == ColorRole::StaffLine && rect_sp.w > 4.0 {
-                        staff_line_ys.push(rect_sp.y + rect_sp.h * 0.5);
+                    if *role == ColorRole::StaffLine {
+                        if rect_sp.w > 2.3 {
+                            staff_line_ys.push(rect_sp.y + rect_sp.h * 0.5);
+                        }
                         ink_boxes.push(("staff_line", bb));
                     } else if *role == ColorRole::Ink && rect_sp.w < 0.35 && rect_sp.h > 1.5 {
                         // Stem or barline (ignore horizontal volta brackets which sit above staff).
@@ -317,12 +339,12 @@ where
             }
         }
 
-        // 4. FermataAbove must float strictly outside every 5-line staff band `[sy, sy + 4.0]`
-        //    (when five-line staves exist) and never collide with stems/noteheads.
+        // 4. FermataAbove must float strictly outside every 5-line / 6-line staff band `[sy, sy + sh]`
+        //    and never collide with stems/noteheads.
         for fbb in &fermata_boxes {
             if !staff_line_ys.is_empty() {
-                for &sy in part_staff_tops.values() {
-                    if fbb.y + fbb.h > sy + 0.05 && fbb.y < sy + 4.0 {
+                for &(sy, sh) in part_staff_bands.values() {
+                    if fbb.y + fbb.h > sy + 0.05 && fbb.y < sy + sh {
                         violations.push(VisualViolation {
                             system_idx: sys.system_idx,
                             kind: "fermata_inside_staff",
@@ -331,7 +353,7 @@ where
                                 fbb.y,
                                 fbb.y + fbb.h,
                                 sy,
-                                sy + 4.0
+                                sy + sh
                             ),
                         });
                     }
@@ -415,6 +437,13 @@ where
                             Clef::Treble => Glyph::GClef,
                             Clef::Bass => Glyph::FClef,
                             Clef::Alto => Glyph::CClef,
+                            Clef::Percussion => Glyph::UnpitchedPercussionClef1,
+                            Clef::Tab => Glyph::_6StringTabClef,
+                        };
+                        let max_clef_dy = if frame.clef.is_tab() || expected_clef.is_tab() {
+                            7.2
+                        } else {
+                            4.5
                         };
                         let found = sys.primitives.iter().any(|pr| {
                             matches!(
@@ -423,7 +452,7 @@ where
                                     if *glyph == expected_glyph
                                         && pos_sp.x >= frame.bounds_sp.x - 0.2
                                         && pos_sp.x <= frame.bounds_sp.x + frame.bounds_sp.w
-                                        && (pos_sp.y - frame.staff_top_y_sp).abs() <= 4.5
+                                        && (pos_sp.y - frame.staff_top_y_sp).abs() <= max_clef_dy
                             )
                         });
                         if !found {
@@ -520,18 +549,23 @@ pub fn audit_typographic_aesthetics(
                     role: ColorRole::StaffLine,
                     rect_sp,
                     ..
-                } if rect_sp.w > 4.0
+                } if rect_sp.w > 2.3
             )
         });
         if has_five_line_staves {
-            // Staff-mode quantitative typographic aesthetics invariants:
-            // 1. Staff line uniform 1.0 sp vertical spacing per 5-line staff band;
-            // 2. Intra-band lyric baseline zero-jitter (`<= 0.03 sp`);
-            // 3. Notehead-to-barline horizontal clearance (`>= 0.18 sp`).
-            let mut staff_ys: Vec<f32> = Vec::new();
+            // Staff & 6-String TAB quantitative typographic aesthetics invariants:
+            // 1. 5-line staff uniform 1.00 sp vertical spacing & 6-line TAB uniform 1.35 sp spacing;
+            // 2. TAB fret numeral optical vertical centering on string lines (`<= 0.035 sp`);
+            // 3. Intra-band lyric baseline zero-jitter (`<= 0.03 sp`);
+            // 4. Notehead-to-barline horizontal clearance (`>= 0.18 sp`).
+            let mut staff_line_cov: Vec<(f32, f32)> = Vec::new(); // (y, width)
+            let mut staff_min_x = f32::MAX;
+            let mut staff_max_x = f32::MIN;
             let mut lyric_ys: Vec<f32> = Vec::new();
-            let mut barline_xs: Vec<(f32, f32, f32)> = Vec::new(); // (x_left, x_right, y_top..y_bot)
+            let mut barline_xs: Vec<(f32, f32, f32)> = Vec::new();
             let mut notehead_bbs: Vec<RectSp> = Vec::new();
+            let mut tab_fret_labels: Vec<(PointSp, String, f32)> = Vec::new();
+            let mut tab_clef_ys: Vec<f32> = Vec::new();
 
             for prim in &sys.primitives {
                 match prim {
@@ -539,8 +573,18 @@ pub fn audit_typographic_aesthetics(
                         role: ColorRole::StaffLine,
                         rect_sp,
                         ..
-                    } if rect_sp.w > 4.0 => {
-                        staff_ys.push(rect_sp.y + rect_sp.h * 0.5);
+                    } if rect_sp.h <= 0.25 => {
+                        staff_min_x = staff_min_x.min(rect_sp.x);
+                        staff_max_x = staff_max_x.max(rect_sp.x + rect_sp.w);
+                        let y = rect_sp.y + rect_sp.h * 0.5;
+                        if let Some(entry) = staff_line_cov
+                            .iter_mut()
+                            .find(|(ey, _)| (*ey - y).abs() <= 0.04)
+                        {
+                            entry.1 += rect_sp.w;
+                        } else {
+                            staff_line_cov.push((y, rect_sp.w));
+                        }
                     }
                     DrawPrimitive::Rect {
                         role: ColorRole::Ink,
@@ -555,6 +599,23 @@ pub fn audit_typographic_aesthetics(
                         ..
                     } => {
                         lyric_ys.push(pos_sp.y);
+                    }
+                    DrawPrimitive::TextLabel {
+                        pos_sp,
+                        text,
+                        size_sp,
+                        bold: true,
+                        italic: false,
+                        role: ColorRole::Ink,
+                    } if !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()) => {
+                        tab_fret_labels.push((*pos_sp, text.clone(), *size_sp));
+                    }
+                    DrawPrimitive::SmuflGlyph {
+                        glyph: Glyph::_6StringTabClef,
+                        pos_sp,
+                        ..
+                    } => {
+                        tab_clef_ys.push(pos_sp.y);
                     }
                     DrawPrimitive::SmuflGlyph {
                         glyph,
@@ -573,20 +634,43 @@ pub fn audit_typographic_aesthetics(
                 }
             }
 
-            // 1. Group horizontal staff lines into 5-line staves and verify 1.00 sp ± 0.03 sp spacing.
-            staff_ys.sort_by(|a, b| a.total_cmp(b));
-            let mut unique_staff_ys: Vec<f32> = Vec::new();
-            for y in staff_ys {
-                if unique_staff_ys
-                    .last()
-                    .is_none_or(|&prev| (y - prev).abs() > 0.05)
-                {
-                    unique_staff_ys.push(y);
-                }
-            }
+            // 1. Keep only real staff/TAB lines (total horizontal coverage > 45% of actual system
+            //    staff span, excluding short ledger lines even on short final systems) and verify
+            //    1.00 sp ± 0.03 sp for 5-line staves and 1.35 sp ± 0.03 sp for 6-string TAB staves.
+            let actual_span = (staff_max_x - staff_min_x).max(0.0);
+            let min_staff_cov = (actual_span * 0.45).max(8.0);
+            let mut unique_staff_ys: Vec<f32> = staff_line_cov
+                .into_iter()
+                .filter_map(|(y, cov)| (cov > min_staff_cov).then_some(y))
+                .collect();
+            unique_staff_ys.sort_by(|a, b| a.total_cmp(b));
+            let mut tab_bands: Vec<Vec<f32>> = Vec::new();
             let mut band: Vec<f32> = Vec::new();
-            let check_band = |b: &[f32], violations: &mut Vec<VisualViolation>| {
-                if b.len() == 5 {
+            let check_band = |b: &[f32],
+                              violations: &mut Vec<VisualViolation>,
+                              tab_bands: &mut Vec<Vec<f32>>| {
+                let is_tab_band = !b.is_empty()
+                    && tab_clef_ys
+                        .iter()
+                        .any(|&ty| ty >= b[0] - 0.6 && ty <= *b.last().unwrap() + 0.6);
+                if is_tab_band {
+                    if b.len() == 6 {
+                        for w in b.windows(2) {
+                            let gap = w[1] - w[0];
+                            if (gap - 1.35).abs() > 0.03 {
+                                violations.push(VisualViolation {
+                                    system_idx: sys.system_idx,
+                                    kind: "tab_string_spacing_irregular",
+                                    detail: format!(
+                                        "adjacent TAB string lines at y={:.3}..{:.3} have gap {gap:.3}sp (expected 1.35sp)",
+                                        w[0], w[1]
+                                    ),
+                                });
+                            }
+                        }
+                        tab_bands.push(b.to_vec());
+                    }
+                } else if b.len() >= 5 {
                     for w in b.windows(2) {
                         let gap = w[1] - w[0];
                         if (gap - 1.0).abs() > 0.03 {
@@ -603,13 +687,41 @@ pub fn audit_typographic_aesthetics(
                 }
             };
             for y in unique_staff_ys {
-                if band.last().is_some_and(|&prev| y - prev > 1.5) {
-                    check_band(&band, &mut violations);
+                if band.last().is_some_and(|&prev| y - prev > 1.6) {
+                    check_band(&band, &mut violations, &mut tab_bands);
                     band.clear();
                 }
                 band.push(y);
             }
-            check_band(&band, &mut violations);
+            check_band(&band, &mut violations, &mut tab_bands);
+
+            // 1b. Verify every TAB fret numeral is optically centered vertically on its string line.
+            for (pos_sp, text, size_sp) in &tab_fret_labels {
+                let bb = measure_embedded_text_bbox_sp(text, *pos_sp, *size_sp, true, false);
+                let cy = bb.y + bb.h * 0.5;
+                for tb in &tab_bands {
+                    let top = tb[0];
+                    let bot = tb[tb.len() - 1];
+                    if cy >= top - 0.5 && cy <= bot + 0.5 {
+                        let nearest = tb
+                            .iter()
+                            .copied()
+                            .min_by(|a, b| (a - cy).abs().total_cmp(&(b - cy).abs()))
+                            .unwrap_or(top);
+                        let err = (cy - nearest).abs();
+                        if err > 0.035 {
+                            violations.push(VisualViolation {
+                                system_idx: sys.system_idx,
+                                kind: "tab_fret_off_string_center",
+                                detail: format!(
+                                    "TAB fret '{text}' optical center y={cy:.3} drifts {err:.3}sp from string line y={nearest:.3}"
+                                ),
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
 
             // 2. Lyric baseline zero-jitter within each vertical verse band (`|dy| < 0.85 sp`).
             lyric_ys.sort_by(|a, b| a.total_cmp(b));

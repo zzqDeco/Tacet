@@ -62,6 +62,15 @@ impl TacetStudio {
                     MenuItem::action(b.sidebar.template_autumn.as_str(), OpenTemplateAutumnAction),
                     MenuItem::action(b.sidebar.template_ode.as_str(), OpenTemplateOdeAction),
                     MenuItem::action(b.sidebar.template_minuet.as_str(), OpenTemplateMinuetAction),
+                    MenuItem::separator(),
+                    MenuItem::action(
+                        b.sidebar.template_guitar_tab.as_str(),
+                        OpenTemplateGuitarTabAction,
+                    ),
+                    MenuItem::action(
+                        b.sidebar.template_drum_groove.as_str(),
+                        OpenTemplateDrumGrooveAction,
+                    ),
                 ])),
                 MenuItem::action(b.actions.open_file.as_str(), OpenFileAction),
                 MenuItem::action(b.workbench.open_folder.as_str(), OpenFolderAction),
@@ -233,6 +242,9 @@ impl TacetStudio {
                         }
                         tacet_engraving::NotationViewMode::Dual => {
                             b.actions.notation_view_dual.as_str()
+                        }
+                        tacet_engraving::NotationViewMode::StaffTab => {
+                            b.actions.notation_view_staff_tab.as_str()
                         }
                     },
                     CycleNotationViewAction,

@@ -638,4 +638,78 @@ K:G
             "Grand Staff LH channel 1 must receive CC64=127 in exported MIDI"
         );
     }
+
+    #[test]
+    fn guitar_tab_and_drum_kit_roundtrip_tacet_musicxml_and_midi() {
+        use tacet_ir::{Clef, FretPosition};
+
+        let tab_doc = ScoreDocument::sample_acoustic_guitar_tab();
+        let drum_doc = ScoreDocument::sample_drum_kit_groove();
+
+        // 1. Canonical `.tacet` lossless round-trip (clefs + explicit string:fret metadata).
+        for sample in [&tab_doc, &drum_doc] {
+            let txt = to_tacet_string(sample).expect("serialize .tacet");
+            let rt = from_tacet_str(&txt).expect("deserialize .tacet");
+            assert_scores_equivalent(sample, &rt);
+        }
+        let tab_txt = to_tacet_string(&tab_doc).unwrap();
+        assert!(tab_txt.contains(r#"clef = "tab""#));
+        assert!(tab_txt.contains(":6:0") && tab_txt.contains(":1:7"));
+        let drum_txt = to_tacet_string(&drum_doc).unwrap();
+        assert!(drum_txt.contains(r#"clef = "percussion""#));
+
+        // 2. MusicXML 4.0 round-trip: TAB `<sign>TAB</sign>`, `<staff-lines>6</staff-lines>`, `<technical><string><fret>`.
+        let tab_xml = export_musicxml(&tab_doc);
+        assert!(tab_xml.contains("<sign>TAB</sign>"));
+        assert!(tab_xml.contains("<staff-lines>6</staff-lines>"));
+        assert!(tab_xml.contains("<technical><string>1</string><fret>12</fret></technical>"));
+        let tab_rt = import_musicxml(&tab_xml).expect("import TAB MusicXML");
+        assert_eq!(tab_rt.parts[0].initial_clef, Clef::Tab);
+        assert_eq!(tab_rt.measure_count(), 8);
+        let m3_ev4 = tab_rt.parts[0].measures[3].voices[0].events[4];
+        match &tab_rt.events[m3_ev4].kind {
+            tacet_ir::EventKind::Note(n) => {
+                assert_eq!(n.fretted, Some(FretPosition::new(1, 12)));
+                assert_eq!(n.pitch.to_midi(), 76);
+            }
+            other => panic!("expected fretted note 1:12 after MusicXML roundtrip, got {other:?}"),
+        }
+
+        // 3. MusicXML 4.0 round-trip: Percussion `<sign>percussion</sign>`, `<unpitched>`, `<notehead>x/circle-x</notehead>`, `<midi-channel>10</midi-channel>`.
+        let drum_xml = export_musicxml(&drum_doc);
+        assert!(drum_xml.contains("<sign>percussion</sign>"));
+        assert!(drum_xml.contains("<midi-channel>10</midi-channel>"));
+        assert!(drum_xml.contains("<unpitched>"));
+        assert!(drum_xml.contains("<notehead>x</notehead>"));
+        assert!(drum_xml.contains("<notehead>circle-x</notehead>"));
+        let drum_rt = import_musicxml(&drum_xml).expect("import Percussion MusicXML");
+        assert_eq!(drum_rt.parts[0].initial_clef, Clef::Percussion);
+        assert_eq!(drum_rt.parts[0].effective_midi_channel(0), 9);
+        assert_eq!(drum_rt.measure_count(), 8);
+        // Verify Open Hi-Hat (`oh`, MIDI 46) survives `<unpitched>G5 + circle-x` round-trip!
+        let m1_last = *drum_rt.parts[0].measures[1].voices[0]
+            .events
+            .last()
+            .unwrap();
+        assert_eq!(
+            drum_rt.events[m1_last]
+                .kind
+                .primary_pitch()
+                .map(|p| p.to_midi()),
+            Some(46),
+            "open hi-hat (MIDI 46) must round-trip via <unpitched> + <notehead>circle-x</notehead>"
+        );
+
+        // 4. Standard MIDI export + re-import detects channel 9 as `Clef::Percussion`.
+        let drum_mid = export_midi(&drum_doc);
+        assert!(
+            drum_mid
+                .windows(3)
+                .any(|w| w == [0x99, 36, 88] || w[0] == 0x99),
+            "exported drum MIDI must emit note-on messages on channel 9 (0x99)"
+        );
+        let drum_mid_rt = import_midi(&drum_mid).expect("re-import drum MIDI");
+        assert_eq!(drum_mid_rt.parts[0].initial_clef, Clef::Percussion);
+        assert_eq!(drum_mid_rt.parts[0].midi_channel, Some(9));
+    }
 }

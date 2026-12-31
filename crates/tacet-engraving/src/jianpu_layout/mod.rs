@@ -13,8 +13,8 @@ use tacet_ir::{duration_to_quarters, MusicalDuration, NavigationMark, ScoreDocum
 
 use crate::layout::{
     build_ensemble_bracket, build_grand_staff_brace, engrave_score_with_dual_jianpu,
-    engrave_score_with_mm_rests, estimate_text_width_sp, primitive_y_extents,
-    resolve_measure_beat_x, shift_primitive_y, shift_rect_y, MeasureXLayout,
+    engrave_score_with_dual_tab, engrave_score_with_mm_rests, estimate_text_width_sp,
+    primitive_y_extents, resolve_measure_beat_x, shift_primitive_y, shift_rect_y, MeasureXLayout,
 };
 use crate::types::{
     BeatAnchorSp, ColorRole, DrawPrimitive, EngraveOptions, EngravedScore, EngravedSystem,
@@ -43,6 +43,7 @@ pub fn engrave_score_with_options(
         ),
         NotationViewMode::Jianpu => engrave_jianpu_score(doc, font_theme, viewport_width_sp),
         NotationViewMode::Dual => engrave_dual_score(doc, font_theme, viewport_width_sp),
+        NotationViewMode::StaffTab => engrave_staff_tab_score(doc, font_theme, viewport_width_sp),
     }
 }
 
@@ -152,6 +153,16 @@ pub fn engrave_dual_score(
     viewport_width_sp: f32,
 ) -> EngravedScore {
     engrave_score_with_dual_jianpu(doc, font_theme, viewport_width_sp)
+}
+
+/// Synchronized 5-Line Staff + 6-String Guitar TAB Dual View: every pitched 5-line part displays
+/// a notehead-aligned 6-line Guitar TAB strip directly underneath sharing unified `BeatAnchorSp`s.
+pub fn engrave_staff_tab_score(
+    doc: &ScoreDocument,
+    font_theme: MusicFontTheme,
+    viewport_width_sp: f32,
+) -> EngravedScore {
+    engrave_score_with_dual_tab(doc, font_theme, viewport_width_sp)
 }
 
 /// Discovers all active `(part_idx, voice_idx)` rows needed for `part_idx` across `measure_range`.
