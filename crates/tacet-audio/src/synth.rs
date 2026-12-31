@@ -15,11 +15,36 @@ const MAX_VOICES: usize = 48;
 const SOUNDBOARD_LEN_L: usize = 1597;
 const SOUNDBOARD_LEN_R: usize = 2111;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum VoiceTimbre {
+    #[default]
+    Piano,
+    NylonGuitar,
+    SteelGuitar,
+    CleanElectricGuitar,
+    OverdriveGuitar,
+    ElectricBass,
+}
+
+impl VoiceTimbre {
+    const fn from_gm_program(program: u8) -> Self {
+        match program {
+            24 => Self::NylonGuitar,
+            25 => Self::SteelGuitar,
+            26..=28 => Self::CleanElectricGuitar,
+            29..=31 => Self::OverdriveGuitar,
+            32..=39 => Self::ElectricBass,
+            _ => Self::Piano,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PianoVoice {
     active: bool,
     channel: u8,
     midi: u8,
+    timbre: VoiceTimbre,
     base_freq: f32,
     velocity_norm: f32,
     velocity_gain: f32,
@@ -38,8 +63,11 @@ struct PianoVoice {
     glide_duration_sec: f32,
     palm_muted: bool,
     harmonic_pure: bool,
+    vibrato: bool,
     phases: [f32; 8],
     unison_phases: [f32; 2],
+    cab_lp1: f32,
+    cab_lp2: f32,
     hammer_rng: u32,
     declick_offset: f32,
     last_mono_out: f32,
@@ -51,6 +79,7 @@ impl Default for PianoVoice {
             active: false,
             channel: 0,
             midi: 60,
+            timbre: VoiceTimbre::Piano,
             base_freq: 261.63,
             velocity_norm: 0.7,
             velocity_gain: 0.0,
@@ -67,8 +96,11 @@ impl Default for PianoVoice {
             glide_duration_sec: 0.1,
             palm_muted: false,
             harmonic_pure: false,
+            vibrato: false,
             phases: [0.0; 8],
             unison_phases: [0.0; 2],
+            cab_lp1: 0.0,
+            cab_lp2: 0.0,
             hammer_rng: 1,
             declick_offset: 0.0,
             last_mono_out: 0.0,
@@ -238,6 +270,9 @@ pub struct BuiltinPianoSynth {
     sample_rate: f32,
     voices: [PianoVoice; MAX_VOICES],
     pedal_down: [bool; 16],
+    program_per_ch: [u8; 16],
+    ch_volume: [u8; 16],
+    ch_pan: [u8; 16],
     sb_buf_l: [f32; SOUNDBOARD_LEN_L],
     sb_buf_r: [f32; SOUNDBOARD_LEN_R],
     sb_idx_l: usize,
@@ -252,6 +287,9 @@ impl BuiltinPianoSynth {
             sample_rate: sample_rate.max(8_000) as f32,
             voices: [PianoVoice::default(); MAX_VOICES],
             pedal_down: [false; 16],
+            program_per_ch: [0; 16],
+            ch_volume: [100; 16],
+            ch_pan: [64; 16],
             sb_buf_l: [0.0; SOUNDBOARD_LEN_L],
             sb_buf_r: [0.0; SOUNDBOARD_LEN_R],
             sb_idx_l: 0,
@@ -259,6 +297,10 @@ impl BuiltinPianoSynth {
             sb_lp_l: 0.0,
             sb_lp_r: 0.0,
         }
+    }
+
+    pub fn program_change(&mut self, channel: u8, program: u8) {
+        self.program_per_ch[channel.min(15) as usize] = program.min(127);
     }
 
     pub fn note_on(&mut self, midi: u8, velocity: u8, duration_sec: f32) {
@@ -276,6 +318,7 @@ impl BuiltinPianoSynth {
             0.0,
             false,
             false,
+            false,
         );
     }
 
@@ -291,6 +334,7 @@ impl BuiltinPianoSynth {
         glide_delay_ratio: f32,
         palm_muted: bool,
         harmonic_pure: bool,
+        vibrato: bool,
     ) {
         let ch = channel.min(15);
 
@@ -364,10 +408,17 @@ impl BuiltinPianoSynth {
             (auto_release * (0.85 - glide_delay_ratio.clamp(0.0, 0.70))).max(0.04)
         };
 
+        let timbre = if ch == 9 {
+            VoiceTimbre::Piano
+        } else {
+            VoiceTimbre::from_gm_program(self.program_per_ch[ch as usize])
+        };
+
         self.voices[slot] = PianoVoice {
             active: true,
             channel: ch,
             midi,
+            timbre,
             base_freq: freq,
             velocity_norm: vel,
             velocity_gain,
@@ -384,8 +435,11 @@ impl BuiltinPianoSynth {
             glide_duration_sec: glide_dur,
             palm_muted,
             harmonic_pure,
+            vibrato,
             phases: [0.0; 8],
             unison_phases: [0.0; 2],
+            cab_lp1: 0.0,
+            cab_lp2: 0.0,
             hammer_rng: seed,
             declick_offset,
             last_mono_out: declick_offset,
@@ -416,20 +470,29 @@ impl BuiltinPianoSynth {
     }
 
     pub fn control_change(&mut self, channel: u8, controller: u8, value: u8) {
-        if controller != 64 {
-            return;
-        }
         let ch = channel.min(15) as usize;
-        let down = value >= 64;
-        self.pedal_down[ch] = down;
-        if !down {
-            for v in &mut self.voices {
-                if v.active && v.channel as usize == ch && v.pedal_held && !v.releasing {
-                    v.pedal_held = false;
-                    v.releasing = true;
-                    v.release_sec = 0.0;
+        let val = value.min(127);
+        match controller {
+            7 => {
+                self.ch_volume[ch] = val;
+            }
+            10 => {
+                self.ch_pan[ch] = val;
+            }
+            64 => {
+                let down = val >= 64;
+                self.pedal_down[ch] = down;
+                if !down {
+                    for v in &mut self.voices {
+                        if v.active && v.channel as usize == ch && v.pedal_held && !v.releasing {
+                            v.pedal_held = false;
+                            v.releasing = true;
+                            v.release_sec = 0.0;
+                        }
+                    }
                 }
             }
+            _ => {}
         }
     }
 
@@ -448,10 +511,16 @@ impl BuiltinPianoSynth {
 
     /// Renders stereo interleaved frames into `left` and `right` without any heap allocation.
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
-        const PARTIAL_AMPS: [f32; 8] = [1.0, 0.50, 0.27, 0.15, 0.09, 0.052, 0.030, 0.017];
+        const PIANO_PARTIALS: [f32; 8] = [1.0, 0.50, 0.27, 0.15, 0.09, 0.052, 0.030, 0.017];
+        const NYLON_PARTIALS: [f32; 8] = [1.0, 0.52, 0.24, 0.11, 0.045, 0.018, 0.008, 0.003];
+        const STEEL_PARTIALS: [f32; 8] = [1.0, 0.64, 0.42, 0.28, 0.18, 0.12, 0.075, 0.045];
+        const CLEAN_ELEC_PARTIALS: [f32; 8] = [1.0, 0.72, 0.56, 0.34, 0.26, 0.14, 0.08, 0.04];
+        const OVERDRIVE_PARTIALS: [f32; 8] = [1.0, 0.82, 0.68, 0.52, 0.38, 0.26, 0.18, 0.12];
+        const BASS_PARTIALS: [f32; 8] = [1.0, 0.46, 0.18, 0.065, 0.022, 0.008, 0.0, 0.0];
         let dt = 1.0 / self.sample_rate;
         let two_pi = std::f32::consts::TAU;
         let nyquist_guard = self.sample_rate * 0.45;
+        let cab_alpha = (two_pi * 4200.0 * dt).clamp(0.05, 0.72);
 
         for (l_out, r_out) in left.iter_mut().zip(right.iter_mut()) {
             let mut sum_l = 0.0f32;
@@ -492,57 +561,146 @@ impl BuiltinPianoSynth {
                     1.0
                 };
 
+                let ch_idx = v.channel as usize;
+                let ch_vol = (self.ch_volume[ch_idx] as f32) / 100.0;
+                let ch_pan_raw = self.ch_pan[ch_idx];
+
                 if v.channel == 9 {
-                    let (drum_raw, pan) = render_drum_voice_sample(v, dt, two_pi);
+                    let (drum_raw, natural_pan) = render_drum_voice_sample(v, dt, two_pi);
                     let declick = if v.age_sec < 0.004 {
                         v.declick_offset * (1.0 - v.age_sec / 0.004)
                     } else {
                         0.0
                     };
-                    let sig = drum_raw * release_env * restrike_env * v.velocity_gain + declick;
+                    let sig = (drum_raw * release_env * restrike_env * v.velocity_gain + declick)
+                        * ch_vol;
                     v.last_mono_out = sig;
-                    sum_l += sig * (1.0 - pan * 0.45);
-                    sum_r += sig * (0.55 + pan * 0.45);
+                    if ch_pan_raw == 64 {
+                        sum_l += sig * (1.0 - natural_pan * 0.45);
+                        sum_r += sig * (0.55 + natural_pan * 0.45);
+                    } else {
+                        let p = (ch_pan_raw as f32 / 127.0).clamp(0.0, 1.0);
+                        let angle = p * std::f32::consts::FRAC_PI_2;
+                        sum_l += sig * angle.cos() * 1.25;
+                        sum_r += sig * angle.sin() * 1.25;
+                    }
                     continue;
                 }
 
-                // Fast 3.5ms hammer attack + two-stage string decay (prompt transfer + singing aftersound).
+                // Timbre-specific attack, decay, partial spectrum, and pluck/hammer transient.
                 let midi_norm = ((v.midi as f32 - 21.0) / 87.0).clamp(0.0, 1.0);
-                let attack = (v.age_sec / 0.0035).min(1.0);
+                let (
+                    partials,
+                    attack_sec,
+                    fast_rate,
+                    slow_rate,
+                    damp_scale,
+                    transient_sec,
+                    transient_amt,
+                ) = match v.timbre {
+                    VoiceTimbre::Piano => (
+                        &PIANO_PARTIALS,
+                        0.0035,
+                        2.4 + midi_norm * 3.0,
+                        0.45 + midi_norm * 0.95,
+                        1.55 + midi_norm * 1.15,
+                        0.008,
+                        0.08,
+                    ),
+                    VoiceTimbre::NylonGuitar => (
+                        &NYLON_PARTIALS,
+                        0.0050,
+                        3.1 + midi_norm * 2.6,
+                        0.72 + midi_norm * 0.85,
+                        2.35 + midi_norm * 1.35,
+                        0.006,
+                        0.07,
+                    ),
+                    VoiceTimbre::SteelGuitar => (
+                        &STEEL_PARTIALS,
+                        0.0022,
+                        2.2 + midi_norm * 2.5,
+                        0.50 + midi_norm * 0.72,
+                        1.40 + midi_norm * 1.05,
+                        0.005,
+                        0.14,
+                    ),
+                    VoiceTimbre::CleanElectricGuitar => (
+                        &CLEAN_ELEC_PARTIALS,
+                        0.0020,
+                        1.9 + midi_norm * 2.1,
+                        0.36 + midi_norm * 0.55,
+                        1.18 + midi_norm * 0.85,
+                        0.0045,
+                        0.13,
+                    ),
+                    VoiceTimbre::OverdriveGuitar => (
+                        &OVERDRIVE_PARTIALS,
+                        0.0018,
+                        1.5 + midi_norm * 1.8,
+                        0.28 + midi_norm * 0.45,
+                        0.95 + midi_norm * 0.75,
+                        0.004,
+                        0.16,
+                    ),
+                    VoiceTimbre::ElectricBass => (
+                        &BASS_PARTIALS,
+                        0.0042,
+                        3.0 + midi_norm * 1.8,
+                        0.65 + midi_norm * 0.75,
+                        2.60 + midi_norm * 1.20,
+                        0.007,
+                        0.11,
+                    ),
+                };
+
+                let attack = (v.age_sec / attack_sec).min(1.0);
                 let pm_decay_mult = if v.palm_muted { 2.8 } else { 1.0 };
-                let fast_decay = (-v.age_sec * (2.4 + midi_norm * 3.0) * pm_decay_mult).exp();
-                let slow_decay = (-v.age_sec * (0.45 + midi_norm * 0.95) * pm_decay_mult).exp();
+                let fast_decay = (-v.age_sec * fast_rate * pm_decay_mult).exp();
+                let slow_decay = (-v.age_sec * slow_rate * pm_decay_mult).exp();
                 let decay = 0.38 * fast_decay + 0.62 * slow_decay;
                 let env = attack * decay * release_env * restrike_env * v.velocity_gain;
 
-                // Zero-allocation real-time guitar pitch-bend / slide glide factor.
-                let eff_base_freq =
-                    if v.glide_semitones.abs() > 1e-4 && v.age_sec >= v.glide_delay_sec {
-                        let u = ((v.age_sec - v.glide_delay_sec) / v.glide_duration_sec.max(0.02))
-                            .clamp(0.0, 1.0);
-                        let shape = if v.glide_release {
-                            let s = if u < 0.5 { u * 2.0 } else { (1.0 - u) * 2.0 };
-                            s * s * (3.0 - 2.0 * s)
-                        } else {
-                            u * u * (3.0 - 2.0 * u)
-                        };
-                        let semi = v.glide_semitones * shape;
-                        v.base_freq * 2.0f32.powf(semi / 12.0)
+                // Zero-allocation real-time guitar pitch-bend / slide glide + 5.6 Hz vibrato LFO.
+                let mut total_semi = 0.0f32;
+                if v.glide_semitones.abs() > 1e-4 && v.age_sec >= v.glide_delay_sec {
+                    let u = ((v.age_sec - v.glide_delay_sec) / v.glide_duration_sec.max(0.02))
+                        .clamp(0.0, 1.0);
+                    let shape = if v.glide_release {
+                        let s = if u < 0.5 { u * 2.0 } else { (1.0 - u) * 2.0 };
+                        s * s * (3.0 - 2.0 * s)
                     } else {
-                        v.base_freq
+                        u * u * (3.0 - 2.0 * u)
                     };
+                    total_semi += v.glide_semitones * shape;
+                }
+                if v.vibrato && v.age_sec > 0.06 {
+                    let vib_fade = ((v.age_sec - 0.06) / 0.14).min(1.0);
+                    total_semi += 0.24 * vib_fade * (two_pi * 5.6 * v.age_sec).sin();
+                }
+                let eff_base_freq = if total_semi.abs() > 1e-5 {
+                    v.base_freq * 2.0f32.powf(total_semi / 12.0)
+                } else {
+                    v.base_freq
+                };
 
-                let inharmonicity = 0.00026 + midi_norm * 0.00022;
+                let inharmonicity = match v.timbre {
+                    VoiceTimbre::Piano => 0.00026 + midi_norm * 0.00022,
+                    VoiceTimbre::ElectricBass => 0.00008,
+                    _ => 0.00012 + midi_norm * 0.00010,
+                };
                 let vel_bright = 0.48 + 0.52 * v.velocity_norm;
                 let mut sample = 0.0f32;
-                for (idx, amp) in PARTIAL_AMPS.iter().enumerate() {
+                for (idx, amp) in partials.iter().enumerate() {
+                    if *amp <= 1e-6 {
+                        continue;
+                    }
                     let n = (idx + 1) as f32;
                     let partial_freq = eff_base_freq * n * (1.0 + inharmonicity * n * n).sqrt();
                     if partial_freq >= nyquist_guard {
                         continue;
                     }
-                    let mut partial_damp =
-                        (-v.age_sec * (n - 1.0) * (1.55 + midi_norm * 1.15)).exp();
+                    let mut partial_damp = (-v.age_sec * (n - 1.0) * damp_scale).exp();
                     if v.palm_muted && idx > 0 {
                         partial_damp *= (-v.age_sec * n * 10.0).exp() * 0.45;
                     }
@@ -554,7 +712,11 @@ impl BuiltinPianoSynth {
                     let bright = vel_bright.powi((idx / 2) as i32);
                     v.phases[idx] = (v.phases[idx] + two_pi * partial_freq * dt) % two_pi;
                     let main_sin = v.phases[idx].sin();
-                    let tone = if idx < 2 && v.midi >= 45 && !v.harmonic_pure {
+                    let tone = if v.timbre == VoiceTimbre::Piano
+                        && idx < 2
+                        && v.midi >= 45
+                        && !v.harmonic_pure
+                    {
                         let unison_freq = partial_freq * 1.00048; // ~+0.83 cents bichord warmth
                         v.unison_phases[idx] =
                             (v.unison_phases[idx] + two_pi * unison_freq * dt) % two_pi;
@@ -565,17 +727,38 @@ impl BuiltinPianoSynth {
                     sample += tone * (*amp) * harmonic_wt * bright * partial_damp;
                 }
 
-                // Soft felt-hammer strike transient (first 8ms, scaled by velocity^1.5).
-                if v.age_sec < 0.008 {
+                // Pluck / felt-hammer strike transient (zero allocation).
+                if v.age_sec < transient_sec {
                     let mut x = v.hammer_rng;
                     x ^= x << 13;
                     x ^= x >> 17;
                     x ^= x << 5;
                     v.hammer_rng = x;
                     let white = ((x as i32) as f32) / (i32::MAX as f32);
-                    let hammer_env = (1.0 - v.age_sec / 0.008).powi(2);
+                    let strike_env = (1.0 - v.age_sec / transient_sec).powi(2);
                     let reg_scale = 1.0 - midi_norm * 0.45;
-                    sample += white * hammer_env * 0.08 * v.velocity_norm.powf(1.5) * reg_scale;
+                    let burst = if v.timbre == VoiceTimbre::ElectricBass {
+                        // Warm low-passed finger thump
+                        v.unison_phases[0] = 0.78 * v.unison_phases[0] + 0.22 * white;
+                        v.unison_phases[0]
+                    } else {
+                        white
+                    };
+                    sample +=
+                        burst * strike_env * transient_amt * v.velocity_norm.powf(1.4) * reg_scale;
+                }
+
+                let mut raw_voiced = sample * env;
+                if v.timbre == VoiceTimbre::OverdriveGuitar {
+                    // Asymmetric tube overdrive waveshaper + 2-pole ~4.2 kHz guitar cabinet LPF.
+                    let drive = 4.2 + 3.2 * v.velocity_norm;
+                    let pre = raw_voiced * drive;
+                    let driven = (pre + 0.20 * pre * pre.abs()).tanh() - 0.10 * (pre * 0.45).tanh();
+                    v.cab_lp1 += cab_alpha * (driven - v.cab_lp1);
+                    v.cab_lp2 += cab_alpha * (v.cab_lp1 - v.cab_lp2);
+                    raw_voiced = v.cab_lp2 * 0.42;
+                } else if v.timbre == VoiceTimbre::ElectricBass {
+                    raw_voiced *= 1.28;
                 }
 
                 let declick = if v.age_sec < 0.004 {
@@ -583,13 +766,19 @@ impl BuiltinPianoSynth {
                 } else {
                     0.0
                 };
-                let sig = sample * env + declick;
+                let sig = (raw_voiced + declick) * ch_vol;
                 v.last_mono_out = sig;
 
-                // Subtle stereo spread across the keyboard register (bass slightly left, treble right).
-                let pan = ((v.midi as f32 - 36.0) / 56.0).clamp(0.15, 0.85);
-                sum_l += sig * (1.0 - pan * 0.35);
-                sum_r += sig * (0.65 + pan * 0.35);
+                if ch_pan_raw == 64 {
+                    let pan = ((v.midi as f32 - 36.0) / 56.0).clamp(0.15, 0.85);
+                    sum_l += sig * (1.0 - pan * 0.35);
+                    sum_r += sig * (0.65 + pan * 0.35);
+                } else {
+                    let p = (ch_pan_raw as f32 / 127.0).clamp(0.0, 1.0);
+                    let angle = p * std::f32::consts::FRAC_PI_2;
+                    sum_l += sig * angle.cos() * 1.25;
+                    sum_r += sig * angle.sin() * 1.25;
+                }
             }
 
             // Short warm stereo soundboard body resonator (zero-allocation fixed comb/lowpass).
@@ -636,12 +825,15 @@ pub trait SynthBackend: Send + 'static {
         _glide_delay_ratio: f32,
         _palm_muted: bool,
         _harmonic_pure: bool,
+        _vibrato: bool,
     ) {
         self.note_on_ch(frame_offset, channel, midi, velocity, duration_sec);
     }
     fn note_off_ch(&mut self, frame_offset: u16, channel: u8, midi: u8);
     fn program_change(&mut self, frame_offset: u16, channel: u8, program: u8);
     fn control_change(&mut self, frame_offset: u16, channel: u8, controller: u8, value: u8);
+    /// 14-bit MIDI Pitch Bend (`0..=16383`, center `8192`) for external TSP adapters.
+    fn pitch_bend(&mut self, _frame_offset: u16, _channel: u8, _value_14bit: u16) {}
     fn all_notes_off(&mut self);
     fn render(&mut self, left: &mut [f32], right: &mut [f32]);
 
@@ -676,6 +868,7 @@ impl SynthBackend for BuiltinPianoSynth {
         glide_delay_ratio: f32,
         palm_muted: bool,
         harmonic_pure: bool,
+        vibrato: bool,
     ) {
         BuiltinPianoSynth::note_on_articulated(
             self,
@@ -688,6 +881,7 @@ impl SynthBackend for BuiltinPianoSynth {
             glide_delay_ratio,
             palm_muted,
             harmonic_pure,
+            vibrato,
         );
     }
 
@@ -695,7 +889,9 @@ impl SynthBackend for BuiltinPianoSynth {
         BuiltinPianoSynth::note_off_ch(self, channel, midi);
     }
 
-    fn program_change(&mut self, _frame_offset: u16, _channel: u8, _program: u8) {}
+    fn program_change(&mut self, _frame_offset: u16, channel: u8, program: u8) {
+        BuiltinPianoSynth::program_change(self, channel, program);
+    }
 
     fn control_change(&mut self, _frame_offset: u16, channel: u8, controller: u8, value: u8) {
         BuiltinPianoSynth::control_change(self, channel, controller, value);
@@ -943,6 +1139,10 @@ impl SynthBackend for RealtimeExternalSynthBackend {
         ));
     }
 
+    fn pitch_bend(&mut self, frame_offset: u16, channel: u8, value_14bit: u16) {
+        self.push_event(TspMidiEvent::pitch_bend(frame_offset, channel, value_14bit));
+    }
+
     fn all_notes_off(&mut self) {
         self.push_event(TspMidiEvent::all_notes_off(0));
     }
@@ -1038,6 +1238,13 @@ impl SynthBackend for OfflineExternalSynthBackend {
                 controller,
                 value,
             ));
+        }
+    }
+
+    fn pitch_bend(&mut self, frame_offset: u16, channel: u8, value_14bit: u16) {
+        if self.pending_events.len() < TSP_MAX_EVENTS {
+            self.pending_events
+                .push(TspMidiEvent::pitch_bend(frame_offset, channel, value_14bit));
         }
     }
 
@@ -1175,6 +1382,7 @@ impl ActiveSynth {
         glide_delay_ratio: f32,
         palm_muted: bool,
         harmonic_pure: bool,
+        vibrato: bool,
     ) {
         self.0.note_on_articulated(
             frame_offset,
@@ -1187,7 +1395,12 @@ impl ActiveSynth {
             glide_delay_ratio,
             palm_muted,
             harmonic_pure,
+            vibrato,
         );
+    }
+
+    pub fn pitch_bend_at(&mut self, frame_offset: u16, channel: u8, value_14bit: u16) {
+        self.0.pitch_bend(frame_offset, channel, value_14bit);
     }
 
     pub fn note_off(&mut self, midi: u8) {

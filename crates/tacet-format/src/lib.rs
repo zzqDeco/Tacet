@@ -1188,4 +1188,229 @@ K:G
         assert!(import_guitar_pro(&gp5_bytes[..40]).is_err());
         assert!(import_guitar_pro(&gp_zip[..16]).is_err());
     }
+
+    #[test]
+    fn v011_mixer_and_advanced_guitar_drum_techniques_roundtrip_all_formats() {
+        use tacet_ir::{
+            Clef, EventKind, GuitarBrushDirection, GuitarTechnique, KeySignature, NoteData,
+            ScoreMetadata, SpannerKind, TimeSignature, TimedEvent,
+        };
+
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Advanced Techniques & Mixer".to_owned(),
+            composer: "Tacet QA".to_owned(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 118,
+        });
+        let p_tab = doc.add_part("g1", "Lead Guitar", Clef::Tab);
+        doc.parts[p_tab].gm_program = Some(29);
+        doc.parts[p_tab].volume = 84;
+        doc.parts[p_tab].pan = 32;
+        let m0 = doc.alloc_measure(p_tab);
+
+        let mut n_vib = NoteData::with_fret(Pitch::new(DiatonicStep::E, 0, 5), 1, 12, false);
+        n_vib.technique = GuitarTechnique {
+            vibrato: true,
+            ..Default::default()
+        };
+        let mut n_tap = NoteData::with_fret(Pitch::new(DiatonicStep::G, 0, 5), 1, 15, false);
+        n_tap.technique = GuitarTechnique {
+            tap: true,
+            let_ring: true,
+            ..Default::default()
+        };
+        let mut n_ghost = NoteData::with_fret(Pitch::new(DiatonicStep::B, 0, 4), 2, 12, false);
+        n_ghost.technique = GuitarTechnique {
+            ghost_note: true,
+            ..Default::default()
+        };
+        let mut c1 = NoteData::with_fret(Pitch::new(DiatonicStep::E, 0, 3), 6, 0, false);
+        c1.technique.brush = Some(GuitarBrushDirection::Down);
+        let mut c2 = NoteData::with_fret(Pitch::new(DiatonicStep::B, 0, 3), 5, 2, false);
+        c2.technique.brush = Some(GuitarBrushDirection::Down);
+
+        doc.push_event(
+            p_tab,
+            0,
+            0,
+            TimedEvent {
+                duration: num_rational::Ratio::new(1, 4),
+                dots: 0,
+                kind: EventKind::Note(n_vib),
+                articulations: Default::default(),
+                ornaments: Default::default(),
+                grace_notes: Vec::new(),
+                dynamic: None,
+                tie_to_next: false,
+                slur: Default::default(),
+            },
+        );
+        doc.push_event(
+            p_tab,
+            0,
+            0,
+            TimedEvent {
+                duration: num_rational::Ratio::new(1, 4),
+                dots: 0,
+                kind: EventKind::Note(n_tap),
+                articulations: Default::default(),
+                ornaments: Default::default(),
+                grace_notes: Vec::new(),
+                dynamic: None,
+                tie_to_next: false,
+                slur: Default::default(),
+            },
+        );
+        doc.push_event(
+            p_tab,
+            0,
+            0,
+            TimedEvent {
+                duration: num_rational::Ratio::new(1, 4),
+                dots: 0,
+                kind: EventKind::Note(n_ghost),
+                articulations: Default::default(),
+                ornaments: Default::default(),
+                grace_notes: Vec::new(),
+                dynamic: None,
+                tie_to_next: false,
+                slur: Default::default(),
+            },
+        );
+        doc.push_event(
+            p_tab,
+            0,
+            0,
+            TimedEvent {
+                duration: num_rational::Ratio::new(1, 4),
+                dots: 0,
+                kind: EventKind::Chord(vec![c1, c2]),
+                articulations: Default::default(),
+                ornaments: Default::default(),
+                grace_notes: Vec::new(),
+                dynamic: None,
+                tie_to_next: false,
+                slur: Default::default(),
+            },
+        );
+        doc.add_spanner(
+            SpannerKind::LetRing,
+            p_tab,
+            m0,
+            num_rational::Ratio::new(1, 4),
+            m0,
+            num_rational::Ratio::new(1, 2),
+            false,
+        );
+
+        let p_drum = doc.add_part("d1", "Drums", Clef::Percussion);
+        doc.parts[p_drum].midi_channel = Some(9);
+        doc.alloc_measure(p_drum);
+        let mut snare_ghost = NoteData::new(Pitch::from_midi_with_key(38, KeySignature::new(0)));
+        snare_ghost.technique.ghost_note = true;
+        doc.push_event(
+            p_drum,
+            0,
+            0,
+            TimedEvent {
+                duration: num_rational::Ratio::new(1, 1),
+                dots: 0,
+                kind: EventKind::Note(snare_ghost),
+                articulations: Default::default(),
+                ornaments: Default::default(),
+                grace_notes: Vec::new(),
+                dynamic: None,
+                tie_to_next: false,
+                slur: Default::default(),
+            },
+        );
+
+        // 1. Canonical `.tacet` round-trip
+        let tacet_txt = to_tacet_string(&doc).expect("export .tacet");
+        assert!(tacet_txt.contains("volume = 84"));
+        assert!(tacet_txt.contains("pan = 32"));
+        assert!(tacet_txt.contains("|vib"));
+        assert!(tacet_txt.contains("|tap;lr"));
+        assert!(tacet_txt.contains("|gh"));
+        assert!(tacet_txt.contains("|bd"));
+        let rt_tacet = from_tacet_str(&tacet_txt).expect("import .tacet");
+        assert_eq!(rt_tacet.parts[0].volume, 84);
+        assert_eq!(rt_tacet.parts[0].pan, 32);
+        assert_eq!(rt_tacet.spanners.len(), 1);
+        assert_eq!(rt_tacet.spanners[0].kind, SpannerKind::LetRing);
+
+        // 2. MusicXML 4.0 round-trip
+        let xml = export_musicxml(&doc);
+        assert!(xml.contains("<volume>"));
+        assert!(xml.contains("<pan>"));
+        assert!(xml.contains("<wavy-line"));
+        assert!(xml.contains("<tap>T</tap>"));
+        assert!(xml.contains(r#"parentheses="yes""#));
+        assert!(xml.contains(r#"<arpeggiate direction="down"/>"#));
+        let rt_xml = import_musicxml(&xml).expect("import MusicXML");
+        assert!((rt_xml.parts[0].volume as i16 - 84).abs() <= 1);
+        assert!((rt_xml.parts[0].pan as i16 - 32).abs() <= 1);
+        assert!(rt_xml
+            .spanners
+            .iter()
+            .any(|s| s.kind == SpannerKind::LetRing));
+        let xm_e0 = &rt_xml.events[rt_xml.parts[0].measures[0].voices[0].events[0]];
+        let xm_e1 = &rt_xml.events[rt_xml.parts[0].measures[0].voices[0].events[1]];
+        let xm_e2 = &rt_xml.events[rt_xml.parts[0].measures[0].voices[0].events[2]];
+        let xm_e3 = &rt_xml.events[rt_xml.parts[0].measures[0].voices[0].events[3]];
+        let xm_drum = &rt_xml.events[rt_xml.parts[1].measures[0].voices[0].events[0]];
+        assert!(matches!(&xm_e0.kind, EventKind::Note(n) if n.technique.vibrato));
+        assert!(
+            matches!(&xm_e1.kind, EventKind::Note(n) if n.technique.tap && n.technique.let_ring)
+        );
+        assert!(matches!(&xm_e2.kind, EventKind::Note(n) if n.technique.ghost_note));
+        assert!(
+            matches!(&xm_e3.kind, EventKind::Chord(ns) if ns[0].technique.brush == Some(GuitarBrushDirection::Down))
+        );
+        assert!(matches!(&xm_drum.kind, EventKind::Note(n) if n.technique.ghost_note));
+
+        // 3. MIDI CC 7 & CC 10 presence
+        let mid = export_midi(&doc);
+        assert!(mid.windows(3).any(|w| w == [0xB0, 7, 84]));
+        assert!(mid.windows(3).any(|w| w == [0xB0, 10, 32]));
+
+        // 4. GP7/GP8 `.gp` round-trip
+        let gp_bytes = export_gp(&doc).expect("export .gp");
+        let rt_gp = import_guitar_pro(&gp_bytes).expect("import .gp");
+        assert_eq!(rt_gp.parts[0].volume, 84);
+        assert_eq!(rt_gp.parts[0].pan, 32);
+        let gp0 = &rt_gp.events[rt_gp.parts[0].measures[0].voices[0].events[0]];
+        let gp1 = &rt_gp.events[rt_gp.parts[0].measures[0].voices[0].events[1]];
+        let gp2 = &rt_gp.events[rt_gp.parts[0].measures[0].voices[0].events[2]];
+        let gp3 = &rt_gp.events[rt_gp.parts[0].measures[0].voices[0].events[3]];
+        let gp_d = &rt_gp.events[rt_gp.parts[1].measures[0].voices[0].events[0]];
+        assert!(matches!(&gp0.kind, EventKind::Note(n) if n.technique.vibrato));
+        assert!(matches!(&gp1.kind, EventKind::Note(n) if n.technique.tap && n.technique.let_ring));
+        assert!(matches!(&gp2.kind, EventKind::Note(n) if n.technique.ghost_note));
+        assert!(
+            matches!(&gp3.kind, EventKind::Chord(ns) if ns[0].technique.brush == Some(GuitarBrushDirection::Down))
+        );
+        assert!(matches!(&gp_d.kind, EventKind::Note(n) if n.technique.ghost_note));
+
+        // 5. GP5.10 `.gp5` round-trip
+        let gp5_bytes = export_gp5(&doc);
+        let rt_gp5 = import_guitar_pro(&gp5_bytes).expect("import .gp5");
+        assert!((rt_gp5.parts[0].volume as i16 - 84).abs() <= 5);
+        assert!((rt_gp5.parts[0].pan as i16 - 32).abs() <= 5);
+        let g5_0 = &rt_gp5.events[rt_gp5.parts[0].measures[0].voices[0].events[0]];
+        let g5_1 = &rt_gp5.events[rt_gp5.parts[0].measures[0].voices[0].events[1]];
+        let g5_2 = &rt_gp5.events[rt_gp5.parts[0].measures[0].voices[0].events[2]];
+        let g5_3 = &rt_gp5.events[rt_gp5.parts[0].measures[0].voices[0].events[3]];
+        let g5_d = &rt_gp5.events[rt_gp5.parts[1].measures[0].voices[0].events[0]];
+        assert!(matches!(&g5_0.kind, EventKind::Note(n) if n.technique.vibrato));
+        assert!(
+            matches!(&g5_1.kind, EventKind::Note(n) if n.technique.tap && n.technique.let_ring)
+        );
+        assert!(matches!(&g5_2.kind, EventKind::Note(n) if n.technique.ghost_note));
+        assert!(
+            matches!(&g5_3.kind, EventKind::Chord(ns) if ns[0].technique.brush == Some(GuitarBrushDirection::Down))
+        );
+        assert!(matches!(&g5_d.kind, EventKind::Note(n) if n.technique.ghost_note));
+    }
 }

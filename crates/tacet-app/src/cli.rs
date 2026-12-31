@@ -14,8 +14,8 @@ use tacet_engraving::{
     render_to_svg, MusicFontTheme, NotationViewMode, PageLayoutConfig, PointSp,
 };
 use tacet_format::{
-    export_abc, export_midi, export_musicxml, export_mxl, from_tacet_str, import_abc,
-    import_guitar_pro, import_midi, import_musicxml, import_mxl, to_tacet_string,
+    export_abc, export_gp, export_gp5, export_midi, export_musicxml, export_mxl, from_tacet_str,
+    import_abc, import_guitar_pro, import_midi, import_musicxml, import_mxl, to_tacet_string,
 };
 use tacet_i18n::Locale;
 use tacet_ir::{
@@ -46,7 +46,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "Tacet {} — Live WYSIWYM sheet music studio (Rust + GPUI)\n\n\
-             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-png <INPUT> <OUTPUT.png> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-pdf <INPUT> <OUTPUT.pdf> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-parts-pdf <INPUT> <OUT_DIR> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav> [--synth <ADAPTER_ID[:TARGET]>]\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --generate-ico <OUT.ico>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --benchmark\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
+             USAGE:\n  tacet [SCORE_FILE] [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --export-svg <INPUT> <OUTPUT.svg> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-png <INPUT> <OUTPUT.png> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-pdf <INPUT> <OUTPUT.pdf> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-parts-pdf <INPUT> <OUT_DIR> [--view staff|jianpu|dual|staff-tab]\n  tacet --export-musicxml <INPUT> <OUTPUT.musicxml>\n  tacet --export-mxl <INPUT> <OUTPUT.mxl>\n  tacet --export-gp <INPUT> <OUTPUT.gp>\n  tacet --export-gp5 <INPUT> <OUTPUT.gp5>\n  tacet --export-midi <INPUT> <OUTPUT.mid>\n  tacet --export-wav <INPUT> <OUTPUT.wav> [--synth <ADAPTER_ID[:TARGET]>]\n  tacet --generate-iconset <OUT_DIR.iconset>\n  tacet --generate-ico <OUT.ico>\n  tacet --dump-visual-suite <OUT_DIR>\n  tacet --check-plugins\n  tacet --benchmark\n  tacet --batch-convert <IN_DIR> <OUT_DIR> --to pdf|svg|musicxml|mid|tacet|gp|gp5\n  tacet --smoke-test\n  tacet --ui-self-test [--lang zh-CN|en-US|ja-JP|ko-KR|fr-FR|de-DE]\n  tacet --version",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(CliAction::ExitOk);
@@ -213,6 +213,32 @@ pub fn handle_cli_args() -> Result<CliAction> {
         println!("Exported MXL -> {output}");
         return Ok(CliAction::ExitOk);
     }
+    if let Some(pos) = args.iter().position(|a| a == "--export-gp") {
+        let input = args
+            .get(pos + 1)
+            .context("--export-gp requires <INPUT> <OUTPUT.gp>")?;
+        let output = args
+            .get(pos + 2)
+            .context("--export-gp requires <INPUT> <OUTPUT.gp>")?;
+        let doc = load_score_from_path(Path::new(input))?;
+        fs::write(output, export_gp(&doc)?)
+            .with_context(|| format!("failed to write Guitar Pro (.gp) to {output}"))?;
+        println!("Exported Guitar Pro (.gp) -> {output}");
+        return Ok(CliAction::ExitOk);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--export-gp5") {
+        let input = args
+            .get(pos + 1)
+            .context("--export-gp5 requires <INPUT> <OUTPUT.gp5>")?;
+        let output = args
+            .get(pos + 2)
+            .context("--export-gp5 requires <INPUT> <OUTPUT.gp5>")?;
+        let doc = load_score_from_path(Path::new(input))?;
+        fs::write(output, export_gp5(&doc))
+            .with_context(|| format!("failed to write Guitar Pro 5 (.gp5) to {output}"))?;
+        println!("Exported Guitar Pro 5 (.gp5) -> {output}");
+        return Ok(CliAction::ExitOk);
+    }
     if let Some(pos) = args.iter().position(|a| a == "--export-midi") {
         let input = args
             .get(pos + 1)
@@ -360,7 +386,7 @@ pub fn handle_cli_args() -> Result<CliAction> {
             .position(|a| a == "--to")
             .and_then(|i| args.get(i + 1))
             .map(String::as_str)
-            .context("--batch-convert requires --to pdf|svg|musicxml|mid|tacet")?;
+            .context("--batch-convert requires --to pdf|svg|musicxml|mid|tacet|gp|gp5")?;
         batch_convert_dir(Path::new(in_dir), Path::new(out_dir), fmt)?;
         return Ok(CliAction::ExitOk);
     }
@@ -484,7 +510,11 @@ fn batch_convert_dir(in_dir: &Path, out_dir: &Path, fmt: &str) -> Result<()> {
             "musicxml" => ("musicxml", export_musicxml(&doc).into_bytes()),
             "mid" | "midi" => ("mid", export_midi(&doc)),
             "tacet" => ("tacet", to_tacet_string(&doc)?.into_bytes()),
-            other => bail!("unsupported --to format '{other}' (use pdf|svg|musicxml|mid|tacet)"),
+            "gp" => ("gp", export_gp(&doc)?),
+            "gp5" => ("gp5", export_gp5(&doc)),
+            other => {
+                bail!("unsupported --to format '{other}' (use pdf|svg|musicxml|mid|tacet|gp|gp5)")
+            }
         };
         fs::write(out_dir.join(format!("{stem}.{target_ext}")), bytes)?;
         converted += 1;
@@ -779,6 +809,24 @@ fn run_headless_smoke_test() -> Result<()> {
     let _ = import_mxl(&mxl)?;
     let mid = export_midi(&ode);
     let _ = import_midi(&mid)?;
+    let gp_bytes = export_gp(&ode)?;
+    let gp_rt = import_guitar_pro(&gp_bytes)?;
+    if gp_rt.measure_count() != ode.measure_count() {
+        bail!(
+            "Guitar Pro (.gp) round-trip measure mismatch ({} vs {})",
+            gp_rt.measure_count(),
+            ode.measure_count()
+        );
+    }
+    let gp5_bytes = export_gp5(&ode);
+    let gp5_rt = import_guitar_pro(&gp5_bytes)?;
+    if gp5_rt.measure_count() != ode.measure_count() {
+        bail!(
+            "Guitar Pro 5 (.gp5) round-trip measure mismatch ({} vs {})",
+            gp5_rt.measure_count(),
+            ode.measure_count()
+        );
+    }
     let pdf = render_to_pdf(&ode, MusicFontTheme::Bravura, PageLayoutConfig::default());
     if !pdf.starts_with(b"%PDF-1.4\n") {
         bail!("PDF export header invalid");

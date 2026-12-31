@@ -7,7 +7,7 @@ use tacet_engraving::{
     engrave_score_with_options, render_document_to_png_sheet_with_options, render_to_svg,
     EngraveOptions, PageLayoutConfig, PRINT_DPI_DEFAULT,
 };
-use tacet_format::{export_abc, to_tacet_string};
+use tacet_format::{export_abc, export_gp, export_gp5, to_tacet_string};
 use tacet_i18n::bundle;
 use tacet_ir::ScoreDocument;
 
@@ -1146,6 +1146,60 @@ impl TacetStudio {
             }
             Err(err) => {
                 self.status_toast = bundle(self.locale).notice_error("ABC", &err.to_string());
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    pub(crate) fn export_gp_to_dir(
+        &mut self,
+        dir: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        let out_path = dir.join(self.active_tab().suggested_filename("gp"));
+        match export_gp(&self.active_tab().document).and_then(|bytes| {
+            fs::write(&out_path, bytes)
+                .map_err(|e| tacet_format::FormatError::Serialize(e.to_string()))
+        }) {
+            Ok(()) => {
+                let name = out_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("score.gp");
+                self.status_toast = bundle(self.locale).notice_exported("Guitar Pro", name);
+                cx.notify();
+                Some(out_path)
+            }
+            Err(err) => {
+                self.status_toast =
+                    bundle(self.locale).notice_error("Guitar Pro", &err.to_string());
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    pub(crate) fn export_gp5_to_dir(
+        &mut self,
+        dir: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        let bytes = export_gp5(&self.active_tab().document);
+        let out_path = dir.join(self.active_tab().suggested_filename("gp5"));
+        match fs::write(&out_path, bytes) {
+            Ok(()) => {
+                let name = out_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("score.gp5");
+                self.status_toast = bundle(self.locale).notice_exported("Guitar Pro 5", name);
+                cx.notify();
+                Some(out_path)
+            }
+            Err(err) => {
+                self.status_toast =
+                    bundle(self.locale).notice_error("Guitar Pro 5", &err.to_string());
                 cx.notify();
                 None
             }

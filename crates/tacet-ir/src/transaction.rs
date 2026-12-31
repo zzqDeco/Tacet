@@ -209,6 +209,8 @@ pub enum ScoreOp {
         part_idx: usize,
         muted: bool,
         solo: bool,
+        volume: u8,
+        pan: u8,
     },
     RenamePart {
         part_idx: usize,
@@ -1047,6 +1049,8 @@ fn apply_single_op(
             part_idx,
             muted,
             solo,
+            volume,
+            pan,
         } => {
             let part = doc
                 .parts
@@ -1054,6 +1058,8 @@ fn apply_single_op(
                 .ok_or(IrError::PartOutOfBounds(part_idx))?;
             part.muted = muted;
             part.solo = solo;
+            part.volume = volume.min(127);
+            part.pan = pan.min(127);
         }
         ScoreOp::SetPartTransposition {
             part_idx,

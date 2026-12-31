@@ -393,13 +393,188 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     PaletteCommand {
         id: "gm_nylon_guitar",
         label: "Instrument (Active Part): Acoustic Guitar Nylon (GM 24)",
-        keywords: "instrument gm midi program guitar nylon",
+        keywords: "instrument gm midi program guitar nylon 尼龙 吉他",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_steel_guitar",
+        label: "Instrument (Active Part): Acoustic Guitar Steel (GM 25)",
+        keywords: "instrument gm midi program guitar steel acoustic folk 钢弦 木吉他",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_clean_electric",
+        label: "Instrument (Active Part): Electric Guitar Clean (GM 27)",
+        keywords: "instrument gm midi program electric guitar clean jazz 清音 电吉他",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_overdrive_guitar",
+        label: "Instrument (Active Part): Overdriven Electric Guitar (GM 29)",
+        keywords:
+            "instrument gm midi program electric guitar overdrive rock distortion 过载 失真 电吉他",
         shortcut: "",
     },
     PaletteCommand {
         id: "gm_acoustic_bass",
         label: "Instrument (Active Part): Acoustic Bass (GM 32)",
-        keywords: "instrument gm midi program bass acoustic upright",
+        keywords: "instrument gm midi program bass acoustic upright 原声 贝斯",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "gm_electric_bass",
+        label: "Instrument (Active Part): Electric Bass Finger (GM 33)",
+        keywords: "instrument gm midi program electric bass finger rock funk 电贝斯 指弹",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_tuning_standard",
+        label: "Guitar Tuning: 6-String Standard (E A D G B E)",
+        keywords: "guitar tuning standard 6-string tab eadgbe 吉他 调弦 标准",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_tuning_drop_d",
+        label: "Guitar Tuning: 6-String Drop D (D A D G B E)",
+        keywords: "guitar tuning drop d dadgbe rock metal tab 吉他 调弦 降D",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_tuning_eb",
+        label: "Guitar Tuning: 6-String Eb Half-Step Down",
+        keywords: "guitar tuning eb flat half step down tab 吉他 调弦 降半音",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_tuning_dadgad",
+        label: "Guitar Tuning: 6-String DADGAD",
+        keywords: "guitar tuning dadgad celtic fingerstyle tab 吉他 调弦 指弹",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_tuning_open_g",
+        label: "Guitar Tuning: 6-String Open G (D G D G B D)",
+        keywords: "guitar tuning open g blues slide tab 吉他 调弦 开放",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_tuning_7str",
+        label: "Guitar Tuning: 7-String Standard (B E A D G B E)",
+        keywords: "guitar tuning 7-string seven metal tab 7弦 吉他 调弦",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_tuning_bass4",
+        label: "Bass Tuning: 4-String Standard Electric Bass (E A D G)",
+        keywords: "bass tuning 4-string eadg tab 4弦 贝斯 调弦",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_tuning_bass5",
+        label: "Bass Tuning: 5-String Standard Electric Bass (B E A D G)",
+        keywords: "bass tuning 5-string beadg tab 5弦 贝斯 调弦",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_tuning_ukulele",
+        label: "Ukulele Tuning: 4-String Standard (G C E A)",
+        keywords: "ukulele tuning 4-string gcea tab 尤克里里 调弦",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_capo_0",
+        label: "Guitar Capo: Remove Capo (0)",
+        keywords: "guitar capo 0 off clear remove 变调夹 移除",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_capo_2",
+        label: "Guitar Capo: Fret 2 (Capo II)",
+        keywords: "guitar capo 2 ii fret 变调夹 2品",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_capo_3",
+        label: "Guitar Capo: Fret 3 (Capo III)",
+        keywords: "guitar capo 3 iii fret 变调夹 3品",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_capo_4",
+        label: "Guitar Capo: Fret 4 (Capo IV)",
+        keywords: "guitar capo 4 iv fret 变调夹 4品",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_capo_5",
+        label: "Guitar Capo: Fret 5 (Capo V)",
+        keywords: "guitar capo 5 v fret 变调夹 5品",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_capo_up",
+        label: "Guitar Capo: Move Up +1 Fret",
+        keywords: "guitar capo up plus next fret 变调夹 升品",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_capo_down",
+        label: "Guitar Capo: Move Down -1 Fret",
+        keywords: "guitar capo down minus prev fret 变调夹 降品",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "guitar_toggle_chord_diagrams",
+        label: "Toggle Guitar Chord Fretboard Diagrams (Auto-Fill)",
+        keywords: "guitar chord diagram fretboard box grid auto 吉他 和弦 指型图 六线谱",
+        shortcut: "⌃⌥F",
+    },
+    PaletteCommand {
+        id: "mixer_toggle_solo",
+        label: "Mixer: Toggle Active Part Solo (S)",
+        keywords: "mixer solo track part practice audio 混音器 独奏 声部",
+        shortcut: "⌃⌥S",
+    },
+    PaletteCommand {
+        id: "mixer_toggle_mute",
+        label: "Mixer: Toggle Active Part Mute (M)",
+        keywords: "mixer mute silent track part practice audio 混音器 静音 声部",
+        shortcut: "⌃⌥U",
+    },
+    PaletteCommand {
+        id: "mixer_reset_all",
+        label: "Mixer: Clear All Mute & Solo",
+        keywords: "mixer clear reset unmute unsolo all parts 混音器 清除 静音 独奏",
+        shortcut: "⌃⌥⇧U",
+    },
+    PaletteCommand {
+        id: "mixer_vol_up",
+        label: "Mixer: Increase Active Part Volume (+15%)",
+        keywords: "mixer volume louder up gain part 混音器 音量 增大",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "mixer_vol_down",
+        label: "Mixer: Decrease Active Part Volume (-15%)",
+        keywords: "mixer volume quieter down gain part 混音器 音量 减小",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "mixer_pan_left",
+        label: "Mixer: Pan Active Part Left (L)",
+        keywords: "mixer pan stereo left l part 混音器 声像 左",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "mixer_pan_center",
+        label: "Mixer: Center Active Part Pan (C)",
+        keywords: "mixer pan stereo center c part 混音器 声像 居中",
+        shortcut: "",
+    },
+    PaletteCommand {
+        id: "mixer_pan_right",
+        label: "Mixer: Pan Active Part Right (R)",
+        keywords: "mixer pan stereo right r part 混音器 声像 右",
         shortcut: "",
     },
     PaletteCommand {
@@ -1130,12 +1305,27 @@ impl TacetStudio {
                 cx.notify();
                 return;
             }
-            "gm_piano" | "gm_epiano" | "gm_nylon_guitar" | "gm_acoustic_bass" | "gm_violin"
-            | "gm_cello" | "gm_trumpet" | "gm_flute" | "gm_synth_pad" => {
+            "gm_piano"
+            | "gm_epiano"
+            | "gm_nylon_guitar"
+            | "gm_steel_guitar"
+            | "gm_clean_electric"
+            | "gm_overdrive_guitar"
+            | "gm_acoustic_bass"
+            | "gm_electric_bass"
+            | "gm_violin"
+            | "gm_cello"
+            | "gm_trumpet"
+            | "gm_flute"
+            | "gm_synth_pad" => {
                 let prog = match cmd_id {
                     "gm_epiano" => 4,
                     "gm_nylon_guitar" => 24,
+                    "gm_steel_guitar" => 25,
+                    "gm_clean_electric" => 27,
+                    "gm_overdrive_guitar" => 29,
                     "gm_acoustic_bass" => 32,
+                    "gm_electric_bass" => 33,
                     "gm_violin" => 40,
                     "gm_cello" => 42,
                     "gm_trumpet" => 56,
@@ -1159,6 +1349,139 @@ impl TacetStudio {
                         gm_program: Some(prog),
                     }],
                 ));
+                if mutated {
+                    self.hot_swap_active_playback();
+                }
+            }
+            "guitar_tuning_standard" => {
+                self.apply_guitar_tuning_preset(vec![64, 59, 55, 50, 45, 40], false, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_tuning_drop_d" => {
+                self.apply_guitar_tuning_preset(vec![64, 59, 55, 50, 45, 38], false, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_tuning_eb" => {
+                self.apply_guitar_tuning_preset(vec![63, 58, 54, 49, 44, 39], false, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_tuning_dadgad" => {
+                self.apply_guitar_tuning_preset(vec![62, 57, 55, 50, 45, 38], false, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_tuning_open_g" => {
+                self.apply_guitar_tuning_preset(vec![62, 59, 55, 50, 43, 38], false, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_tuning_7str" => {
+                self.apply_guitar_tuning_preset(
+                    vec![64, 59, 55, 50, 45, 40, 35],
+                    false,
+                    window,
+                    cx,
+                );
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_tuning_bass4" => {
+                self.apply_guitar_tuning_preset(vec![43, 38, 33, 28], true, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_tuning_bass5" => {
+                self.apply_guitar_tuning_preset(vec![43, 38, 33, 28, 23], true, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_tuning_ukulele" => {
+                self.apply_guitar_tuning_preset(vec![69, 64, 60, 67], false, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_capo_0" => {
+                self.set_active_part_capo(0, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_capo_2" => {
+                self.set_active_part_capo(2, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_capo_3" => {
+                self.set_active_part_capo(3, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_capo_4" => {
+                self.set_active_part_capo(4, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_capo_5" => {
+                self.set_active_part_capo(5, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_capo_up" => {
+                self.step_active_part_capo(1, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_capo_down" => {
+                self.step_active_part_capo(-1, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "guitar_toggle_chord_diagrams" => {
+                self.toggle_active_part_chord_diagrams(window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "mixer_toggle_solo" => {
+                self.toggle_active_part_solo(window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "mixer_toggle_mute" => {
+                self.toggle_active_part_mute(window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "mixer_reset_all" => {
+                self.clear_all_parts_mute_solo(window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "mixer_vol_up" => {
+                self.step_active_part_volume(15, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "mixer_vol_down" => {
+                self.step_active_part_volume(-15, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "mixer_pan_left" => {
+                self.set_active_part_pan(24, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "mixer_pan_center" => {
+                self.set_active_part_pan(64, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
+            }
+            "mixer_pan_right" => {
+                self.set_active_part_pan(104, window, cx);
+                window.focus(&self.canvas_focus, cx);
+                return;
             }
             "refresh_midi" => {
                 let target = self.midi.preferred_port.clone();
@@ -1367,6 +1690,18 @@ impl TacetStudio {
                 "⌥⌘G",
             ),
             (
+                "wb_export_gp",
+                b.actions.export_gp.clone(),
+                "export guitar pro gp gp7 gp8 tab 导出 吉他谱",
+                "⌃⌥G",
+            ),
+            (
+                "wb_export_gp5",
+                b.actions.export_gp5.clone(),
+                "export guitar pro 5 gp5 tab 导出 吉他谱",
+                "⌃⌥⇧G",
+            ),
+            (
                 "wb_insert_measure_before",
                 b.actions.insert_measure_before.clone(),
                 "insert measure before bar 前 插入 小节",
@@ -1470,6 +1805,24 @@ impl TacetStudio {
             }
             "wb_export_png" => {
                 self.export_png_dialog(window, cx);
+            }
+            "wb_export_gp" => {
+                self.export_binary_dialog(
+                    "gp",
+                    "Guitar Pro",
+                    |doc, _, _, _| Ok(tacet_format::export_gp(doc)?),
+                    window,
+                    cx,
+                );
+            }
+            "wb_export_gp5" => {
+                self.export_binary_dialog(
+                    "gp5",
+                    "Guitar Pro 5",
+                    |doc, _, _, _| Ok(tacet_format::export_gp5(doc)),
+                    window,
+                    cx,
+                );
             }
             "wb_insert_measure_before" => {
                 self.insert_measure_before(window, cx);

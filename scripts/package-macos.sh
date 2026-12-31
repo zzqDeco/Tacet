@@ -109,6 +109,21 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
         </dict>
         <dict>
             <key>CFBundleTypeName</key>
+            <string>Guitar Pro Score</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>gp</string>
+                <string>gp3</string>
+                <string>gp4</string>
+                <string>gp5</string>
+            </array>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
             <string>Standard MIDI File</string>
             <key>CFBundleTypeExtensions</key>
             <array>

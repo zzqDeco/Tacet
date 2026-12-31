@@ -27,8 +27,9 @@ use self::glyphs::{
     accidental_glyph, build_slanted_ribbon, draw_articulations, draw_chord_fretboard_diagram,
     draw_clef_for_strings, draw_guitar_octave_treble_clef, draw_key_signature, draw_ledger_lines,
     draw_time_signature_for_clef, drum_notehead_glyph, drum_notehead_width, drum_stem_anchor_y,
-    emit_tab_bend_arrow, emit_tab_dead_note_glyph, emit_tab_fret_numeral,
-    emit_tab_harmonic_chevrons, format_capo_roman, rest_glyph_and_y,
+    emit_ghost_parens, emit_tab_bend_arrow, emit_tab_brush_arrow, emit_tab_dead_note_glyph,
+    emit_tab_fret_numeral, emit_tab_harmonic_chevrons, emit_vibrato_wave, format_capo_roman,
+    rest_glyph_and_y,
 };
 pub(crate) use self::glyphs::{build_ensemble_bracket, build_grand_staff_brace, build_tapered_arc};
 use self::multirest::collapse_mm_rests_in_system;
@@ -385,10 +386,16 @@ fn append_aligned_dual_tab_for_part(
                         .map(|fp| (fp.string, fp.fret))
                         .unwrap_or((1, 0));
                     let has_hp_start = raw_notes.iter().any(|n| n.technique.hammer_pull);
+                    let has_bend = raw_notes.iter().any(|n| n.technique.bend_quarter_tones > 0);
+                    let has_tap = raw_notes.iter().any(|n| n.technique.tap);
+                    let has_vibrato = raw_notes.iter().any(|n| n.technique.vibrato);
+                    let beat_brush = raw_notes.iter().find_map(|n| n.technique.brush);
+                    let mut min_note_sy = f32::MAX;
+                    let mut max_note_sy = f32::MIN;
 
                     for ((orig_idx, nd), fp) in raw_notes.iter().enumerate().zip(&frets) {
                         let sy = tab_string_y_for_count(0.0, fp.string, tab_strings);
-                        let (ink_l, ink_r) = if nd.technique.dead_note {
+                        let (mut ink_l, mut ink_r) = if nd.technique.dead_note {
                             emit_tab_dead_note_glyph(
                                 &mut local_prims,
                                 font_theme,
@@ -411,8 +418,23 @@ fn append_aligned_dual_tab_for_part(
                                 (dl, dr)
                             }
                         };
+                        if nd.technique.ghost_note {
+                            let (gl, gr) = emit_ghost_parens(
+                                &mut local_prims,
+                                ink_l,
+                                ink_r,
+                                sy,
+                                0.44,
+                                0.14,
+                                ev_id,
+                            );
+                            ink_l = gl;
+                            ink_r = gr;
+                        }
                         min_fx = min_fx.min(ink_l);
                         max_fx = max_fx.max(ink_r);
+                        min_note_sy = min_note_sy.min(sy);
+                        max_note_sy = max_note_sy.max(sy);
                         min_fy = min_fy.min(sy - 0.62);
                         max_fy = max_fy.max(sy + 0.62);
                         let s_idx = (fp.string.saturating_sub(1) as usize).min(tab_strings - 1);
@@ -491,6 +513,48 @@ fn append_aligned_dual_tab_for_part(
                         }
                         if ev.is_note_tied(orig_idx) {
                             open_ties.insert((v_idx, midi), (ink_r, fp.string));
+                        }
+                    }
+
+                    if let Some(brush_dir) = beat_brush {
+                        if min_note_sy <= max_note_sy {
+                            emit_tab_brush_arrow(
+                                &mut local_prims,
+                                min_fx - 0.42,
+                                min_note_sy,
+                                max_note_sy,
+                                brush_dir,
+                                ev_id,
+                                &mut cutouts,
+                            );
+                        }
+                    }
+
+                    if has_tap || has_vibrato {
+                        let mut above_y = if has_bend { -1.96 } else { -0.84 };
+                        if has_tap {
+                            let sz = 0.86f32;
+                            let lw = estimate_text_width_sp("T", sz);
+                            let bx = col_cx - lw * 0.5;
+                            local_prims.push(DrawPrimitive::TextLabel {
+                                pos_sp: PointSp::new(bx, above_y),
+                                text: "T".to_owned(),
+                                size_sp: sz,
+                                bold: true,
+                                italic: true,
+                                role: ColorRole::Ink,
+                            });
+                            add_text_tab_cutouts(bx, above_y, lw, sz, 0.0, 0.16, &mut cutouts);
+                            above_y -= 1.02;
+                        }
+                        if has_vibrato {
+                            emit_vibrato_wave(
+                                &mut local_prims,
+                                col_cx,
+                                above_y - 0.18,
+                                1.38,
+                                ev_id,
+                            );
                         }
                     }
 
@@ -1390,6 +1454,8 @@ fn build_system(
         let mut tab_voice_seq: HashMap<usize, usize> = HashMap::new();
         let mut active_pm_run: Option<(f32, f32)> = None;
         let mut synthesized_pm_slices: Vec<PendingSpannerSlice> = Vec::new();
+        let mut active_lr_run: Option<(f32, f32)> = None;
+        let mut synthesized_lr_slices: Vec<PendingSpannerSlice> = Vec::new();
 
         for (ml_idx, ml) in measure_layouts.iter().enumerate() {
             let m_idx = ml.m_idx;
@@ -1688,6 +1754,11 @@ fn build_system(
                         EventKind::Note(n) => n.technique.palm_mute,
                         EventKind::Chord(ns) => ns.iter().any(|n| n.technique.palm_mute),
                     };
+                    let ev_has_lr = match &ev.kind {
+                        EventKind::Rest => false,
+                        EventKind::Note(n) => n.technique.let_ring,
+                        EventKind::Chord(ns) => ns.iter().any(|n| n.technique.let_ring),
+                    };
                     if v_idx == 0 {
                         if ev_has_pm {
                             let ev_right = (x + 1.45).min(ml.x_end - 0.15);
@@ -1701,6 +1772,22 @@ fn build_system(
                                 kind: SpannerKind::PalmMute,
                                 x_start: pm_s,
                                 x_end: pm_e,
+                                show_start_label: true,
+                                show_end_hook: true,
+                            });
+                        }
+                        if ev_has_lr {
+                            let ev_right = (x + 1.65).min(ml.x_end - 0.15);
+                            if let Some((_, ref mut end_x)) = active_lr_run {
+                                *end_x = (*end_x).max(ev_right);
+                            } else {
+                                active_lr_run = Some((x, ev_right));
+                            }
+                        } else if let Some((lr_s, lr_e)) = active_lr_run.take() {
+                            synthesized_lr_slices.push(PendingSpannerSlice {
+                                kind: SpannerKind::LetRing,
+                                x_start: lr_s,
+                                x_end: lr_e,
                                 show_start_label: true,
                                 show_end_hook: true,
                             });
@@ -1809,10 +1896,16 @@ fn build_system(
                                 .map(|fp| (fp.string, fp.fret))
                                 .unwrap_or((1, 0));
                             let has_hp_start = notes_slice.iter().any(|n| n.technique.hammer_pull);
+                            let has_bend = notes_slice
+                                .iter()
+                                .any(|n| n.technique.bend_quarter_tones > 0);
+                            let has_tap = notes_slice.iter().any(|n| n.technique.tap);
+                            let has_vibrato = notes_slice.iter().any(|n| n.technique.vibrato);
+                            let beat_brush = notes_slice.iter().find_map(|n| n.technique.brush);
 
                             for (&(orig_idx, note_data), fp) in raw_notes.iter().zip(&frets) {
                                 let sy = tab_string_y_for_count(0.0, fp.string, tab_strings);
-                                let (ink_l, ink_r) = if note_data.technique.dead_note {
+                                let (mut ink_l, mut ink_r) = if note_data.technique.dead_note {
                                     emit_tab_dead_note_glyph(p_prims, font_theme, col_cx, sy, ev_id)
                                 } else {
                                     let (dl, dr) = emit_tab_fret_numeral(
@@ -1824,6 +1917,13 @@ fn build_system(
                                         (dl, dr)
                                     }
                                 };
+                                if note_data.technique.ghost_note {
+                                    let (gl, gr) = emit_ghost_parens(
+                                        p_prims, ink_l, ink_r, sy, 0.44, 0.14, ev_id,
+                                    );
+                                    ink_l = gl;
+                                    ink_r = gr;
+                                }
                                 min_fx = min_fx.min(ink_l);
                                 max_fx = max_fx.max(ink_r);
                                 min_sy = min_sy.min(sy);
@@ -1912,6 +2012,52 @@ fn build_system(
                                 }
                                 if ev.is_note_tied(orig_idx) {
                                     open_tab_ties.insert((v_idx, midi), (ink_r, fp.string));
+                                }
+                            }
+
+                            // Strum / brush arrow (`↓` downstroke / `↑` upstroke) left of TAB chord.
+                            if let Some(brush_dir) = beat_brush {
+                                if min_sy <= max_sy {
+                                    emit_tab_brush_arrow(
+                                        p_prims,
+                                        min_fx - 0.42,
+                                        min_sy,
+                                        max_sy,
+                                        brush_dir,
+                                        ev_id,
+                                        &mut part_tab_cutouts[p_idx],
+                                    );
+                                }
+                            }
+
+                            // Above-String-1 Tapping (`T`) badge and Vibrato (`~~~`) wave.
+                            if has_tap || has_vibrato {
+                                let mut above_y = if has_bend { -1.96 } else { -0.84 };
+                                if has_tap {
+                                    let sz = 0.86f32;
+                                    let lw = estimate_text_width_sp("T", sz);
+                                    let bx = col_cx - lw * 0.5;
+                                    p_prims.push(DrawPrimitive::TextLabel {
+                                        pos_sp: PointSp::new(bx, above_y),
+                                        text: "T".to_owned(),
+                                        size_sp: sz,
+                                        bold: true,
+                                        italic: true,
+                                        role: ColorRole::Ink,
+                                    });
+                                    add_text_tab_cutouts(
+                                        bx,
+                                        above_y,
+                                        lw,
+                                        sz,
+                                        0.0,
+                                        0.16,
+                                        &mut part_tab_cutouts[p_idx],
+                                    );
+                                    above_y -= 1.02;
+                                }
+                                if has_vibrato {
+                                    emit_vibrato_wave(p_prims, col_cx, above_y - 0.18, 1.38, ev_id);
                                 }
                             }
 
@@ -2339,8 +2485,9 @@ fn build_system(
                                 }
                             }
 
-                            // Draw above-staff ornament glyphs (trill / mordent / turn).
-                            let orn_y = top_y.min(0.0) - 0.95;
+                            // Draw above-staff ornament glyphs (trill / mordent / turn / tap / vibrato).
+                            let mut orn_y = top_y.min(0.0) - 0.95;
+                            let mut drew_orn = false;
                             if ev.ornaments.contains(OrnamentSet::TRILL) {
                                 p_prims.push(DrawPrimitive::SmuflGlyph {
                                     pos_sp: PointSp::new(x + 0.05, orn_y),
@@ -2350,6 +2497,7 @@ fn build_system(
                                     role: ColorRole::Ink,
                                     event_id: Some(ev_id),
                                 });
+                                drew_orn = true;
                             }
                             if ev.ornaments.contains(OrnamentSet::MORDENT) {
                                 p_prims.push(DrawPrimitive::SmuflGlyph {
@@ -2360,6 +2508,7 @@ fn build_system(
                                     role: ColorRole::Ink,
                                     event_id: Some(ev_id),
                                 });
+                                drew_orn = true;
                             }
                             if ev.ornaments.contains(OrnamentSet::TURN) {
                                 p_prims.push(DrawPrimitive::SmuflGlyph {
@@ -2370,6 +2519,31 @@ fn build_system(
                                     role: ColorRole::Ink,
                                     event_id: Some(ev_id),
                                 });
+                                drew_orn = true;
+                            }
+                            if drew_orn {
+                                orn_y -= 1.05;
+                            }
+                            let staff_has_tap = sorted_notes.iter().any(|(_, n)| n.technique.tap);
+                            let staff_has_vib =
+                                sorted_notes.iter().any(|(_, n)| n.technique.vibrato);
+                            if staff_has_tap {
+                                let sz = 0.86f32;
+                                let lw = estimate_text_width_sp("T", sz);
+                                let cx = x + v_shift + head_w * 0.5;
+                                p_prims.push(DrawPrimitive::TextLabel {
+                                    pos_sp: PointSp::new(cx - lw * 0.5, orn_y),
+                                    text: "T".to_owned(),
+                                    size_sp: sz,
+                                    bold: true,
+                                    italic: true,
+                                    role: ColorRole::Ink,
+                                });
+                                orn_y -= 0.98;
+                            }
+                            if staff_has_vib {
+                                let cx = x + v_shift + head_w * 0.5;
+                                emit_vibrato_wave(p_prims, cx, orn_y - 0.15, 1.38, ev_id);
                             }
 
                             // Draw ledger lines once spanning `[min_head_x, max_head_right]`.
@@ -2383,13 +2557,15 @@ fn build_system(
                                 max_pos,
                             );
 
-                            // Draw noteheads & deduplicated augmentation dots.
+                            // Draw noteheads, optional ghost parentheses `(●)`, & deduplicated augmentation dots.
+                            let any_ghost_head =
+                                sorted_notes.iter().any(|(_, n)| n.technique.ghost_note);
                             let mut dot_ys_drawn: Vec<i32> = Vec::new();
                             for (k, pitch) in pitches.iter().enumerate() {
                                 let pos = vis_pos(*pitch);
                                 let y = staff_pos_to_y(0.0, pos);
                                 let hx = head_xs[k];
-                                let head_glyph = note_glyphs[k].0;
+                                let (head_glyph, _, this_head_w) = note_glyphs[k];
 
                                 p_prims.push(DrawPrimitive::SmuflGlyph {
                                     pos_sp: PointSp::new(hx, y),
@@ -2399,6 +2575,17 @@ fn build_system(
                                     role: ColorRole::Ink,
                                     event_id: Some(ev_id),
                                 });
+                                if sorted_notes[k].1.technique.ghost_note {
+                                    let _ = emit_ghost_parens(
+                                        p_prims,
+                                        hx,
+                                        hx + this_head_w,
+                                        y,
+                                        0.48,
+                                        0.16,
+                                        ev_id,
+                                    );
+                                }
 
                                 if dots > 0 {
                                     let dot_pos =
@@ -2406,10 +2593,14 @@ fn build_system(
                                     if !dot_ys_drawn.contains(&dot_pos) {
                                         dot_ys_drawn.push(dot_pos);
                                         let dot_y = staff_pos_to_y(0.0, dot_pos);
+                                        let ghost_dot_pad = if any_ghost_head { 0.40 } else { 0.0 };
                                         for d in 0..dots {
                                             p_prims.push(DrawPrimitive::SmuflGlyph {
                                                 pos_sp: PointSp::new(
-                                                    max_head_right + 0.34 + (d as f32) * 0.52,
+                                                    max_head_right
+                                                        + 0.34
+                                                        + ghost_dot_pad
+                                                        + (d as f32) * 0.52,
                                                     dot_y,
                                                 ),
                                                 glyph: Glyph::AugmentationDot,
@@ -2715,6 +2906,15 @@ fn build_system(
                 show_end_hook: true,
             });
         }
+        if let Some((lr_s, lr_e)) = active_lr_run.take() {
+            synthesized_lr_slices.push(PendingSpannerSlice {
+                kind: SpannerKind::LetRing,
+                x_start: lr_s,
+                x_end: lr_e,
+                show_start_label: true,
+                show_end_hook: true,
+            });
+        }
 
         // Project all spanners intersecting this system into horizontal slices (auto-splitting across system breaks!).
         for sp in doc.spanners.iter().filter(|s| s.part_idx == p_idx) {
@@ -2769,6 +2969,13 @@ fn build_system(
             .any(|s| s.part_idx == p_idx && s.kind == SpannerKind::PalmMute)
         {
             part_spanners[p_idx].extend(synthesized_pm_slices);
+        }
+        if !doc
+            .spanners
+            .iter()
+            .any(|s| s.part_idx == p_idx && s.kind == SpannerKind::LetRing)
+        {
+            part_spanners[p_idx].extend(synthesized_lr_slices);
         }
 
         // Measure exact ink vertical extents of this part BEFORE allocating lanes!
@@ -3057,6 +3264,57 @@ fn build_system(
                 }
             }
             part_min_y[p_idx] = pm_y - 0.85;
+        }
+
+        // 3d. ABOVE-staff Let Ring lane (`let ring - - - ┐` dashed bracket).
+        let mut lr_slices: Vec<_> = part_spanners[p_idx]
+            .iter()
+            .copied()
+            .filter(|s| s.kind == SpannerKind::LetRing)
+            .collect();
+        lr_slices.sort_by(|a, b| {
+            a.x_start
+                .partial_cmp(&b.x_start)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if !lr_slices.is_empty() {
+            let lr_y = part_min_y[p_idx].min(-0.9) - 1.05;
+            let lr_lbl_w = estimate_text_width_sp("let ring", 0.94) + 0.35;
+            for i in 0..lr_slices.len() {
+                let sp = lr_slices[i];
+                let lr_end = lr_slices
+                    .get(i + 1)
+                    .map_or(sp.x_end, |next| sp.x_end.min(next.x_start - 0.30));
+                let mut dash_x = sp.x_start;
+                if sp.show_start_label {
+                    p_prims.push(DrawPrimitive::TextLabel {
+                        pos_sp: PointSp::new(sp.x_start, lr_y + 0.32),
+                        text: "let ring".to_owned(),
+                        size_sp: 0.94,
+                        bold: false,
+                        italic: true,
+                        role: ColorRole::Ink,
+                    });
+                    dash_x += lr_lbl_w;
+                }
+                while dash_x + 0.32 < lr_end {
+                    let dw = (0.42f32).min(lr_end - dash_x);
+                    p_prims.push(DrawPrimitive::Rect {
+                        rect_sp: RectSp::new(dash_x, lr_y, dw, 0.085),
+                        role: ColorRole::Ink,
+                        pixel_snap_y: true,
+                    });
+                    dash_x += 0.78;
+                }
+                if sp.show_end_hook && lr_end > sp.x_start + 0.25 {
+                    p_prims.push(DrawPrimitive::Rect {
+                        rect_sp: RectSp::new(lr_end - 0.085, lr_y, 0.085, 0.48),
+                        role: ColorRole::Ink,
+                        pixel_snap_y: false,
+                    });
+                }
+            }
+            part_min_y[p_idx] = lr_y - 0.85;
         }
 
         // 4. ABOVE-staff Ottava lane (`8va` / `8vb` dashed line).

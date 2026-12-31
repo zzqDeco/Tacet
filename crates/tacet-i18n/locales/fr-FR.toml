@@ -27,6 +27,8 @@ export_png = "Exporter en PNG haute résolution…"
 export_pdf = "Exporter en PDF paginé…"
 export_musicxml = "Exporter en MusicXML…"
 export_mxl = "Exporter en MXL compressé…"
+export_gp = "Exporter en Guitar Pro (.gp)…"
+export_gp5 = "Exporter en Guitar Pro 5 (.gp5)…"
 export_midi = "Exporter en MIDI (.mid)…"
 export_wav = "Exporter en audio WAV…"
 export_abc = "Exporter en notation ABC…"
@@ -188,12 +190,41 @@ toggle_midi_record = "Basculer l'enregistrement MIDI matériel"
 gm_piano = "Instrument (partie active) : Piano à queue (GM 0)"
 gm_epiano = "Instrument (partie active) : Piano électrique 1 (GM 4)"
 gm_nylon_guitar = "Instrument (partie active) : Guitare nylon (GM 24)"
+gm_steel_guitar = "Instrument (partie active) : Guitare folk cordes acier (GM 25)"
+gm_clean_electric = "Instrument (partie active) : Guitare électrique claire (GM 27)"
+gm_overdrive_guitar = "Instrument (partie active) : Guitare électrique saturée (GM 29)"
 gm_acoustic_bass = "Instrument (partie active) : Contrebasse acoustique (GM 32)"
+gm_electric_bass = "Instrument (partie active) : Basse électrique aux doigts (GM 33)"
 gm_violin = "Instrument (partie active) : Violon (GM 40)"
 gm_cello = "Instrument (partie active) : Violoncelle (GM 42)"
 gm_trumpet = "Instrument (partie active) : Trompette (GM 56)"
 gm_flute = "Instrument (partie active) : Flûte traversière (GM 73)"
 gm_synth_pad = "Instrument (partie active) : Nappe synthé chaude (GM 89)"
+guitar_tuning_standard = "Accordage guitare : 6 cordes Standard (E A D G B E)"
+guitar_tuning_drop_d = "Accordage guitare : 6 cordes Drop D (D A D G B E)"
+guitar_tuning_eb = "Accordage guitare : 6 cordes Mi♭ (−1 demi-ton)"
+guitar_tuning_dadgad = "Accordage guitare : 6 cordes DADGAD"
+guitar_tuning_open_g = "Accordage guitare : 6 cordes Open G (D G D G B D)"
+guitar_tuning_7str = "Accordage guitare : 7 cordes Standard (B E A D G B E)"
+guitar_tuning_bass4 = "Accordage basse : 4 cordes Standard (E A D G)"
+guitar_tuning_bass5 = "Accordage basse : 5 cordes Standard (B E A D G)"
+guitar_tuning_ukulele = "Accordage ukulélé : 4 cordes Standard (G C E A)"
+guitar_capo_0 = "Capodastre : Retirer le capo (0)"
+guitar_capo_2 = "Capodastre : Case 2 (Capo II)"
+guitar_capo_3 = "Capodastre : Case 3 (Capo III)"
+guitar_capo_4 = "Capodastre : Case 4 (Capo IV)"
+guitar_capo_5 = "Capodastre : Case 5 (Capo V)"
+guitar_capo_up = "Capodastre : Monter +1 case"
+guitar_capo_down = "Capodastre : Descendre −1 case"
+guitar_toggle_chord_diagrams = "Afficher / masquer les diagrammes d'accords (auto-remplissage)"
+mixer_toggle_solo = "Mixeur : Basculer Solo de la partie active (S)"
+mixer_toggle_mute = "Mixeur : Basculer Muet de la partie active (M)"
+mixer_reset_all = "Mixeur : Réinitialiser tous les Muet / Solo"
+mixer_vol_up = "Mixeur : Augmenter le volume de la partie (+15%)"
+mixer_vol_down = "Mixeur : Diminuer le volume de la partie (−15%)"
+mixer_pan_left = "Mixeur : Panoramique à gauche (L)"
+mixer_pan_center = "Mixeur : Panoramique au centre (C)"
+mixer_pan_right = "Mixeur : Panoramique à droite (R)"
 refresh_midi = "Actualiser les ports MIDI matériels"
 synth_builtin = "Synthétiseur : Piano acoustique intégré"
 synth_cycle = "Synthétiseur : Alterner les synthés installés / récents"
@@ -573,8 +604,21 @@ table = [
     ["B / ⇧B", "Faire défiler le bend (1/2 → full → 1½ → aucun) / basculer le relâchement"],
     ["S / H", "Faire défiler le slide (montant / descendant / legato) / basculer Hammer-On & Pull-Off"],
     ["X / O / M", "Basculer note étouffée (✕) / harmonique (<12> nat.→art.) / palm mute (P.M.)"],
+    ["V / T / L / G / D / U", "Basculer vibrato (~~~) / tapping (T) / let ring / ghost note (n) / brossé bas (↓) & haut (↑)"],
     ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6", "Choisir la durée (ronde / blanche / noire / croche / double-croche)"],
-    ["⌘O Importer Guitar Pro", "Import natif .gp (GP7/GP8) et .gp3/.gp4/.gp5 (accordages, capo, diagrammes et batterie)"],
+    ["⌃⌥F / ⌘K Accordages & Capo", "Diagrammes d'accords auto / 9 accordages guitare, basse & ukulélé et Capo 0–12"],
+    ["⌃⌥G / ⌃⌥⇧G", "Exporter Guitar Pro (.gp) / Guitar Pro 5 (.gp5) (⌘O importe .gp/.gp3/.gp4/.gp5)"],
+]
+
+[[manual.sections]]
+heading = "Saisie directe batterie & Mixeur multipiste en direct"
+table = [
+    ["K (B) / S / X", "Saisir / retirer sur portée Percussion : Grosse caisse / Caisse claire / Rimshot"],
+    ["H / O / P / C / R", "Charleston fermé / ouvert / pédale / Cymbale Crash / Ride"],
+    ["1 / 2 / 3 / G / A", "Tom aigu / Tom médium / Tom basse / Ghost note (●) / Accent"],
+    ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6 / ⌫", "Choisir la durée batterie / Effacer l'événement en silence"],
+    ["⌃⌥S / ⌃⌥U / ⌃⌥⇧U", "Mixeur en direct : Solo (S) / Muet (M) / Tout réinitialiser pendant la lecture"],
+    ["Pastilles Vol / Pan (barre latérale)", "Basculer volume (100/75/50/25%) et panoramique (L/C/R) à chaud sans couper la lecture"],
 ]
 
 [[manual.sections]]

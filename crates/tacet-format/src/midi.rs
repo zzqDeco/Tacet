@@ -191,6 +191,12 @@ pub fn export_midi(doc: &ScoreDocument) -> Vec<u8> {
         if !is_percussion {
             scheduled.push((0, 0, vec![0xC0 | ch, gm_program]));
         }
+        if part.volume != 100 {
+            scheduled.push((0, 1, vec![0xB0 | ch, 7, part.volume.min(127)]));
+        }
+        if part.pan != 64 {
+            scheduled.push((0, 1, vec![0xB0 | ch, 10, part.pan.min(127)]));
+        }
 
         let mut active_vel: u8 = 88;
         let mut measure_start_tick: u32 = 0;

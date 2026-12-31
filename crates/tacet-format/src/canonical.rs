@@ -4,10 +4,11 @@ use num_rational::Ratio;
 use serde::{Deserialize, Serialize};
 use tacet_ir::{
     decompose_duration, format_duration_token, parse_duration_token, AnchoredChordSymbol,
-    ArticulationSet, ChordFretboard, Clef, DynamicMark, EventKind, GraceNote, GuitarHarmonicKind,
-    GuitarSlideKind, GuitarTechnique, KeySignature, LyricToken, MeasureAttributes, MeasureRepeat,
-    MusicalDuration, NavigationMark, NoteData, OrnamentSet, Pitch, ScoreDocument, ScoreMetadata,
-    ScoreSpanner, SlurRole, SpannerKind, TimeSignature, TimedEvent,
+    ArticulationSet, ChordFretboard, Clef, DynamicMark, EventKind, GraceNote, GuitarBrushDirection,
+    GuitarHarmonicKind, GuitarSlideKind, GuitarTechnique, KeySignature, LyricToken,
+    MeasureAttributes, MeasureRepeat, MusicalDuration, NavigationMark, NoteData, OrnamentSet,
+    Pitch, ScoreDocument, ScoreMetadata, ScoreSpanner, SlurRole, SpannerKind, TimeSignature,
+    TimedEvent,
 };
 
 use crate::FormatError;
@@ -40,6 +41,22 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
+fn default_volume_100() -> u8 {
+    100
+}
+
+fn is_default_volume(v: &u8) -> bool {
+    *v == 100
+}
+
+fn default_pan_64() -> u8 {
+    64
+}
+
+fn is_default_pan(v: &u8) -> bool {
+    *v == 64
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct PartSection {
     id: String,
@@ -55,6 +72,13 @@ struct PartSection {
     muted: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     solo: bool,
+    #[serde(
+        default = "default_volume_100",
+        skip_serializing_if = "is_default_volume"
+    )]
+    volume: u8,
+    #[serde(default = "default_pan_64", skip_serializing_if = "is_default_pan")]
+    pan: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     string_tuning: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "is_zero_u8")]
@@ -226,6 +250,8 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
             transpose_semitones: part.transposition_semitones,
             muted: part.muted,
             solo: part.solo,
+            volume: part.volume.min(127),
+            pan: part.pan.min(127),
             string_tuning: part.string_tuning.clone(),
             capo_fret: part.capo_fret,
             show_chord_diagrams: part.show_chord_diagrams,
@@ -293,6 +319,8 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
         doc.parts[p_idx].transposition_semitones = part_sec.transpose_semitones.clamp(-36, 36);
         doc.parts[p_idx].muted = part_sec.muted;
         doc.parts[p_idx].solo = part_sec.solo;
+        doc.parts[p_idx].volume = part_sec.volume.min(127);
+        doc.parts[p_idx].pan = part_sec.pan.min(127);
         doc.parts[p_idx].string_tuning = part_sec
             .string_tuning
             .filter(|t| !t.is_empty() && t.len() <= 8);
@@ -574,6 +602,27 @@ fn encode_note_head(n: &NoteData) -> String {
         if n.technique.palm_mute {
             flags.push("pm".to_owned());
         }
+        if n.technique.vibrato {
+            flags.push("vib".to_owned());
+        }
+        if n.technique.tap {
+            flags.push("tap".to_owned());
+        }
+        if n.technique.let_ring {
+            flags.push("lr".to_owned());
+        }
+        if n.technique.ghost_note {
+            flags.push("gh".to_owned());
+        }
+        if let Some(brush) = n.technique.brush {
+            flags.push(
+                match brush {
+                    GuitarBrushDirection::Down => "bd",
+                    GuitarBrushDirection::Up => "bu",
+                }
+                .to_owned(),
+            );
+        }
         if !flags.is_empty() {
             out.push('|');
             out.push_str(&flags.join(";"));
@@ -637,6 +686,12 @@ fn decode_note_head(raw: &str, tie_to_next: bool) -> Result<NoteData, FormatErro
                     "x" => tech.dead_note = true,
                     "hp" => tech.hammer_pull = true,
                     "pm" => tech.palm_mute = true,
+                    "vib" => tech.vibrato = true,
+                    "tap" => tech.tap = true,
+                    "lr" => tech.let_ring = true,
+                    "gh" => tech.ghost_note = true,
+                    "bd" => tech.brush = Some(GuitarBrushDirection::Down),
+                    "bu" => tech.brush = Some(GuitarBrushDirection::Up),
                     _ => {}
                 }
             }

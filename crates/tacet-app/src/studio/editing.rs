@@ -2461,6 +2461,296 @@ impl TacetStudio {
         cx.notify();
     }
 
+    // -------------------------------------------------------------------------
+    // Live Multi-Track Mixer & Guitar/Bass Setup Helpers (v0.11.0)
+    // -------------------------------------------------------------------------
+
+    /// Lock-free mid-playback timeline hot-swap so Solo/Mute/Volume/Pan edits take
+    /// effect immediately without interrupting transport or resetting playback position.
+    pub(crate) fn hot_swap_active_playback(&self) {
+        if !self.audio.playback_snapshot().is_playing {
+            return;
+        }
+        let opts = self.build_playback_options(0, false);
+        self.audio
+            .hot_swap_timeline(&self.active_tab().document, opts);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_part_mixer(
+        &mut self,
+        part_idx: usize,
+        muted: bool,
+        solo: bool,
+        volume: u8,
+        pan: u8,
+        desc: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let applied = self
+            .active_tab_mut()
+            .apply_transaction(ScoreTransaction::new(
+                desc,
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::SetPartMixer {
+                    part_idx,
+                    muted,
+                    solo,
+                    volume: volume.min(127),
+                    pan: pan.min(127),
+                }],
+            ));
+        if applied {
+            self.sync_after_mutation(window);
+            self.hot_swap_active_playback();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_active_part_mute(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let p_idx = self.active_tab().selection.part_idx;
+        if let Some(p) = self.active_tab().document.parts.get(p_idx) {
+            let (m, s, v, pan) = (!p.muted, p.solo, p.volume, p.pan);
+            self.set_part_mixer(p_idx, m, s, v, pan, "Toggle mute", window, cx);
+        }
+    }
+
+    pub(crate) fn toggle_active_part_solo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let p_idx = self.active_tab().selection.part_idx;
+        if let Some(p) = self.active_tab().document.parts.get(p_idx) {
+            let (m, s, v, pan) = (p.muted, !p.solo, p.volume, p.pan);
+            self.set_part_mixer(p_idx, m, s, v, pan, "Toggle solo", window, cx);
+        }
+    }
+
+    pub(crate) fn clear_all_parts_mute_solo(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ops: Vec<ScoreOp> = self
+            .active_tab()
+            .document
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.muted || p.solo)
+            .map(|(idx, p)| ScoreOp::SetPartMixer {
+                part_idx: idx,
+                muted: false,
+                solo: false,
+                volume: p.volume,
+                pan: p.pan,
+            })
+            .collect();
+        if ops.is_empty() {
+            return;
+        }
+        if self
+            .active_tab_mut()
+            .apply_transaction(ScoreTransaction::new(
+                "Clear all mute/solo",
+                EditOrigin::CanvasInteraction,
+                ops,
+            ))
+        {
+            self.sync_after_mutation(window);
+            self.hot_swap_active_playback();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn step_active_part_volume(
+        &mut self,
+        delta: i16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p_idx = self.active_tab().selection.part_idx;
+        if let Some(p) = self.active_tab().document.parts.get(p_idx) {
+            let next_vol = (p.volume as i16 + delta).clamp(0, 127) as u8;
+            let (m, s, pan) = (p.muted, p.solo, p.pan);
+            self.set_part_mixer(p_idx, m, s, next_vol, pan, "Adjust part volume", window, cx);
+        }
+    }
+
+    pub(crate) fn set_active_part_pan(
+        &mut self,
+        pan: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p_idx = self.active_tab().selection.part_idx;
+        if let Some(p) = self.active_tab().document.parts.get(p_idx) {
+            let (m, s, v) = (p.muted, p.solo, p.volume);
+            self.set_part_mixer(p_idx, m, s, v, pan.min(127), "Set part pan", window, cx);
+        }
+    }
+
+    pub(crate) fn apply_guitar_tuning_preset(
+        &mut self,
+        tuning: Vec<u8>,
+        is_bass: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let n_strings = tuning.len().clamp(4, 8) as u8;
+        let applied = {
+            let tab = self.active_tab_mut();
+            let part_idx = tab.selection.part_idx;
+            let Some(part) = tab.document.parts.get(part_idx) else {
+                return;
+            };
+            let mut ops = Vec::new();
+            if part.initial_clef != Clef::Tab {
+                ops.push(ScoreOp::SetPartClef {
+                    part_idx,
+                    clef: Clef::Tab,
+                });
+            }
+            if is_bass && part.gm_program.unwrap_or(0) < 32 {
+                ops.push(ScoreOp::SetPartInstrument {
+                    part_idx,
+                    midi_channel: part.midi_channel,
+                    gm_program: Some(33),
+                });
+            } else if !is_bass && part.gm_program.is_none() {
+                ops.push(ScoreOp::SetPartInstrument {
+                    part_idx,
+                    midi_channel: part.midi_channel,
+                    gm_program: Some(25),
+                });
+            }
+            ops.push(ScoreOp::SetPartGuitarConfig {
+                part_idx,
+                string_tuning: Some(tuning),
+                capo_fret: part.capo_fret,
+                show_chord_diagrams: part.show_chord_diagrams,
+            });
+            tab.apply_transaction(ScoreTransaction::new(
+                "Set guitar/bass tuning preset",
+                EditOrigin::CanvasInteraction,
+                ops,
+            ))
+        };
+        if applied {
+            self.active_tab_string = self.active_tab_string.clamp(1, n_strings);
+            self.tab_digit_accumulator = None;
+            if self.authoring_mode == AuthoringMode::LilyRelative
+                && self.registry.get_text_dialect("guitar-tab-wasm").is_some()
+            {
+                self.authoring_mode = AuthoringMode::ExternalWasm("guitar-tab-wasm".to_owned());
+                self.save_active_tab_view_state();
+                self.refresh_app_menus(cx);
+            }
+            self.sync_after_mutation(window);
+            self.sync_active_ribbon_from_ir(window, cx);
+            self.hot_swap_active_playback();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_active_part_capo(
+        &mut self,
+        capo: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let applied = {
+            let tab = self.active_tab_mut();
+            let part_idx = tab.selection.part_idx;
+            let Some(part) = tab.document.parts.get(part_idx) else {
+                return;
+            };
+            let tuning = part.string_tuning.clone();
+            let show = part.show_chord_diagrams;
+            tab.apply_transaction(ScoreTransaction::new(
+                "Set guitar capo",
+                EditOrigin::CanvasInteraction,
+                vec![ScoreOp::SetPartGuitarConfig {
+                    part_idx,
+                    string_tuning: tuning,
+                    capo_fret: capo.min(12),
+                    show_chord_diagrams: show,
+                }],
+            ))
+        };
+        if applied {
+            self.sync_after_mutation(window);
+            self.sync_active_ribbon_from_ir(window, cx);
+            self.hot_swap_active_playback();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn step_active_part_capo(
+        &mut self,
+        delta: i8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cur = self
+            .active_tab()
+            .document
+            .parts
+            .get(self.active_tab().selection.part_idx)
+            .map(|p| p.capo_fret)
+            .unwrap_or(0);
+        let next = (cur as i16 + delta as i16).clamp(0, 12) as u8;
+        self.set_active_part_capo(next, window, cx);
+    }
+
+    pub(crate) fn toggle_active_part_chord_diagrams(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let applied = {
+            let tab = self.active_tab_mut();
+            let part_idx = tab.selection.part_idx;
+            let Some(part) = tab.document.parts.get(part_idx) else {
+                return;
+            };
+            let next_show = !part.show_chord_diagrams;
+            let mut ops = vec![ScoreOp::SetPartGuitarConfig {
+                part_idx,
+                string_tuning: part.string_tuning.clone(),
+                capo_fret: part.capo_fret,
+                show_chord_diagrams: next_show,
+            }];
+            if next_show {
+                for m in &part.measures {
+                    let mut changed = false;
+                    let mut next_chords = m.chords.clone();
+                    for ch in &mut next_chords {
+                        if ch.fretboard.is_none() {
+                            if let Some(fb) = tacet_ir::standard_guitar_chord_fretboard(&ch.text) {
+                                ch.fretboard = Some(fb);
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        ops.push(ScoreOp::SetChordSymbols {
+                            measure: m.id,
+                            chords: next_chords,
+                        });
+                    }
+                }
+            }
+            tab.apply_transaction(ScoreTransaction::new(
+                "Toggle chord fretboard diagrams",
+                EditOrigin::CanvasInteraction,
+                ops,
+            ))
+        };
+        if applied {
+            self.sync_after_mutation(window);
+        }
+        cx.notify();
+    }
+
     pub(super) fn poll_hardware_midi(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.midi.poll_hotplug() {
             self.refresh_app_menus(cx);

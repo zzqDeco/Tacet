@@ -38,6 +38,10 @@ pub(crate) enum MidiOutMsg {
         cc: u8,
         val: u8,
     },
+    PitchBend {
+        ch: u8,
+        value_14bit: u16,
+    },
     AllNotesOff,
 }
 
@@ -62,6 +66,7 @@ enum AudioCommand {
         duration_sec: f32,
     },
     StartTimeline(u64, Box<CompiledTimeline>),
+    HotSwapTimeline(Box<CompiledTimeline>),
     Stop(u64),
     SwapSynth(ActiveSynth),
     Shutdown,
@@ -203,6 +208,33 @@ impl ClickOsc {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ActivePitchGlide {
+    active: bool,
+    start_beat: f64,
+    duration_beats: f64,
+    delay_ratio: f32,
+    semitones: f32,
+    release: bool,
+    range_semitones: f32,
+    last_sent_14bit: u16,
+}
+
+impl Default for ActivePitchGlide {
+    fn default() -> Self {
+        Self {
+            active: false,
+            start_beat: 0.0,
+            duration_beats: 0.0,
+            delay_ratio: 0.0,
+            semitones: 0.0,
+            release: false,
+            range_semitones: 2.0,
+            last_sent_14bit: 8192,
+        }
+    }
+}
+
 pub(crate) struct AudioKernel {
     pub(crate) sample_rate: u32,
     pub(crate) synth: ActiveSynth,
@@ -225,6 +257,9 @@ pub(crate) struct AudioKernel {
     /// `.sf2` SoundFont voices always receive `note_off_ch` after `duration_sec`).
     preview_note_offs: [(u32, u8, u8); 32],
     preview_note_offs_len: usize,
+    /// Fixed-size, zero-allocation per-channel pitch-bend glide state for external TSP & MIDI out.
+    active_pitch_glides: [ActivePitchGlide; 16],
+    ch_bend_range: [u8; 16],
     last_program_per_ch: [u8; 16],
     midi_out_tx: Option<SyncSender<MidiOutMsg>>,
     retired_tx: Option<SpscProducer<RetiredAudioPayload>>,
@@ -261,6 +296,8 @@ impl AudioKernel {
             active_note_offs_len: 0,
             preview_note_offs: [(0, 0, 0); 32],
             preview_note_offs_len: 0,
+            active_pitch_glides: [ActivePitchGlide::default(); 16],
+            ch_bend_range: [2; 16],
             last_program_per_ch: [255; 16],
             midi_out_tx,
             retired_tx,
@@ -313,6 +350,21 @@ impl AudioKernel {
         }
     }
 
+    fn reset_all_pitch_bends(&mut self) {
+        for ch in 0u8..16 {
+            let slot = &mut self.active_pitch_glides[ch as usize];
+            if slot.active || slot.last_sent_14bit != 8192 {
+                slot.active = false;
+                slot.last_sent_14bit = 8192;
+                self.synth.pitch_bend_at(0, ch, 8192);
+                self.emit_midi_out(MidiOutMsg::PitchBend {
+                    ch,
+                    value_14bit: 8192,
+                });
+            }
+        }
+    }
+
     pub(crate) fn start_timeline(&mut self, tl: CompiledTimeline) {
         let epoch = self.clock.next_epoch();
         self.start_timeline_boxed(epoch, Box::new(tl));
@@ -325,6 +377,8 @@ impl AudioKernel {
             return;
         }
         self.timeline_epoch = epoch;
+        self.reset_all_pitch_bends();
+        self.ch_bend_range = [2; 16];
         self.synth.all_notes_off();
         self.emit_midi_out(MidiOutMsg::AllNotesOff);
         self.active_note_offs_len = 0;
@@ -338,6 +392,54 @@ impl AudioKernel {
         self.next_cc_idx = 0;
         self.clock.set_if_epoch(epoch, true, tl.start_beat);
         self.retire_timeline(Some(tl));
+    }
+
+    /// Seamlessly hot-swaps a recompiled timeline mid-playback (e.g. live Solo / Mute / Volume / Pan)
+    /// without interrupting the playhead cursor or allocating on the RT thread.
+    pub(crate) fn hot_swap_timeline_boxed(&mut self, next_tl: Box<CompiledTimeline>) {
+        if self.timeline.is_none() {
+            self.retire_timeline(Some(next_tl));
+            self.retire_timeline(None);
+            return;
+        }
+        let mut audible_mask = 0u16;
+        for ev in &next_tl.events {
+            audible_mask |= 1u16 << (ev.channel.min(15));
+        }
+        for cc in &next_tl.control_events {
+            if cc.beat <= 1e-4 && (cc.controller == 7 || cc.controller == 10) {
+                audible_mask |= 1u16 << (cc.channel.min(15));
+                self.synth
+                    .control_change_at(0, cc.channel, cc.controller, cc.value);
+                self.emit_midi_out(MidiOutMsg::ControlChange {
+                    ch: cc.channel,
+                    cc: cc.controller,
+                    val: cc.value,
+                });
+            }
+        }
+        // Immediately release currently ringing notes on any channel that just became muted.
+        let mut i = 0usize;
+        while i < self.active_note_offs_len {
+            let (_, ch, midi) = self.active_note_offs[i];
+            if (audible_mask & (1u16 << ch.min(15))) == 0 {
+                self.active_note_offs_len -= 1;
+                self.active_note_offs[i] = self.active_note_offs[self.active_note_offs_len];
+                self.synth.note_off_at(0, ch, midi);
+                self.emit_midi_out(MidiOutMsg::NoteOff { ch, midi });
+            } else {
+                i += 1;
+            }
+        }
+        let clamped_beat = self.current_beat.min(next_tl.total_beats);
+        self.current_beat = clamped_beat;
+        self.next_event_idx = next_tl
+            .events
+            .partition_point(|e| e.start_beat < clamped_beat);
+        self.next_cc_idx = next_tl
+            .control_events
+            .partition_point(|c| c.beat <= clamped_beat);
+        self.retire_timeline(Some(next_tl));
     }
 
     pub(crate) fn trigger_preview_note(
@@ -416,12 +518,16 @@ impl AudioKernel {
                 AudioCommand::StartTimeline(epoch, tl) => {
                     self.start_timeline_boxed(epoch, tl);
                 }
+                AudioCommand::HotSwapTimeline(tl) => {
+                    self.hot_swap_timeline_boxed(tl);
+                }
                 AudioCommand::Stop(stop_epoch) => {
                     if self.clock.current_epoch() == stop_epoch {
                         self.retire_timeline(None);
                         self.active_note_offs_len = 0;
                         self.preview_note_offs_len = 0;
                         self.last_click_key = None;
+                        self.reset_all_pitch_bends();
                         self.synth.all_notes_off();
                         self.emit_midi_out(MidiOutMsg::AllNotesOff);
                         self.clock.set_if_epoch(
@@ -570,7 +676,32 @@ impl AudioKernel {
                     ev.glide_delay_ratio,
                     ev.palm_muted,
                     ev.harmonic_pure,
+                    ev.vibrato,
                 );
+                if ev.glide_semitones.abs() > 1e-4 && ch != 9 {
+                    let req_range = if ev.glide_semitones.abs() > 2.0 {
+                        12u8
+                    } else {
+                        2u8
+                    };
+                    if self.ch_bend_range[ch as usize] != req_range {
+                        self.ch_bend_range[ch as usize] = req_range;
+                        for &(cc, val) in &[(101u8, 0u8), (100, 0), (6, req_range), (38, 0)] {
+                            self.synth.control_change_at(f_off, ch, cc, val);
+                            self.emit_midi_out(MidiOutMsg::ControlChange { ch, cc, val });
+                        }
+                    }
+                    self.active_pitch_glides[ch as usize] = ActivePitchGlide {
+                        active: true,
+                        start_beat: ev.start_beat,
+                        duration_beats: ev.duration_beats.max(0.04),
+                        delay_ratio: ev.glide_delay_ratio,
+                        semitones: ev.glide_semitones,
+                        release: ev.glide_release,
+                        range_semitones: req_range as f32,
+                        last_sent_14bit: self.active_pitch_glides[ch as usize].last_sent_14bit,
+                    };
+                }
                 self.emit_midi_out(MidiOutMsg::NoteOn {
                     ch,
                     midi: ev.midi,
@@ -603,6 +734,56 @@ impl AudioKernel {
             }
         }
 
+        // Drive smooth 14-bit Pitch Bend updates (`TSP_EV_PITCH_BEND` & MIDI `0xE0`) for active glides.
+        for ch in 0u8..16 {
+            let slot = self.active_pitch_glides[ch as usize];
+            if !slot.active {
+                continue;
+            }
+            let elapsed = next_beat - slot.start_beat;
+            if elapsed >= slot.duration_beats {
+                self.active_pitch_glides[ch as usize].active = false;
+                if slot.last_sent_14bit != 8192 {
+                    self.active_pitch_glides[ch as usize].last_sent_14bit = 8192;
+                    self.synth.pitch_bend_at(0, ch, 8192);
+                    self.emit_midi_out(MidiOutMsg::PitchBend {
+                        ch,
+                        value_14bit: 8192,
+                    });
+                }
+                continue;
+            }
+            let delay_b = slot.duration_beats * f64::from(slot.delay_ratio.clamp(0.0, 0.85));
+            let semi = if elapsed >= delay_b {
+                let glide_span = if slot.release {
+                    (slot.duration_beats * 0.80).max(0.04)
+                } else {
+                    (slot.duration_beats * f64::from(0.85 - slot.delay_ratio.clamp(0.0, 0.70)))
+                        .max(0.04)
+                };
+                let u = ((elapsed - delay_b) / glide_span).clamp(0.0, 1.0) as f32;
+                let shape = if slot.release {
+                    let s = if u < 0.5 { u * 2.0 } else { (1.0 - u) * 2.0 };
+                    s * s * (3.0 - 2.0 * s)
+                } else {
+                    u * u * (3.0 - 2.0 * u)
+                };
+                slot.semitones * shape
+            } else {
+                0.0
+            };
+            let norm = (semi / slot.range_semitones.max(1.0)).clamp(-1.0, 1.0);
+            let val_14 = (8192.0 + norm * 8191.0).round().clamp(0.0, 16383.0) as u16;
+            if val_14 != slot.last_sent_14bit {
+                self.active_pitch_glides[ch as usize].last_sent_14bit = val_14;
+                self.synth.pitch_bend_at(0, ch, val_14);
+                self.emit_midi_out(MidiOutMsg::PitchBend {
+                    ch,
+                    value_14bit: val_14,
+                });
+            }
+        }
+
         let tl_start = tl.start_beat;
         let tl_loop_start = tl.loop_start_tl_beat;
         let tl_total = tl.total_beats;
@@ -623,6 +804,7 @@ impl AudioKernel {
                     self.emit_midi_out(MidiOutMsg::NoteOff { ch, midi });
                 }
                 self.active_note_offs_len = 0;
+                self.reset_all_pitch_bends();
                 if has_cc {
                     self.synth.control_change_at(0, 0, 64, 0);
                     self.emit_midi_out(MidiOutMsg::ControlChange {
@@ -640,6 +822,7 @@ impl AudioKernel {
                 self.retire_timeline(None);
                 self.active_note_offs_len = 0;
                 self.last_click_key = None;
+                self.reset_all_pitch_bends();
                 self.synth.all_notes_off();
                 self.emit_midi_out(MidiOutMsg::AllNotesOff);
                 self.clock
@@ -760,6 +943,7 @@ fn dispatch_midi_out(
         MidiOutMsg::NoteOff { ch, midi } => bridge.send_note_off(ch, midi),
         MidiOutMsg::ProgramChange { ch, program } => bridge.send_program_change(ch, program),
         MidiOutMsg::ControlChange { ch, cc, val } => bridge.send_cc(ch, cc, val),
+        MidiOutMsg::PitchBend { ch, value_14bit } => bridge.send_pitch_bend(ch, value_14bit),
         MidiOutMsg::AllNotesOff => {
             pending_note_offs.clear();
             bridge.all_notes_off();
@@ -940,6 +1124,16 @@ impl AudioEngine {
         let epoch = self.clock.next_epoch();
         self.clock.set(true, timeline.start_beat);
         self.send_command(AudioCommand::StartTimeline(epoch, Box::new(timeline)));
+    }
+
+    /// Recompiles and hot-swaps the active playback timeline mid-stream (e.g. after toggling
+    /// part Solo/Mute or adjusting part Volume/Pan) without restarting or moving the playhead.
+    pub fn hot_swap_timeline(&self, doc: &ScoreDocument, opts: PlaybackOptions) {
+        if !self.clock.snapshot().is_playing {
+            return;
+        }
+        let timeline = compile_score_timeline_with_options(doc, opts);
+        self.send_command(AudioCommand::HotSwapTimeline(Box::new(timeline)));
     }
 
     /// Stops active score playback and releases all voices.

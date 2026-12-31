@@ -1,6 +1,7 @@
 use smufl::Glyph;
 use tacet_ir::{
-    ArticulationSet, ChordFretboard, Clef, DrumHeadStyle, EventId, KeySignature, TimeSignature,
+    ArticulationSet, ChordFretboard, Clef, DrumHeadStyle, EventId, GuitarBrushDirection,
+    KeySignature, TimeSignature,
 };
 
 use crate::fonts::{smufl_glyph_bbox, smufl_metadata, time_sig_digit_glyph, EngravingMetrics};
@@ -299,6 +300,182 @@ pub(super) fn emit_tab_harmonic_chevrons(
     });
 
     (lx_apex, rx_apex)
+}
+
+/// Emits crisp symmetric curved vector parentheses `(` and `)` flanking `[inner_l, inner_r]`
+/// centered vertically at `cy`, returning the expanded outer span `(outer_l, outer_r)`.
+/// Used for both guitar TAB ghost frets `(7)` and 5-line/percussion ghost noteheads `(●)`.
+pub(super) fn emit_ghost_parens(
+    primitives: &mut Vec<DrawPrimitive>,
+    inner_l: f32,
+    inner_r: f32,
+    cy: f32,
+    half_h: f32,
+    gap: f32,
+    event_id: EventId,
+) -> (f32, f32) {
+    let w = 0.20f32;
+    let thick = 0.085f32;
+    let top_y = cy - half_h;
+    let bot_y = cy + half_h;
+    let ctrl_dy = half_h * 0.56;
+
+    // Left parenthesis `(`: tips at `lx_tip`, belly bulging left to `lx_outer`.
+    let lx_tip = inner_l - gap;
+    let lx_outer = lx_tip - w;
+    primitives.push(DrawPrimitive::FilledPath {
+        commands: vec![
+            PathCmdSp::MoveTo(PointSp::new(lx_tip, top_y)),
+            PathCmdSp::CubicTo {
+                ctrl1: PointSp::new(lx_outer - 0.02, cy - ctrl_dy),
+                ctrl2: PointSp::new(lx_outer - 0.02, cy + ctrl_dy),
+                to: PointSp::new(lx_tip, bot_y),
+            },
+            PathCmdSp::LineTo(PointSp::new(lx_tip + thick * 0.65, bot_y)),
+            PathCmdSp::CubicTo {
+                ctrl1: PointSp::new(lx_outer + thick, cy + ctrl_dy),
+                ctrl2: PointSp::new(lx_outer + thick, cy - ctrl_dy),
+                to: PointSp::new(lx_tip + thick * 0.65, top_y),
+            },
+            PathCmdSp::Close,
+        ],
+        role: ColorRole::Ink,
+        event_id: Some(event_id),
+    });
+
+    // Right parenthesis `)`: mirror of left parenthesis around `inner_r + gap`.
+    let rx_tip = inner_r + gap;
+    let rx_outer = rx_tip + w;
+    primitives.push(DrawPrimitive::FilledPath {
+        commands: vec![
+            PathCmdSp::MoveTo(PointSp::new(rx_tip, top_y)),
+            PathCmdSp::CubicTo {
+                ctrl1: PointSp::new(rx_outer + 0.02, cy - ctrl_dy),
+                ctrl2: PointSp::new(rx_outer + 0.02, cy + ctrl_dy),
+                to: PointSp::new(rx_tip, bot_y),
+            },
+            PathCmdSp::LineTo(PointSp::new(rx_tip - thick * 0.65, bot_y)),
+            PathCmdSp::CubicTo {
+                ctrl1: PointSp::new(rx_outer - thick, cy + ctrl_dy),
+                ctrl2: PointSp::new(rx_outer - thick, cy - ctrl_dy),
+                to: PointSp::new(rx_tip - thick * 0.65, top_y),
+            },
+            PathCmdSp::Close,
+        ],
+        role: ColorRole::Ink,
+        event_id: Some(event_id),
+    });
+
+    (lx_outer, rx_outer)
+}
+
+/// Emits a sinusoidal vector vibrato wave ribbon (`~~~`) centered horizontally at `cx` and `cy`.
+pub(super) fn emit_vibrato_wave(
+    primitives: &mut Vec<DrawPrimitive>,
+    cx: f32,
+    cy: f32,
+    width_sp: f32,
+    event_id: EventId,
+) {
+    const SAMPLES: usize = 16;
+    let x0 = cx - width_sp * 0.5;
+    let amp = 0.125f32;
+    let half_t = 0.058f32;
+    let cycles = 3.0f32;
+
+    let mut top_pts = Vec::with_capacity(SAMPLES + 1);
+    let mut bot_pts = Vec::with_capacity(SAMPLES + 1);
+    for i in 0..=SAMPLES {
+        let t = (i as f32) / (SAMPLES as f32);
+        let px = x0 + t * width_sp;
+        let py = cy + (t * cycles * std::f32::consts::TAU).sin() * amp;
+        top_pts.push(PointSp::new(px, py - half_t));
+        bot_pts.push(PointSp::new(px, py + half_t));
+    }
+
+    let mut cmds = Vec::with_capacity((SAMPLES + 1) * 2 + 2);
+    cmds.push(PathCmdSp::MoveTo(top_pts[0]));
+    for &pt in &top_pts[1..] {
+        cmds.push(PathCmdSp::LineTo(pt));
+    }
+    for &pt in bot_pts.iter().rev() {
+        cmds.push(PathCmdSp::LineTo(pt));
+    }
+    cmds.push(PathCmdSp::Close);
+    primitives.push(DrawPrimitive::FilledPath {
+        commands: cmds,
+        role: ColorRole::Ink,
+        event_id: Some(event_id),
+    });
+}
+
+/// Emits a vertical strum / brush arrow (`↓` Downstroke or `↑` Upstroke) immediately to the left
+/// of a guitar TAB chord, registering clean cutouts on every crossed TAB string line.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_tab_brush_arrow(
+    primitives: &mut Vec<DrawPrimitive>,
+    arrow_x: f32,
+    top_sy: f32,
+    bot_sy: f32,
+    direction: GuitarBrushDirection,
+    event_id: EventId,
+    cutouts: &mut [Vec<(f32, f32)>],
+) {
+    let half_w = 0.048f32;
+    let head_h = 0.30f32;
+    let head_hw = 0.19f32;
+    let (y_top, y_bot) = if (bot_sy - top_sy) < 0.80 {
+        let mid = (top_sy + bot_sy) * 0.5;
+        (mid - 0.58, mid + 0.58)
+    } else {
+        (top_sy - 0.32, bot_sy + 0.32)
+    };
+
+    match direction {
+        GuitarBrushDirection::Down => {
+            let shaft_bot = (y_bot - head_h + 0.05).max(y_top + 0.20);
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(arrow_x - half_w, y_top, half_w * 2.0, shaft_bot - y_top),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+            primitives.push(DrawPrimitive::FilledPath {
+                commands: vec![
+                    PathCmdSp::MoveTo(PointSp::new(arrow_x, y_bot + 0.06)),
+                    PathCmdSp::LineTo(PointSp::new(arrow_x - head_hw, y_bot - head_h)),
+                    PathCmdSp::LineTo(PointSp::new(arrow_x + head_hw, y_bot - head_h)),
+                    PathCmdSp::Close,
+                ],
+                role: ColorRole::Ink,
+                event_id: Some(event_id),
+            });
+        }
+        GuitarBrushDirection::Up => {
+            let shaft_top = (y_top + head_h - 0.05).min(y_bot - 0.20);
+            primitives.push(DrawPrimitive::Rect {
+                rect_sp: RectSp::new(arrow_x - half_w, shaft_top, half_w * 2.0, y_bot - shaft_top),
+                role: ColorRole::Ink,
+                pixel_snap_y: false,
+            });
+            primitives.push(DrawPrimitive::FilledPath {
+                commands: vec![
+                    PathCmdSp::MoveTo(PointSp::new(arrow_x, y_top - 0.06)),
+                    PathCmdSp::LineTo(PointSp::new(arrow_x - head_hw, y_top + head_h)),
+                    PathCmdSp::LineTo(PointSp::new(arrow_x + head_hw, y_top + head_h)),
+                    PathCmdSp::Close,
+                ],
+                role: ColorRole::Ink,
+                event_id: Some(event_id),
+            });
+        }
+    }
+
+    for (s_idx, slot) in cutouts.iter_mut().enumerate() {
+        let sy = (s_idx as f32) * super::sizing::TAB_LINE_STEP_SP;
+        if sy >= y_top - 0.22 && sy <= y_bot + 0.22 {
+            slot.push((arrow_x - 0.28, arrow_x + 0.28));
+        }
+    }
 }
 
 /// Emits a thick slanted vector stroke between two endpoints `(x0, y0) -> (x1, y1)`.

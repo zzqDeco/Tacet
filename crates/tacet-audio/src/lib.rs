@@ -1239,7 +1239,7 @@ mod tests {
         // Verify pitch bend physically raises waveform frequency over time in BuiltinPianoSynth.
         let sr = 44_100u32;
         let mut synth = BuiltinPianoSynth::new(sr);
-        synth.note_on_articulated(0, 64, 110, 0.5, 4.0, false, 0.05, false, false);
+        synth.note_on_articulated(0, 64, 110, 0.5, 4.0, false, 0.05, false, false, false);
         let mut l = vec![0.0f32; 22_050];
         let mut r = vec![0.0f32; 22_050];
         synth.render(&mut l, &mut r);
@@ -1254,6 +1254,185 @@ mod tests {
         assert!(
             late_zc > early_zc + 10,
             "upward pitch bend must raise zero-crossing frequency (early={early_zc}, late={late_zc})"
+        );
+    }
+
+    #[test]
+    fn v011_guitar_bass_dsp_mixer_cc_live_hotswap_and_tsp_pitch_bend() {
+        use std::sync::{Arc, Mutex};
+        use tacet_ir::{
+            Clef, EventKind, FretPosition, GuitarBrushDirection, KeySignature, NoteData,
+            ScoreMetadata, TimeSignature, TimedEvent,
+        };
+
+        // 1. Built-in DSP timbres (Nylon, Steel, Clean, Overdrive, Bass) + CC 7 volume + CC 10 pan
+        let sr = 44_100u32;
+        let render_prog = |prog: u8, midi: u8, vol: u8, pan: u8| -> (f32, f32) {
+            let mut s = BuiltinPianoSynth::new(sr);
+            s.program_change(0, prog);
+            s.control_change(0, 7, vol);
+            s.control_change(0, 10, pan);
+            s.note_on_ch(0, midi, 110, 0.4);
+            let mut l = vec![0.0f32; 8192];
+            let mut r = vec![0.0f32; 8192];
+            s.render(&mut l, &mut r);
+            let rms =
+                |buf: &[f32]| (buf.iter().map(|v| v * v).sum::<f32>() / buf.len() as f32).sqrt();
+            (rms(&l), rms(&r))
+        };
+        for &(prog, midi) in &[(24u8, 64u8), (25, 64), (27, 64), (29, 52), (33, 40)] {
+            let (rl, rr) = render_prog(prog, midi, 100, 64);
+            assert!(
+                rl > 0.01 && rr > 0.01,
+                "GM program {prog} must render audible stereo signal (L={rl}, R={rr})"
+            );
+        }
+        let (vol_full_l, _) = render_prog(29, 52, 100, 64);
+        let (vol_half_l, _) = render_prog(29, 52, 50, 64);
+        assert!(
+            vol_full_l > vol_half_l * 1.6,
+            "CC 7 volume must scale synth amplitude (full={vol_full_l}, half={vol_half_l})"
+        );
+        let (pan_l_l, pan_l_r) = render_prog(25, 64, 100, 10);
+        let (pan_r_l, pan_r_r) = render_prog(25, 64, 100, 118);
+        assert!(
+            pan_l_l > pan_l_r * 3.0,
+            "hard-left pan must favor L channel"
+        );
+        assert!(
+            pan_r_r > pan_r_l * 3.0,
+            "hard-right pan must favor R channel"
+        );
+
+        // 2. Ghost velocity, Let Ring sustain, Brush Down vs Up stagger, and Vibrato propagation
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "v0.11 Audio Check".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 120,
+        });
+        let p0 = doc.add_part("g1", "Lead", Clef::Tab);
+        doc.parts[p0].gm_program = Some(29);
+        doc.parts[p0].volume = 80;
+        doc.parts[p0].pan = 32;
+        doc.alloc_measure(p0);
+        let key = KeySignature::new(0);
+
+        let mut ghost_n =
+            NoteData::with_fret(FretPosition::new(1, 5).pitch_in_key(key), 1, 5, false);
+        ghost_n.technique.ghost_note = true;
+        let mut lr_vib_n =
+            NoteData::with_fret(FretPosition::new(1, 12).pitch_in_key(key), 1, 12, false);
+        lr_vib_n.technique.let_ring = true;
+        lr_vib_n.technique.vibrato = true;
+        let mut bend_n =
+            NoteData::with_fret(FretPosition::new(2, 8).pitch_in_key(key), 2, 8, false);
+        bend_n.technique.bend_quarter_tones = 4;
+        bend_n.technique.bend_release = true;
+
+        let mut b_low = NoteData::with_fret(FretPosition::new(6, 0).pitch_in_key(key), 6, 0, false);
+        b_low.technique.brush = Some(GuitarBrushDirection::Up);
+        let mut b_high =
+            NoteData::with_fret(FretPosition::new(1, 0).pitch_in_key(key), 1, 0, false);
+        b_high.technique.brush = Some(GuitarBrushDirection::Up);
+
+        for kind in [
+            EventKind::Note(ghost_n),
+            EventKind::Note(lr_vib_n),
+            EventKind::Note(bend_n),
+            EventKind::Chord(vec![b_low, b_high]),
+        ] {
+            let mut ev =
+                TimedEvent::note(tacet_ir::Pitch::new(tacet_ir::DiatonicStep::E, 0, 4), 4, 0);
+            ev.kind = kind;
+            doc.push_event(p0, 0, 0, ev);
+        }
+
+        let p1 = doc.add_part("b1", "Bass", Clef::Tab);
+        doc.parts[p1].gm_program = Some(33);
+        doc.alloc_measure(p1);
+        doc.push_event(
+            p1,
+            0,
+            0,
+            TimedEvent::note(tacet_ir::Pitch::new(tacet_ir::DiatonicStep::E, 0, 2), 1, 0),
+        );
+
+        let tl = compile_score_timeline(&doc, 0);
+        assert!(tl
+            .control_events
+            .iter()
+            .any(|c| c.channel == 0 && c.controller == 7 && c.value == 80));
+        assert!(tl
+            .control_events
+            .iter()
+            .any(|c| c.channel == 0 && c.controller == 10 && c.value == 32));
+        let ch0_evs: Vec<_> = tl.events.iter().filter(|e| e.channel == 0).collect();
+        assert!(ch0_evs[0].velocity <= 50, "ghost note must soften velocity");
+        assert!(ch0_evs[1].duration_beats > 1.5 && ch0_evs[1].vibrato);
+        // Upstroke brush strikes higher MIDI note BEFORE lower MIDI note!
+        let brush_evs: Vec<_> = ch0_evs.iter().filter(|e| e.start_beat >= 2.99).collect();
+        assert_eq!(brush_evs.len(), 2);
+        assert!(
+            brush_evs[0].midi > brush_evs[1].midi
+                && brush_evs[1].start_beat > brush_evs[0].start_beat
+        );
+
+        // 3. TSP Pitch Bend dispatch + Reset to 8192 + Live Mixer Hot-Swap
+        struct BendSpy {
+            bends: Arc<Mutex<Vec<(u8, u16)>>>,
+            ccs: Arc<Mutex<Vec<(u8, u8, u8)>>>,
+        }
+        impl synth::SynthBackend for BendSpy {
+            fn note_on_ch(&mut self, _: u16, _: u8, _: u8, _: u8, _: f32) {}
+            fn note_off_ch(&mut self, _: u16, _: u8, _: u8) {}
+            fn program_change(&mut self, _: u16, _: u8, _: u8) {}
+            fn control_change(&mut self, _: u16, ch: u8, cc: u8, val: u8) {
+                self.ccs.lock().unwrap().push((ch, cc, val));
+            }
+            fn pitch_bend(&mut self, _: u16, ch: u8, val: u16) {
+                self.bends.lock().unwrap().push((ch, val));
+            }
+            fn all_notes_off(&mut self) {}
+            fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
+                l.fill(0.0);
+                r.fill(0.0);
+            }
+        }
+        let bends = Arc::new(Mutex::new(Vec::new()));
+        let ccs = Arc::new(Mutex::new(Vec::new()));
+        let clock = Arc::new(engine::SharedClock::default());
+        let mut kernel = engine::AudioKernel::new(24_000, clock.clone());
+        kernel.set_synth_for_test(synth::ActiveSynth::from_custom(Box::new(BendSpy {
+            bends: bends.clone(),
+            ccs: ccs.clone(),
+        })));
+        kernel.start_timeline(tl);
+        // Advance halfway through bar 1 then hot-swap with Part 1 muted and Part 0 volume=55
+        for _ in 0..80 {
+            kernel.render_block(256);
+        }
+        let beat_before = clock.snapshot().current_quarter_beat;
+        assert!(beat_before > 1.0);
+        doc.parts[p1].muted = true;
+        doc.parts[p0].volume = 55;
+        let next_tl = compile_score_timeline(&doc, 0);
+        kernel.hot_swap_timeline_boxed(Box::new(next_tl));
+        assert!(ccs.lock().unwrap().contains(&(0, 7, 55)));
+        // Finish the bar (including beat 2 bend+release)
+        for _ in 0..220 {
+            kernel.render_block(256);
+        }
+        let captured = bends.lock().unwrap().clone();
+        assert!(
+            captured.iter().any(|&(ch, v)| ch == 0 && v > 12_000),
+            "pitch bend glide must dispatch elevated 14-bit pitch bend values, got {captured:?}"
+        );
+        assert_eq!(
+            captured.last().copied(),
+            Some((0, 8192)),
+            "pitch bend must cleanly return to center 8192"
         );
     }
 }

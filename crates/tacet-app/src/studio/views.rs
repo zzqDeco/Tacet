@@ -123,8 +123,109 @@ impl TacetStudio {
             .map(|(p_idx, part)| {
                 let muted = part.muted;
                 let solo = part.solo;
+                let volume = part.volume;
+                let pan = part.pan;
                 let pname = part.name.clone();
                 let is_focused = self.active_tab().focused_part_idx == Some(p_idx);
+                let vol_pct = ((volume as u32 * 100) / 100).min(127);
+                let vol_label = format!("{vol_pct}%");
+                let pan_label = if pan < 50 {
+                    "L"
+                } else if pan > 78 {
+                    "R"
+                } else {
+                    "C"
+                };
+
+                let vol_btn = div()
+                    .id(("part-vol", p_idx))
+                    .px_1()
+                    .radius_xs()
+                    .cursor_pointer()
+                    .ui_micro()
+                    .font_weight(if volume != 100 {
+                        gpui::FontWeight::BOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
+                    .text_color(if volume != 100 {
+                        colors.text.accent
+                    } else {
+                        colors.text.muted
+                    })
+                    .hover(|st| st.bg(colors.interactive.active_bg))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(p) = this.active_tab().document.parts.get(p_idx) {
+                                let next_vol = match p.volume {
+                                    v if v > 85 => 75,
+                                    v if v > 60 => 50,
+                                    v if v > 35 => 25,
+                                    _ => 100,
+                                };
+                                let (m, s, pan_cur) = (p.muted, p.solo, p.pan);
+                                this.set_part_mixer(
+                                    p_idx,
+                                    m,
+                                    s,
+                                    next_vol,
+                                    pan_cur,
+                                    "Cycle part volume",
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
+                    .child(vol_label);
+
+                let pan_btn = div()
+                    .id(("part-pan", p_idx))
+                    .px_1()
+                    .radius_xs()
+                    .cursor_pointer()
+                    .ui_micro()
+                    .font_weight(if pan != 64 {
+                        gpui::FontWeight::BOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
+                    .text_color(if pan != 64 {
+                        colors.text.accent
+                    } else {
+                        colors.text.muted
+                    })
+                    .hover(|st| st.bg(colors.interactive.active_bg))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(p) = this.active_tab().document.parts.get(p_idx) {
+                                let next_pan = if p.pan < 50 {
+                                    104
+                                } else if p.pan > 78 {
+                                    64
+                                } else {
+                                    24
+                                };
+                                let (m, s, vol_cur) = (p.muted, p.solo, p.volume);
+                                this.set_part_mixer(
+                                    p_idx,
+                                    m,
+                                    s,
+                                    vol_cur,
+                                    next_pan,
+                                    "Cycle part pan",
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
+                    .child(pan_label);
+
                 let mute_btn = div()
                     .id(("part-m", p_idx))
                     .px_1()
@@ -146,28 +247,19 @@ impl TacetStudio {
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            let applied = {
-                                let tab = this.active_tab_mut();
-                                if let Some(p) = tab.document.parts.get(p_idx) {
-                                    let m = !p.muted;
-                                    let s = p.solo;
-                                    tab.apply_transaction(tacet_ir::ScoreTransaction::new(
-                                        "Toggle mute",
-                                        tacet_ir::EditOrigin::CanvasInteraction,
-                                        vec![tacet_ir::ScoreOp::SetPartMixer {
-                                            part_idx: p_idx,
-                                            muted: m,
-                                            solo: s,
-                                        }],
-                                    ))
-                                } else {
-                                    false
-                                }
-                            };
-                            if applied {
-                                this.sync_after_mutation(window);
+                            if let Some(p) = this.active_tab().document.parts.get(p_idx) {
+                                let (m, s, v, pan_cur) = (!p.muted, p.solo, p.volume, p.pan);
+                                this.set_part_mixer(
+                                    p_idx,
+                                    m,
+                                    s,
+                                    v,
+                                    pan_cur,
+                                    "Toggle mute",
+                                    window,
+                                    cx,
+                                );
                             }
-                            cx.notify();
                         }),
                     )
                     .child("M");
@@ -193,28 +285,19 @@ impl TacetStudio {
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            let applied = {
-                                let tab = this.active_tab_mut();
-                                if let Some(p) = tab.document.parts.get(p_idx) {
-                                    let m = p.muted;
-                                    let s = !p.solo;
-                                    tab.apply_transaction(tacet_ir::ScoreTransaction::new(
-                                        "Toggle solo",
-                                        tacet_ir::EditOrigin::CanvasInteraction,
-                                        vec![tacet_ir::ScoreOp::SetPartMixer {
-                                            part_idx: p_idx,
-                                            muted: m,
-                                            solo: s,
-                                        }],
-                                    ))
-                                } else {
-                                    false
-                                }
-                            };
-                            if applied {
-                                this.sync_after_mutation(window);
+                            if let Some(p) = this.active_tab().document.parts.get(p_idx) {
+                                let (m, s, v, pan_cur) = (p.muted, !p.solo, p.volume, p.pan);
+                                this.set_part_mixer(
+                                    p_idx,
+                                    m,
+                                    s,
+                                    v,
+                                    pan_cur,
+                                    "Toggle solo",
+                                    window,
+                                    cx,
+                                );
                             }
-                            cx.notify();
                         }),
                     )
                     .child("S");
@@ -222,6 +305,8 @@ impl TacetStudio {
                 ListItem::new(("side-part", p_idx), pname)
                     .density(RowDensity::Compact)
                     .selected(is_focused)
+                    .trailing(vol_btn)
+                    .trailing(pan_btn)
                     .trailing(mute_btn)
                     .trailing(solo_btn)
                     .on_click(cx.listener(move |this, _, window, cx| {

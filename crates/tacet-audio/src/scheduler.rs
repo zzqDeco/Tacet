@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use num_rational::Ratio;
 use tacet_ir::{
-    duration_to_quarters, ArticulationSet, NavigationMark, OrnamentSet, ScoreDocument, SlurRole,
-    SpannerKind, TimeSignature,
+    duration_to_quarters, ArticulationSet, GuitarBrushDirection, NavigationMark, OrnamentSet,
+    ScoreDocument, SlurRole, SpannerKind, TimeSignature,
 };
 
 /// Single compiled playback event on the score timeline (in playback quarter-note beats).
@@ -25,6 +25,8 @@ pub struct ScheduledMidiEvent {
     pub palm_muted: bool,
     /// True for crystalline natural/artificial guitar harmonic voicing.
     pub harmonic_pure: bool,
+    /// True when subtle 5.6 Hz string vibrato LFO should modulate the sustained pitch.
+    pub vibrato: bool,
 }
 
 impl ScheduledMidiEvent {
@@ -48,6 +50,7 @@ impl ScheduledMidiEvent {
             glide_delay_ratio: 0.0,
             palm_muted: false,
             harmonic_pure: false,
+            vibrato: false,
         }
     }
 }
@@ -489,6 +492,36 @@ fn is_palm_muted_at(
     false
 }
 
+/// Returns `true` when an enclosing `SpannerKind::LetRing` covers `(part_idx, measure_idx, beat)`.
+fn is_let_ring_at(
+    doc: &ScoreDocument,
+    part_idx: usize,
+    measure_idx: usize,
+    beat_offset_q: f64,
+    measure_starts: &[f64],
+) -> bool {
+    let cur_abs = measure_starts.get(measure_idx).copied().unwrap_or(0.0) + beat_offset_q;
+    for sp in &doc.spanners {
+        if sp.part_idx != part_idx || sp.kind != SpannerKind::LetRing {
+            continue;
+        }
+        let (Some((_, sm)), Some((_, em))) = (
+            doc.locate_measure(sp.start_measure),
+            doc.locate_measure(sp.end_measure),
+        ) else {
+            continue;
+        };
+        let s_abs =
+            measure_starts.get(sm).copied().unwrap_or(0.0) + duration_to_quarters(sp.start_beat);
+        let e_abs =
+            measure_starts.get(em).copied().unwrap_or(0.0) + duration_to_quarters(sp.end_beat);
+        if cur_abs >= s_abs - 1e-6 && cur_abs <= e_abs + 1e-6 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Natural guitar harmonic semitone offset above the fretted pitch for common nodal frets.
 fn harmonic_partial_semitone_shift(fret_opt: Option<u8>) -> i32 {
     match fret_opt {
@@ -614,6 +647,35 @@ pub fn compile_score_timeline_with_options(
     let mut active_velocities = vec![88u8; doc.parts.len()];
     let mut tied_midi_skips: Vec<Vec<HashSet<u8>>> = doc.parts.iter().map(|_| Vec::new()).collect();
     let mut in_slur: Vec<Vec<bool>> = doc.parts.iter().map(|_| Vec::new()).collect();
+
+    // Seed initial per-part mixer CC 7 (Volume) & CC 10 (Pan) at timeline beat 0.0 for every
+    // audible part so built-in DSP, external TSP adapters, and MIDI output honor live mixer settings.
+    if !play_order.is_empty() {
+        let any_solo_init = doc.parts.iter().any(|p| p.solo);
+        for (p_idx, part) in doc.parts.iter().enumerate() {
+            let audible = if any_solo_init {
+                part.solo
+            } else {
+                !part.muted
+            };
+            if !audible {
+                continue;
+            }
+            let ch = part.effective_midi_channel(p_idx);
+            control_events.push(ScheduledControlEvent {
+                beat: 0.0,
+                channel: ch,
+                controller: 7,
+                value: part.volume.min(127),
+            });
+            control_events.push(ScheduledControlEvent {
+                beat: 0.0,
+                channel: ch,
+                controller: 10,
+                value: part.pan.min(127),
+            });
+        }
+    }
 
     for m_idx in play_order {
         let m_dur = measure_durations.get(m_idx).copied().unwrap_or(4.0);
@@ -838,6 +900,7 @@ pub fn compile_score_timeline_with_options(
                         tacet_ir::EventKind::Chord(ns) => ns.clone(),
                     };
                     let in_pm_span = is_palm_muted_at(doc, p_idx, m_idx, offset_q, &measure_starts);
+                    let in_lr_span = is_let_ring_at(doc, p_idx, m_idx, offset_q, &measure_starts);
                     let next_voice_midi: Option<u8> = voice
                         .events
                         .get(ev_pos + 1)
@@ -856,12 +919,33 @@ pub fn compile_score_timeline_with_options(
                     if notes_data.is_empty() {
                         tied_midi_skips[p_idx][v_idx].clear();
                     } else {
+                        let event_brush = notes_data.iter().find_map(|n| n.technique.brush);
                         let arp_step = if ev.ornaments.contains(OrnamentSet::ARPEGGIO)
                             && notes_data.len() > 1
                         {
                             0.055
                         } else {
                             0.0
+                        };
+                        let brush_offsets: Vec<f64> = if let Some(dir) = event_brush {
+                            if notes_data.len() > 1 {
+                                let mut order: Vec<usize> = (0..notes_data.len()).collect();
+                                order.sort_by_key(|&i| notes_data[i].pitch.to_midi());
+                                if dir == GuitarBrushDirection::Up {
+                                    order.reverse();
+                                }
+                                let mut offs = vec![0.0f64; notes_data.len()];
+                                for (rank, &idx) in order.iter().enumerate() {
+                                    offs[idx] = (rank as f64) * 0.035;
+                                }
+                                offs
+                            } else {
+                                vec![0.0; notes_data.len()]
+                            }
+                        } else {
+                            (0..notes_data.len())
+                                .map(|idx| (idx as f64) * arp_step)
+                                .collect()
                         };
                         for (k, nd) in notes_data.iter().enumerate() {
                             let tech = nd.technique;
@@ -877,6 +961,10 @@ pub fn compile_score_timeline_with_options(
                             if tech.dead_note {
                                 note_vel =
                                     ((note_vel as f32) * 0.76).round().clamp(16.0, 127.0) as u8;
+                            }
+                            if tech.ghost_note {
+                                note_vel =
+                                    ((note_vel as f32) * 0.48).round().clamp(14.0, 127.0) as u8;
                             }
                             let was_tied = tied_midi_skips[p_idx][v_idx].contains(&midi);
                             if was_tied {
@@ -938,16 +1026,22 @@ pub fn compile_score_timeline_with_options(
                                     ));
                                 }
                             } else {
-                                let note_start = ev_start + (k as f64) * arp_step;
+                                let note_start =
+                                    ev_start + brush_offsets.get(k).copied().unwrap_or(0.0);
                                 let note_palm_muted =
                                     tech.palm_mute || in_pm_span || tech.dead_note;
-                                let base_dur = if tech.dead_note {
+                                let note_let_ring =
+                                    !note_palm_muted && (tech.let_ring || in_lr_span);
+                                let mut base_dur = if tech.dead_note {
                                     0.06
                                 } else if note_palm_muted {
                                     (ev_dur * dur_factor * 0.42).max(0.06)
                                 } else {
                                     (ev_dur * dur_factor).max(0.08)
                                 };
+                                if note_let_ring {
+                                    base_dur = (base_dur * 1.75).min(4.0);
+                                }
                                 let final_dur = match pedal_end {
                                     Some(p_end)
                                         if !note_palm_muted && p_end > note_start + base_dur =>
@@ -986,6 +1080,7 @@ pub fn compile_score_timeline_with_options(
                                     glide_delay_ratio,
                                     palm_muted: note_palm_muted,
                                     harmonic_pure: tech.harmonic.is_some(),
+                                    vibrato: tech.vibrato,
                                 });
                             }
                             if ev.is_note_tied(k) {

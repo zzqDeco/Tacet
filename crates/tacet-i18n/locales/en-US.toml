@@ -27,6 +27,8 @@ export_png = "Export High-DPI PNG…"
 export_pdf = "Export Paginated PDF…"
 export_musicxml = "Export MusicXML…"
 export_mxl = "Export Compressed MXL…"
+export_gp = "Export Guitar Pro (.gp)…"
+export_gp5 = "Export Guitar Pro 5 (.gp5)…"
 export_midi = "Export Standard MIDI (.mid)…"
 export_wav = "Export Audio WAV…"
 export_abc = "Export ABC Notation…"
@@ -188,12 +190,41 @@ toggle_midi_record = "Toggle Live Hardware MIDI Recording"
 gm_piano = "Instrument (Active Part): Acoustic Grand Piano (GM 0)"
 gm_epiano = "Instrument (Active Part): Electric Piano 1 (GM 4)"
 gm_nylon_guitar = "Instrument (Active Part): Acoustic Guitar Nylon (GM 24)"
+gm_steel_guitar = "Instrument (Active Part): Acoustic Guitar Steel (GM 25)"
+gm_clean_electric = "Instrument (Active Part): Electric Guitar Clean (GM 27)"
+gm_overdrive_guitar = "Instrument (Active Part): Overdriven Electric Guitar (GM 29)"
 gm_acoustic_bass = "Instrument (Active Part): Acoustic Bass (GM 32)"
+gm_electric_bass = "Instrument (Active Part): Electric Bass Finger (GM 33)"
 gm_violin = "Instrument (Active Part): Violin (GM 40)"
 gm_cello = "Instrument (Active Part): Cello (GM 42)"
 gm_trumpet = "Instrument (Active Part): Trumpet (GM 56)"
 gm_flute = "Instrument (Active Part): Flute (GM 73)"
 gm_synth_pad = "Instrument (Active Part): Warm Synth Pad (GM 89)"
+guitar_tuning_standard = "Guitar Tuning: 6-String Standard (E A D G B E)"
+guitar_tuning_drop_d = "Guitar Tuning: 6-String Drop D (D A D G B E)"
+guitar_tuning_eb = "Guitar Tuning: 6-String E♭ Half-Step Down"
+guitar_tuning_dadgad = "Guitar Tuning: 6-String DADGAD"
+guitar_tuning_open_g = "Guitar Tuning: 6-String Open G (D G D G B D)"
+guitar_tuning_7str = "Guitar Tuning: 7-String Standard (B E A D G B E)"
+guitar_tuning_bass4 = "Bass Tuning: 4-String Standard Electric Bass (E A D G)"
+guitar_tuning_bass5 = "Bass Tuning: 5-String Standard Electric Bass (B E A D G)"
+guitar_tuning_ukulele = "Ukulele Tuning: 4-String Standard (G C E A)"
+guitar_capo_0 = "Guitar Capo: Remove Capo (0)"
+guitar_capo_2 = "Guitar Capo: Fret 2 (Capo II)"
+guitar_capo_3 = "Guitar Capo: Fret 3 (Capo III)"
+guitar_capo_4 = "Guitar Capo: Fret 4 (Capo IV)"
+guitar_capo_5 = "Guitar Capo: Fret 5 (Capo V)"
+guitar_capo_up = "Guitar Capo: Move Up +1 Fret"
+guitar_capo_down = "Guitar Capo: Move Down −1 Fret"
+guitar_toggle_chord_diagrams = "Toggle Guitar Chord Fretboard Diagrams (Auto-Fill)"
+mixer_toggle_solo = "Mixer: Toggle Active Part Solo (S)"
+mixer_toggle_mute = "Mixer: Toggle Active Part Mute (M)"
+mixer_reset_all = "Mixer: Clear All Mute & Solo"
+mixer_vol_up = "Mixer: Increase Active Part Volume (+15%)"
+mixer_vol_down = "Mixer: Decrease Active Part Volume (−15%)"
+mixer_pan_left = "Mixer: Pan Active Part Left (L)"
+mixer_pan_center = "Mixer: Center Active Part Pan (C)"
+mixer_pan_right = "Mixer: Pan Active Part Right (R)"
 refresh_midi = "Refresh Hardware MIDI Ports"
 synth_builtin = "Synthesizer: Built-in Acoustic Piano"
 synth_cycle = "Synthesizer: Cycle Installed / Recent Synths"
@@ -573,8 +604,21 @@ table = [
     ["B / ⇧B", "Cycle bend interval (1/2 → full → 1½ → off) / toggle bend release"],
     ["S / H", "Cycle slide (up / down / legato) / toggle Hammer-On & Pull-Off (H/P)"],
     ["X / O / M", "Toggle dead note (✕) / harmonic (<12> natural→artificial) / palm mute (P.M.)"],
+    ["V / T / L / G / D / U", "Toggle vibrato (~~~) / tap (T) / let ring / ghost note (n) / brush down (↓) & brush up (↑)"],
     ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6", "Set selected event duration (whole / half / quarter / 8th / 16th)"],
-    ["⌘O Import Guitar Pro", "Native .gp (GP7/GP8) and .gp3/.gp4/.gp5 multi-track import (tunings, capo, chord frames & drums)"],
+    ["⌃⌥F / ⌘K Tunings & Capo", "Toggle chord fretboard diagrams (auto-fill) / 9 Guitar, Bass & Ukulele tunings & Capo 0–12"],
+    ["⌃⌥G / ⌃⌥⇧G", "Export Guitar Pro (.gp) / Guitar Pro 5 (.gp5) (⌘O imports .gp/.gp3/.gp4/.gp5 natively)"],
+]
+
+[[manual.sections]]
+heading = "Direct Canvas Drum Kit & Live Multi-Track Mixer"
+table = [
+    ["K (B) / S / X", "Toggle drum voices directly on Percussion staff: Kick / Snare / Side Stick"],
+    ["H / O / P / C / R", "Closed Hi-Hat / Open Hi-Hat / Pedal Hi-Hat / Crash Cymbal / Ride Cymbal"],
+    ["1 / 2 / 3 / G / A", "High Tom / Mid Tom / Floor Tom / Ghost Note (●) / Accent"],
+    ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6 / ⌫", "Set drum event duration / clear selected event to rest"],
+    ["⌃⌥S / ⌃⌥U / ⌃⌥⇧U", "Live Practice Mixer: toggle Part Solo (S) / Mute (M) / clear all Mute & Solo mid-playback"],
+    ["Sidebar Vol / Pan Pills", "Hot-swap per-part Volume (100/75/50/25%) & Stereo Pan (L/C/R) live without stopping playback"],
 ]
 
 [[manual.sections]]
