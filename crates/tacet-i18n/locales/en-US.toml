@@ -564,6 +564,20 @@ table = [
 ]
 
 [[manual.sections]]
+heading = "Direct Canvas Guitar TAB & Guitar Pro"
+table = [
+    ["↑ / ↓", "Move armed string cursor up / down across 4–8 TAB strings"],
+    ["0 – 9 (two-digit 0–29)", "Type fret directly on armed string (380 ms 2-digit window; splits rests or stacks chords)"],
+    ["⇧↑ / ⇧↓", "Shift fret on armed string by +1 / −1 semitone"],
+    ["⌫ / Delete", "Clear note on armed string only (converts to rest when last string is cleared)"],
+    ["B / ⇧B", "Cycle bend interval (1/2 → full → 1½ → off) / toggle bend release"],
+    ["S / H", "Cycle slide (up / down / legato) / toggle Hammer-On & Pull-Off (H/P)"],
+    ["X / O / M", "Toggle dead note (✕) / harmonic (<12> natural→artificial) / palm mute (P.M.)"],
+    ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6", "Set selected event duration (whole / half / quarter / 8th / 16th)"],
+    ["⌘O Import Guitar Pro", "Native .gp (GP7/GP8) and .gp3/.gp4/.gp5 multi-track import (tunings, capo, chord frames & drums)"],
+]
+
+[[manual.sections]]
 heading = "Command Palette, Dual View, Parts & MIDI I/O (v0.5–v0.6)"
 paragraphs = [
     "Press ⌘K (or / on the canvas) to open the searchable Command Palette for hairpins, sustain pedal, ottava lines (8va/8vb), grace notes, ornaments (trill, mordent, turn, arpeggio, tremolo, glissando), rehearsal marks ([A]/[B]), pickup bars, D.C./D.S./Fine/Coda, multi-verse lyrics, GM instruments, and smart transposition.",

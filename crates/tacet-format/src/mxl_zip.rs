@@ -23,12 +23,16 @@ const CONTAINER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 /// Packs a UTF-8 MusicXML document into a standards-compliant compressed `.mxl` ZIP archive.
 pub fn write_mxl_archive(musicxml_utf8: &str) -> Result<Vec<u8>, FormatError> {
-    let entries: [(&str, &[u8]); 2] = [
+    write_zip_entries(&[
         ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
         ("score.musicxml", musicxml_utf8.as_bytes()),
-    ];
+    ])
+}
 
-    let mut out = Vec::with_capacity(musicxml_utf8.len() / 2 + 512);
+/// Packs `(entry_name, raw_bytes)` pairs into a standards-compliant Deflate PKZIP archive.
+pub(crate) fn write_zip_entries(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, FormatError> {
+    let total_raw: usize = entries.iter().map(|(_, b)| b.len()).sum();
+    let mut out = Vec::with_capacity(total_raw / 2 + 512);
     struct CentralRecord<'a> {
         name: &'a str,
         crc: u32,
@@ -38,14 +42,14 @@ pub fn write_mxl_archive(musicxml_utf8: &str) -> Result<Vec<u8>, FormatError> {
     }
     let mut central = Vec::with_capacity(entries.len());
 
-    for (name, raw) in entries {
+    for &(name, raw) in entries {
         let crc = crc32fast::hash(raw);
         let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
         enc.write_all(raw)
-            .map_err(|e| FormatError::Serialize(format!("mxl deflate error: {e}")))?;
+            .map_err(|e| FormatError::Serialize(format!("zip deflate error: {e}")))?;
         let compressed = enc
             .finish()
-            .map_err(|e| FormatError::Serialize(format!("mxl finish error: {e}")))?;
+            .map_err(|e| FormatError::Serialize(format!("zip finish error: {e}")))?;
 
         let offset = out.len() as u32;
         let name_bytes = name.as_bytes();
@@ -176,10 +180,9 @@ fn inflate_entry(bytes: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, FormatError>
     }
 }
 
-/// Extracts the primary MusicXML UTF-8 document from a compressed `.mxl` ZIP buffer.
-pub fn extract_mxl_musicxml(bytes: &[u8]) -> Result<String, FormatError> {
+fn parse_zip_entries(bytes: &[u8]) -> Result<Vec<ZipEntry>, FormatError> {
     if bytes.len() < 22 {
-        return Err(FormatError::Parse("mxl file too short".to_owned()));
+        return Err(FormatError::Parse("zip archive too short".to_owned()));
     }
     let search_start = bytes.len().saturating_sub(65_557);
     let mut eocd_pos = None;
@@ -193,7 +196,7 @@ pub fn extract_mxl_musicxml(bytes: &[u8]) -> Result<String, FormatError> {
     let count = read_u16(bytes, eocd + 10)? as usize;
     if count > MAX_MXL_ENTRIES {
         return Err(FormatError::Parse(format!(
-            "mxl archive entry count ({count}) exceeds maximum limit ({MAX_MXL_ENTRIES})"
+            "zip archive entry count ({count}) exceeds maximum limit ({MAX_MXL_ENTRIES})"
         )));
     }
     let cd_offset = read_u32(bytes, eocd + 16)? as usize;
@@ -225,6 +228,41 @@ pub fn extract_mxl_musicxml(bytes: &[u8]) -> Result<String, FormatError> {
         });
         pos += 46 + name_len + extra_len + comment_len;
     }
+    Ok(entries)
+}
+
+/// Extracts the first matching candidate entry (case-insensitive) from a PKZIP archive,
+/// enforcing the 32 MiB ZIP-bomb ceiling.
+pub(crate) fn extract_zip_entry_bytes(
+    bytes: &[u8],
+    candidates: &[&str],
+) -> Result<Vec<u8>, FormatError> {
+    let entries = parse_zip_entries(bytes)?;
+    for &cand in candidates {
+        if let Some(entry) = entries.iter().find(|e| e.name.eq_ignore_ascii_case(cand)) {
+            return inflate_entry(bytes, entry);
+        }
+    }
+    // Fallback: match by suffix (e.g. `.gpif`).
+    for &cand in candidates {
+        if let Some(suffix) = cand.strip_prefix('*') {
+            if let Some(entry) = entries
+                .iter()
+                .find(|e| e.name.to_ascii_lowercase().ends_with(suffix))
+            {
+                return inflate_entry(bytes, entry);
+            }
+        }
+    }
+    Err(FormatError::Parse(format!(
+        "no matching entry ({}) found in ZIP archive",
+        candidates.join(", ")
+    )))
+}
+
+/// Extracts the primary MusicXML UTF-8 document from a compressed `.mxl` ZIP buffer.
+pub fn extract_mxl_musicxml(bytes: &[u8]) -> Result<String, FormatError> {
+    let entries = parse_zip_entries(bytes)?;
 
     // Prefer META-INF/container.xml rootfile declaration if present.
     let mut preferred_path: Option<String> = None;
@@ -267,7 +305,7 @@ pub fn extract_mxl_musicxml(bytes: &[u8]) -> Result<String, FormatError> {
 }
 
 /// Decodes UTF-8 (with optional BOM), UTF-16 LE (`FF FE`), or UTF-16 BE (`FE FF`) XML bytes.
-fn decode_xml_bytes(raw: &[u8]) -> Result<String, FormatError> {
+pub(crate) fn decode_xml_bytes(raw: &[u8]) -> Result<String, FormatError> {
     if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
         let units: Vec<u16> = raw[2..]
             .as_chunks::<2>()

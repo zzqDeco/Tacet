@@ -13,9 +13,9 @@ use std::sync::Mutex;
 
 use tacet_authoring_api::{build_measure_patch_transaction, DialectContext, TextDialect};
 use tacet_dialects::{JianpuDialect, LilyRelativeDialect};
-use tacet_format::{import_abc, import_musicxml, import_mxl};
+use tacet_format::{import_abc, import_guitar_pro, import_musicxml, import_mxl};
 use tacet_ir::{
-    decompose_duration, decompose_tuplet, DocumentHistory, EventKind, MusicalDuration,
+    decompose_duration, decompose_tuplet, Clef, DocumentHistory, EventKind, MusicalDuration,
     ScoreDocument,
 };
 
@@ -33,6 +33,10 @@ fn list_ground_truth_files() -> Vec<String> {
                 || name.ends_with(".musicxml")
                 || name.ends_with(".xml")
                 || name.ends_with(".abc")
+                || name.ends_with(".gp")
+                || name.ends_with(".gp3")
+                || name.ends_with(".gp4")
+                || name.ends_with(".gp5")
             {
                 Some(name)
             } else {
@@ -42,8 +46,8 @@ fn list_ground_truth_files() -> Vec<String> {
         .collect();
     names.sort();
     assert!(
-        names.len() >= 100,
-        "expected >= 100 Ground Truth works, found {}",
+        names.len() >= 150,
+        "expected >= 150 Ground Truth works, found {}",
         names.len()
     );
     names
@@ -52,7 +56,13 @@ fn list_ground_truth_files() -> Vec<String> {
 fn load_ground_truth(name: &str) -> ScoreDocument {
     let path = corpus_dir().join(name);
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {name}: {e}"));
-    if name.ends_with(".mxl") {
+    if name.ends_with(".gp")
+        || name.ends_with(".gp3")
+        || name.ends_with(".gp4")
+        || name.ends_with(".gp5")
+    {
+        import_guitar_pro(&bytes).unwrap_or_else(|e| panic!("import_guitar_pro {name}: {e}"))
+    } else if name.ends_with(".mxl") {
         import_mxl(&bytes).unwrap_or_else(|e| panic!("import_mxl {name}: {e}"))
     } else if name.ends_with(".abc") {
         let s = String::from_utf8(bytes).expect("utf8 abc");
@@ -95,7 +105,13 @@ fn is_standard_dialect_measure(
     m_idx: usize,
     require_monophonic: bool,
 ) -> bool {
-    let Some(m) = doc.parts.get(p_idx).and_then(|p| p.measures.get(m_idx)) else {
+    let Some(part) = doc.parts.get(p_idx) else {
+        return false;
+    };
+    if part.initial_clef == Clef::Percussion {
+        return false;
+    }
+    let Some(m) = part.measures.get(m_idx) else {
         return false;
     };
     let Some(v0) = m.voices.first() else {

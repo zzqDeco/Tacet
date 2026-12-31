@@ -18,7 +18,17 @@ pub fn is_supported_score_file(path: &Path) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "tacet" | "musicxml" | "xml" | "mxl" | "mid" | "midi" | "abc"
+        "tacet"
+            | "musicxml"
+            | "xml"
+            | "mxl"
+            | "mid"
+            | "midi"
+            | "abc"
+            | "gp"
+            | "gp3"
+            | "gp4"
+            | "gp5"
     )
 }
 

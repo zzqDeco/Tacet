@@ -304,10 +304,7 @@ impl TextDialect for JianpuDialect {
             if tok.starts_with('[') && tok.ends_with(']') && tok.len() >= 2 {
                 let label = tok[1..tok.len() - 1].trim();
                 if !label.is_empty() {
-                    chords.push(AnchoredChordSymbol {
-                        beat_offset: total_duration,
-                        text: label.to_owned(),
-                    });
+                    chords.push(AnchoredChordSymbol::new(total_duration, label));
                 }
                 continue;
             }

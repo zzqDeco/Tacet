@@ -451,9 +451,30 @@ pub fn build_measure_patch_transaction_with_time(
 
     if caps.target_lens.contains(LensMask::CHORD_SYMBOLS) {
         if let Some(chords) = &parsed.chords {
+            // Non-destructive lens merge: preserve existing ChordFretboard diagrams on matching
+            // chord symbols when a text dialect projects/parses plain `[Am]` chord labels.
+            let merged_chords: Vec<AnchoredChordSymbol> = chords
+                .iter()
+                .map(|c| {
+                    if c.fretboard.is_some() {
+                        return c.clone();
+                    }
+                    let preserved_fb = measure
+                        .chords
+                        .iter()
+                        .find(|old| old.beat_offset == c.beat_offset && old.text == c.text)
+                        .or_else(|| measure.chords.iter().find(|old| old.text == c.text))
+                        .and_then(|old| old.fretboard.clone());
+                    AnchoredChordSymbol {
+                        beat_offset: c.beat_offset,
+                        text: c.text.clone(),
+                        fretboard: preserved_fb,
+                    }
+                })
+                .collect();
             ops.push(ScoreOp::SetChordSymbols {
                 measure: measure.id,
-                chords: chords.clone(),
+                chords: merged_chords,
             });
         }
     }
@@ -872,10 +893,9 @@ mod tests {
             1,
             TimedEvent::note(Pitch::new(DiatonicStep::E, 0, 3), 2, 0),
         );
-        doc.parts[p].measures[0].chords.push(AnchoredChordSymbol {
-            beat_offset: Ratio::new(0, 1),
-            text: "Cmaj7".to_owned(),
-        });
+        doc.parts[p].measures[0]
+            .chords
+            .push(AnchoredChordSymbol::new(Ratio::new(0, 1), "Cmaj7"));
         doc.parts[p].measures[0]
             .lyrics
             .push(LyricToken::new(0, "La", false, 1));

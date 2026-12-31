@@ -1142,4 +1142,118 @@ mod tests {
             "expected ~3.0x duration ratio between 0.5x and 1.5x speed, got {ratio:.2} ({blocks_half} vs {blocks_fast})"
         );
     }
+
+    #[test]
+    fn guitar_techniques_audio_harmonics_dead_notes_palm_mute_and_pitch_bend() {
+        use tacet_ir::{
+            Clef, EventKind, FretPosition, GuitarHarmonicKind, GuitarSlideKind, GuitarTechnique,
+            KeySignature, NoteData, ScoreMetadata, TimeSignature, TimedEvent,
+        };
+
+        let mut doc = ScoreDocument::new(ScoreMetadata {
+            title: "Guitar Tech Audio".to_owned(),
+            composer: String::new(),
+            initial_key: KeySignature::new(0),
+            initial_time: TimeSignature::new(4, 4),
+            initial_tempo_bpm: 120,
+        });
+        let p = doc.add_part("g", "Guitar", Clef::Tab);
+        doc.alloc_measure(p);
+        let key = KeySignature::new(0);
+        let mk = |s: u8, f: u8, tech: GuitarTechnique| {
+            let pitch = FretPosition::new(s, f).pitch_in_key(key);
+            let mut nd = NoteData::with_fret(pitch, s, f, false);
+            nd.technique = tech;
+            let mut ev = TimedEvent::note(pitch, 4, 0);
+            ev.kind = EventKind::Note(nd);
+            ev
+        };
+
+        // Beat 0: Dead note (`X`) -> ultra-short percussive gate (`<= 0.08` beats)
+        doc.push_event(
+            p,
+            0,
+            0,
+            mk(
+                6,
+                0,
+                GuitarTechnique {
+                    dead_note: true,
+                    ..Default::default()
+                },
+            ),
+        );
+        // Beat 1: Natural harmonic at 12th fret (`1:12` = MIDI 76 -> harmonic +12 => MIDI 88!)
+        doc.push_event(
+            p,
+            0,
+            0,
+            mk(
+                1,
+                12,
+                GuitarTechnique {
+                    harmonic: Some(GuitarHarmonicKind::Natural),
+                    ..Default::default()
+                },
+            ),
+        );
+        // Beat 2: Full-step bend (`bend_quarter_tones = 4` -> +2.0 semitones)
+        doc.push_event(
+            p,
+            0,
+            0,
+            mk(
+                2,
+                8,
+                GuitarTechnique {
+                    bend_quarter_tones: 4,
+                    ..Default::default()
+                },
+            ),
+        );
+        // Beat 3: Palm mute + slide down
+        doc.push_event(
+            p,
+            0,
+            0,
+            mk(
+                3,
+                7,
+                GuitarTechnique {
+                    palm_mute: true,
+                    slide: Some(GuitarSlideKind::LegatoDown),
+                    ..Default::default()
+                },
+            ),
+        );
+
+        let tl = compile_score_timeline(&doc, 0);
+        assert_eq!(tl.events.len(), 4);
+        assert!(tl.events[0].duration_beats <= 0.08 && tl.events[0].palm_muted);
+        assert_eq!(tl.events[1].midi, 88);
+        assert!(tl.events[1].harmonic_pure);
+        assert!((tl.events[2].glide_semitones - 2.0).abs() < 1e-4);
+        assert!(tl.events[3].palm_muted && tl.events[3].duration_beats < 0.50);
+        assert!(tl.events[3].glide_semitones < 0.0);
+
+        // Verify pitch bend physically raises waveform frequency over time in BuiltinPianoSynth.
+        let sr = 44_100u32;
+        let mut synth = BuiltinPianoSynth::new(sr);
+        synth.note_on_articulated(0, 64, 110, 0.5, 4.0, false, 0.05, false, false);
+        let mut l = vec![0.0f32; 22_050];
+        let mut r = vec![0.0f32; 22_050];
+        synth.render(&mut l, &mut r);
+        let zcr = |slice: &[f32]| -> usize {
+            slice
+                .windows(2)
+                .filter(|w| (w[0] <= 0.0 && w[1] > 0.0) || (w[0] >= 0.0 && w[1] < 0.0))
+                .count()
+        };
+        let early_zc = zcr(&l[400..4400]);
+        let late_zc = zcr(&l[16_000..20_000]);
+        assert!(
+            late_zc > early_zc + 10,
+            "upward pitch bend must raise zero-crossing frequency (early={early_zc}, late={late_zc})"
+        );
+    }
 }

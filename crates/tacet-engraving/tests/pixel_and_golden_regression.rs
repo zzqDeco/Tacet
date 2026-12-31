@@ -807,10 +807,10 @@ fn build_compound_6_8_fixture() -> ScoreDocument {
         end: false,
         volta: None,
     };
-    doc.parts[0].measures[0].chords = vec![tacet_ir::AnchoredChordSymbol {
-        beat_offset: Ratio::new(0, 1),
-        text: "Fmaj7".to_owned(),
-    }];
+    doc.parts[0].measures[0].chords = vec![tacet_ir::AnchoredChordSymbol::new(
+        Ratio::new(0, 1),
+        "Fmaj7",
+    )];
     for (s, a, o) in [
         (DiatonicStep::F, 0, 4),
         (DiatonicStep::G, 0, 4),
@@ -1442,10 +1442,8 @@ fn build_guitar_tab_torture_fixture() -> ScoreDocument {
 
     // M1: Repeat start, chords, unbeamed dotted-8th + 16th + quarter rest + half note (bottom-aligned stem)
     doc.parts[p].measures[0].repeat.start = true;
-    doc.parts[p].measures[0].chords = vec![tacet_ir::AnchoredChordSymbol {
-        beat_offset: Ratio::new(0, 1),
-        text: "Em".to_owned(),
-    }];
+    doc.parts[p].measures[0].chords =
+        vec![tacet_ir::AnchoredChordSymbol::new(Ratio::new(0, 1), "Em")];
     doc.push_event(
         p,
         0,
@@ -1478,10 +1476,8 @@ fn build_guitar_tab_torture_fixture() -> ScoreDocument {
     ];
 
     // M2: Same-string hammer-on slur (1:5 -> 1:7), double-digit frets (1:12, 1:15, 1:19, 1:24), beamed 16ths
-    doc.parts[p].measures[1].chords = vec![tacet_ir::AnchoredChordSymbol {
-        beat_offset: Ratio::new(0, 1),
-        text: "Am7".to_owned(),
-    }];
+    doc.parts[p].measures[1].chords =
+        vec![tacet_ir::AnchoredChordSymbol::new(Ratio::new(0, 1), "Am7")];
     doc.push_event(
         p,
         1,
@@ -1528,10 +1524,8 @@ fn build_guitar_tab_torture_fixture() -> ScoreDocument {
         end: true,
         volta: Some(1),
     };
-    doc.parts[p].measures[2].chords = vec![tacet_ir::AnchoredChordSymbol {
-        beat_offset: Ratio::new(0, 1),
-        text: "B7".to_owned(),
-    }];
+    doc.parts[p].measures[2].chords =
+        vec![tacet_ir::AnchoredChordSymbol::new(Ratio::new(0, 1), "B7")];
     doc.push_event(
         p,
         2,
@@ -1582,10 +1576,10 @@ fn build_guitar_tab_torture_fixture() -> ScoreDocument {
         time: Some(TimeSignature::new(6, 8)),
         tempo_bpm: None,
     });
-    doc.parts[p].measures[4].chords = vec![tacet_ir::AnchoredChordSymbol {
-        beat_offset: Ratio::new(0, 1),
-        text: "Cmaj7".to_owned(),
-    }];
+    doc.parts[p].measures[4].chords = vec![tacet_ir::AnchoredChordSymbol::new(
+        Ratio::new(0, 1),
+        "Cmaj7",
+    )];
     for (s, f) in [(5, 3), (4, 2), (3, 0), (2, 0), (1, 0), (2, 0)] {
         doc.push_event(p, 4, 0, mk_ev(&[(s, f)], 8, 0, false, SlurRole::None, None));
     }
@@ -1973,4 +1967,374 @@ fn guitar_tab_staff_tab_and_percussion_pixel_aesthetics_zero_collision() {
             audit_rendered_note_ink_density(&format!("{name}-{theme:?}"), &eng, &opt);
         }
     }
+}
+
+fn build_guitar_techniques_and_diagrams_fixture() -> ScoreDocument {
+    use tacet_ir::{
+        standard_guitar_chord_fretboard, AnchoredChordSymbol, FretPosition, GuitarHarmonicKind,
+        GuitarSlideKind, GuitarTechnique, BASS_4_STRING_TUNING_MIDI, STANDARD_GUITAR_TUNING_MIDI,
+    };
+
+    let key = KeySignature::new(0);
+    let gtr_tun = &STANDARD_GUITAR_TUNING_MIDI;
+    let bass_tun = &BASS_4_STRING_TUNING_MIDI;
+    let mut doc = ScoreDocument::new(ScoreMetadata {
+        title: "Guitar Techniques, Capo & 4-String Bass".to_owned(),
+        composer: "Tacet Visual QA".to_owned(),
+        initial_key: key,
+        initial_time: TimeSignature::new(4, 4),
+        initial_tempo_bpm: 108,
+    });
+    let p_gtr = doc.add_part("gtr", "Lead Guitar", Clef::Tab);
+    doc.parts[p_gtr].capo_fret = 2;
+    doc.parts[p_gtr].show_chord_diagrams = true;
+    doc.parts[p_gtr].gm_program = Some(25);
+
+    let p_bass = doc.add_part("bass", "4-String Bass", Clef::Tab);
+    doc.parts[p_bass].string_tuning = Some(bass_tun.to_vec());
+    doc.parts[p_bass].gm_program = Some(33);
+
+    let mut gtr_mids = Vec::new();
+    for _ in 0..4 {
+        gtr_mids.push(doc.alloc_measure(p_gtr));
+        doc.alloc_measure(p_bass);
+    }
+
+    let mk_tab = |tun: &[u8], capo: u8, s: u8, f: u8, den: u32, tech: GuitarTechnique| {
+        let p = FretPosition::new(s, f).pitch_in_key_with_tuning(key, tun, capo);
+        let mut nd = NoteData::with_fret(p, s, f, false);
+        nd.technique = tech;
+        let mut ev = TimedEvent::note(p, den, 0);
+        ev.kind = EventKind::Note(nd);
+        ev
+    };
+
+    for (m_idx, sym) in ["Am", "F", "C", "G7"].into_iter().enumerate() {
+        let fb = standard_guitar_chord_fretboard(sym).expect("standard guitar chord diagram");
+        doc.parts[p_gtr].measures[m_idx]
+            .chords
+            .push(AnchoredChordSymbol::with_fretboard(
+                Ratio::new(0, 1),
+                sym,
+                fb,
+            ));
+    }
+
+    let t0 = GuitarTechnique::default();
+    // M1 (Am): full bend, <12> natural harmonic, legato slide up 3:5 -> 3:7
+    doc.push_event(
+        p_gtr,
+        0,
+        0,
+        mk_tab(
+            gtr_tun,
+            2,
+            2,
+            8,
+            4,
+            GuitarTechnique {
+                bend_quarter_tones: 4,
+                ..Default::default()
+            },
+        ),
+    );
+    doc.push_event(
+        p_gtr,
+        0,
+        0,
+        mk_tab(
+            gtr_tun,
+            2,
+            1,
+            12,
+            4,
+            GuitarTechnique {
+                harmonic: Some(GuitarHarmonicKind::Natural),
+                ..Default::default()
+            },
+        ),
+    );
+    doc.push_event(
+        p_gtr,
+        0,
+        0,
+        mk_tab(
+            gtr_tun,
+            2,
+            3,
+            5,
+            4,
+            GuitarTechnique {
+                slide: Some(GuitarSlideKind::LegatoUp),
+                ..Default::default()
+            },
+        ),
+    );
+    doc.push_event(p_gtr, 0, 0, mk_tab(gtr_tun, 2, 3, 7, 4, t0));
+
+    // M2 (F): bend+release, H slur 1:5 -> 1:8, <7> natural harmonic
+    doc.push_event(
+        p_gtr,
+        1,
+        0,
+        mk_tab(
+            gtr_tun,
+            2,
+            2,
+            8,
+            4,
+            GuitarTechnique {
+                bend_quarter_tones: 4,
+                bend_release: true,
+                ..Default::default()
+            },
+        ),
+    );
+    let mut ho = mk_tab(
+        gtr_tun,
+        2,
+        1,
+        5,
+        4,
+        GuitarTechnique {
+            hammer_pull: true,
+            ..Default::default()
+        },
+    );
+    ho.slur = SlurRole::Start;
+    let mut ho_dst = mk_tab(gtr_tun, 2, 1, 8, 4, t0);
+    ho_dst.slur = SlurRole::End;
+    doc.push_event(p_gtr, 1, 0, ho);
+    doc.push_event(p_gtr, 1, 0, ho_dst);
+    doc.push_event(
+        p_gtr,
+        1,
+        0,
+        mk_tab(
+            gtr_tun,
+            2,
+            2,
+            7,
+            4,
+            GuitarTechnique {
+                harmonic: Some(GuitarHarmonicKind::Natural),
+                ..Default::default()
+            },
+        ),
+    );
+
+    // M3 (C): P.M. eighths + dead note ✕ + 1/2 bend + slide down
+    let pm = GuitarTechnique {
+        palm_mute: true,
+        ..Default::default()
+    };
+    let dead = GuitarTechnique {
+        dead_note: true,
+        ..Default::default()
+    };
+    doc.push_event(p_gtr, 2, 0, mk_tab(gtr_tun, 2, 6, 0, 8, pm));
+    doc.push_event(p_gtr, 2, 0, mk_tab(gtr_tun, 2, 6, 0, 8, pm));
+    doc.push_event(p_gtr, 2, 0, mk_tab(gtr_tun, 2, 5, 3, 8, dead));
+    doc.push_event(p_gtr, 2, 0, mk_tab(gtr_tun, 2, 5, 3, 8, pm));
+    doc.add_spanner(
+        SpannerKind::PalmMute,
+        p_gtr,
+        gtr_mids[2],
+        Ratio::new(0, 1),
+        gtr_mids[2],
+        Ratio::new(1, 2),
+        false,
+    );
+    doc.push_event(
+        p_gtr,
+        2,
+        0,
+        mk_tab(
+            gtr_tun,
+            2,
+            2,
+            5,
+            4,
+            GuitarTechnique {
+                bend_quarter_tones: 2,
+                ..Default::default()
+            },
+        ),
+    );
+    doc.push_event(
+        p_gtr,
+        2,
+        0,
+        mk_tab(
+            gtr_tun,
+            2,
+            2,
+            5,
+            4,
+            GuitarTechnique {
+                slide: Some(GuitarSlideKind::ShiftDown),
+                ..Default::default()
+            },
+        ),
+    );
+
+    // M4 (G7): slide arrival 2:3, P slur 1:8 -> 1:5, full chord
+    doc.push_event(p_gtr, 3, 0, mk_tab(gtr_tun, 2, 2, 3, 4, t0));
+    let mut po = mk_tab(
+        gtr_tun,
+        2,
+        1,
+        8,
+        4,
+        GuitarTechnique {
+            hammer_pull: true,
+            ..Default::default()
+        },
+    );
+    po.slur = SlurRole::Start;
+    let mut po_dst = mk_tab(gtr_tun, 2, 1, 5, 4, t0);
+    po_dst.slur = SlurRole::End;
+    doc.push_event(p_gtr, 3, 0, po);
+    doc.push_event(p_gtr, 3, 0, po_dst);
+    let chord_notes: Vec<NoteData> = [(6, 3), (5, 2), (4, 0), (3, 0), (2, 0), (1, 1)]
+        .into_iter()
+        .map(|(s, f)| {
+            let p = FretPosition::new(s, f).pitch_in_key_with_tuning(key, gtr_tun, 2);
+            NoteData::with_fret(p, s, f, false)
+        })
+        .collect();
+    let mut ch_ev = TimedEvent::note(chord_notes[0].pitch, 4, 0);
+    ch_ev.kind = EventKind::Chord(chord_notes);
+    doc.push_event(p_gtr, 3, 0, ch_ev);
+
+    // Part 1: 4-String Bass TAB across all 4 bars
+    let bass_bars: [[(u8, u8, GuitarTechnique); 4]; 4] = [
+        [(3, 0, t0), (3, 0, dead), (2, 2, t0), (1, 2, t0)],
+        [(4, 1, t0), (4, 1, dead), (3, 3, t0), (2, 3, t0)],
+        [
+            (3, 3, t0),
+            (
+                3,
+                3,
+                GuitarTechnique {
+                    slide: Some(GuitarSlideKind::LegatoUp),
+                    ..Default::default()
+                },
+            ),
+            (3, 5, t0),
+            (2, 5, t0),
+        ],
+        [(4, 3, t0), (3, 2, t0), (2, 0, t0), (4, 3, t0)],
+    ];
+    for (m_idx, bar) in bass_bars.iter().enumerate() {
+        for &(s, f, tech) in bar {
+            doc.push_event(p_bass, m_idx, 0, mk_tab(bass_tun, 0, s, f, 4, tech));
+        }
+    }
+
+    doc
+}
+
+#[test]
+fn guitar_techniques_tunings_and_chord_diagrams_golden_and_pixel_disjoint() {
+    let opt = deterministic_usvg_options();
+    let update = std::env::var("TACET_UPDATE_GOLDEN").as_deref() == Ok("1");
+    let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/golden_staff/guitar_techniques_and_diagrams_bravura.png");
+    let doc = build_guitar_techniques_and_diagrams_fixture();
+
+    for mode in [NotationViewMode::Staff, NotationViewMode::StaffTab] {
+        let eng = engrave_score_with_view(&doc, MusicFontTheme::Bravura, 92.0, mode);
+        let bbox_viols =
+            audit_engraved_score_with_measurer(&doc, &eng, measure_embedded_text_bbox_sp);
+        assert!(
+            bbox_viols.is_empty(),
+            "guitar techniques ({mode:?}) bbox audit failed: {bbox_viols:#?}"
+        );
+        let aes_viols = audit_typographic_aesthetics(&doc, &eng);
+        assert!(
+            aes_viols.is_empty(),
+            "guitar techniques ({mode:?}) aesthetics lint failed: {aes_viols:#?}"
+        );
+        for sys in &eng.systems {
+            audit_staff_system_pixel_layers(
+                &format!("guitar-techniques-{mode:?}"),
+                &eng,
+                sys,
+                &opt,
+                false,
+            );
+        }
+        audit_rendered_note_ink_density(&format!("guitar-techniques-{mode:?}"), &eng, &opt);
+
+        // Verify presence of 4-string TAB clef, dead-note X, Capo II, bend labels, H/P & P.M.
+        let all_prims: Vec<&DrawPrimitive> = eng
+            .systems
+            .iter()
+            .flat_map(|s| s.primitives.iter())
+            .collect();
+        assert!(
+            all_prims.iter().any(|p| matches!(
+                p,
+                DrawPrimitive::SmuflGlyph {
+                    glyph: Glyph::_4StringTabClef,
+                    ..
+                }
+            )),
+            "expected 4-string TAB clef glyph in {mode:?}"
+        );
+        assert!(
+            all_prims.iter().any(|p| matches!(
+                p,
+                DrawPrimitive::SmuflGlyph {
+                    glyph: Glyph::NoteheadXBlack,
+                    ..
+                }
+            )),
+            "expected dead-note NoteheadXBlack glyph in {mode:?}"
+        );
+        for needle in ["Capo II", "full", "1/2", "H", "P", "P.M."] {
+            assert!(
+                all_prims.iter().any(|p| matches!(
+                    p,
+                    DrawPrimitive::TextLabel { text, .. } if text == needle
+                )),
+                "expected text label '{needle}' in {mode:?}"
+            );
+        }
+    }
+
+    // Golden PNG comparison for standalone Staff view (`guitar_techniques_and_diagrams_bravura.png`)
+    let eng_golden =
+        engrave_score_with_view(&doc, MusicFontTheme::Bravura, 92.0, NotationViewMode::Staff);
+    let svg = render_to_svg(&eng_golden, 13.0);
+    let actual_pixmap = rasterize_svg_to_pixmap(&svg, &opt, false);
+    if update {
+        save_pixmap_png(&actual_pixmap, &golden_path);
+        return;
+    }
+    assert!(
+        golden_path.exists(),
+        "Missing Golden PNG {}. Generate with: TACET_UPDATE_GOLDEN=1 cargo test -p tacet-engraving --test pixel_and_golden_regression guitar_techniques_tunings_and_chord_diagrams",
+        golden_path.display()
+    );
+    let (gw, gh, golden_rgba) = load_png_rgba(&golden_path);
+    assert_eq!(
+        (actual_pixmap.width(), actual_pixmap.height()),
+        (gw, gh),
+        "Golden PNG dimension mismatch for guitar_techniques_and_diagrams_bravura"
+    );
+    let mut actual_rgba = vec![0u8; (gw * gh * 4) as usize];
+    for (i, p) in actual_pixmap.pixels().iter().enumerate() {
+        actual_rgba[i * 4] = p.red();
+        actual_rgba[i * 4 + 1] = p.green();
+        actual_rgba[i * 4 + 2] = p.blue();
+        actual_rgba[i * 4 + 3] = p.alpha();
+    }
+    let (ssim, diff_ratio, diff_px) = compute_rgba_ssim(&actual_rgba, &golden_rgba, gw, gh);
+    assert!(
+        ssim >= 0.9990 && diff_ratio <= 0.0005,
+        "Golden PNG regression failed for guitar_techniques_and_diagrams_bravura: SSIM={ssim:.6}, diff_ratio={:.5}% ({diff_px} px)",
+        diff_ratio * 100.0
+    );
 }

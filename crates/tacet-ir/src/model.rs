@@ -142,6 +142,7 @@ pub enum SpannerKind {
     OttavaDown,
     Ritardando,
     Accelerando,
+    PalmMute,
 }
 
 impl SpannerKind {
@@ -154,6 +155,7 @@ impl SpannerKind {
             Self::OttavaDown => "8vb",
             Self::Ritardando => "rit",
             Self::Accelerando => "accel",
+            Self::PalmMute => "palm-mute",
         }
     }
 
@@ -166,6 +168,7 @@ impl SpannerKind {
             "8vb" | "ottavadown" | "ottava-down" => Some(Self::OttavaDown),
             "rit" | "rit." | "ritardando" | "rall" | "rall." => Some(Self::Ritardando),
             "accel" | "accel." | "accelerando" => Some(Self::Accelerando),
+            "palm-mute" | "palmmute" | "pm" | "p.m." => Some(Self::PalmMute),
             _ => None,
         }
     }
@@ -280,6 +283,68 @@ pub enum SlurRole {
     StartAndEnd,
 }
 
+/// Guitar / fretted-instrument slide gesture direction and style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GuitarSlideKind {
+    ShiftUp,
+    ShiftDown,
+    LegatoUp,
+    LegatoDown,
+}
+
+impl GuitarSlideKind {
+    pub const fn is_up(self) -> bool {
+        matches!(self, Self::ShiftUp | Self::LegatoUp)
+    }
+
+    pub const fn is_legato(self) -> bool {
+        matches!(self, Self::LegatoUp | Self::LegatoDown)
+    }
+}
+
+/// Guitar harmonic articulation type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GuitarHarmonicKind {
+    Natural,
+    Artificial,
+}
+
+/// Per-note fretted-instrument expression flags preserved non-destructively in canonical IR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct GuitarTechnique {
+    /// Pitch bend amount in quarter-tones (`2` = 1/2 step, `4` = full step, `6` = 1½ steps, `8` = 2 steps).
+    #[serde(default)]
+    pub bend_quarter_tones: u8,
+    /// When `true`, bend peaks and returns back down (bend + release).
+    #[serde(default)]
+    pub bend_release: bool,
+    #[serde(default)]
+    pub slide: Option<GuitarSlideKind>,
+    #[serde(default)]
+    pub harmonic: Option<GuitarHarmonicKind>,
+    /// Muted / dead-string percussive hit (`✕` on TAB and `NoteheadXBlack` on 5-line staff).
+    #[serde(default)]
+    pub dead_note: bool,
+    /// Hammer-on / pull-off badge (`H` when ascending, `P` when descending) on slur start.
+    #[serde(default)]
+    pub hammer_pull: bool,
+    /// Single-note palm-mute articulation (synthesized into `P.M. - - -` spans when contiguous).
+    #[serde(default)]
+    pub palm_mute: bool,
+}
+
+impl GuitarTechnique {
+    pub const fn is_empty(&self) -> bool {
+        self.bend_quarter_tones == 0
+            && !self.bend_release
+            && self.slide.is_none()
+            && self.harmonic.is_none()
+            && !self.dead_note
+            && !self.hammer_pull
+            && !self.palm_mute
+    }
+}
+
 /// Individual notehead data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NoteData {
@@ -289,9 +354,12 @@ pub struct NoteData {
     /// Per-note tie flag allowing partial chord ties (e.g., sustaining an inner voice).
     #[serde(default)]
     pub tie_to_next: bool,
-    /// Optional explicit guitar / fretted-instrument `(string 1..=6, fret 0..=29)` placement.
+    /// Optional explicit guitar / fretted-instrument `(string 1..=8, fret 0..=29)` placement.
     #[serde(default)]
     pub fretted: Option<FretPosition>,
+    /// Optional fretted-instrument technique metadata (bend, slide, harmonic, dead note, H/P, P.M.).
+    #[serde(default)]
+    pub technique: GuitarTechnique,
 }
 
 impl NoteData {
@@ -301,6 +369,15 @@ impl NoteData {
             accidental_override: None,
             tie_to_next: false,
             fretted: None,
+            technique: GuitarTechnique {
+                bend_quarter_tones: 0,
+                bend_release: false,
+                slide: None,
+                harmonic: None,
+                dead_note: false,
+                hammer_pull: false,
+                palm_mute: false,
+            },
         }
     }
 
@@ -310,6 +387,15 @@ impl NoteData {
             accidental_override: None,
             tie_to_next,
             fretted: None,
+            technique: GuitarTechnique {
+                bend_quarter_tones: 0,
+                bend_release: false,
+                slide: None,
+                harmonic: None,
+                dead_note: false,
+                hammer_pull: false,
+                palm_mute: false,
+            },
         }
     }
 
@@ -319,14 +405,34 @@ impl NoteData {
             accidental_override: None,
             tie_to_next,
             fretted: Some(FretPosition::new(string, fret)),
+            technique: GuitarTechnique {
+                bend_quarter_tones: 0,
+                bend_release: false,
+                slide: None,
+                harmonic: None,
+                dead_note: false,
+                hammer_pull: false,
+                palm_mute: false,
+            },
         }
     }
 
     /// Reconciles any explicit `fretted` placement after `self.pitch` is transposed or mutated:
     /// shifts fret on the same string when playable (`0..=24`), otherwise clears to auto-solve.
     pub fn sync_fret_after_pitch_change(&mut self) {
+        self.sync_fret_after_pitch_change_with_tuning(&STANDARD_GUITAR_TUNING_MIDI, 0);
+    }
+
+    /// Tuning- and capo-aware version of `sync_fret_after_pitch_change`.
+    pub fn sync_fret_after_pitch_change_with_tuning(&mut self, open_tuning: &[u8], capo_fret: u8) {
+        let tuning = if open_tuning.is_empty() {
+            &STANDARD_GUITAR_TUNING_MIDI[..]
+        } else {
+            open_tuning
+        };
         if let Some(fp) = self.fretted {
-            let open = STANDARD_GUITAR_TUNING_MIDI[(fp.string.clamp(1, 6) - 1) as usize];
+            let idx = (fp.string.saturating_sub(1) as usize).min(tuning.len() - 1);
+            let open = tuning[idx].saturating_add(capo_fret);
             let midi = self.pitch.to_midi();
             if midi >= open && midi - open <= 24 {
                 self.fretted = Some(FretPosition::new(fp.string, midi - open));
@@ -450,11 +556,95 @@ impl TimedEvent {
     }
 }
 
+/// Fretboard chord voicing diagram (`string_frets` ordered LOW-to-HIGH, i.e. String N .. String 1,
+/// matching standard visual chord box layout left-to-right: `-1` = muted `×`, `0` = open `○`,
+/// `>= 1` = fret row offset relative to `first_fret`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ChordFretboard {
+    pub first_fret: u8,
+    pub string_frets: Vec<i8>,
+}
+
+impl ChordFretboard {
+    pub fn new(first_fret: u8, string_frets: Vec<i8>) -> Self {
+        Self {
+            first_fret: first_fret.max(1),
+            string_frets,
+        }
+    }
+}
+
+/// Built-in standard 6-string guitar chord voicing lookup for common lead-sheet & TAB symbols.
+pub fn standard_guitar_chord_fretboard(symbol: &str) -> Option<ChordFretboard> {
+    let base = symbol.trim().split('/').next()?.trim();
+    let (first_fret, frets): (u8, [i8; 6]) = match base {
+        "C" => (1, [-1, 3, 2, 0, 1, 0]),
+        "Cm" => (3, [-1, 1, 3, 3, 2, 1]),
+        "C7" => (1, [-1, 3, 2, 3, 1, 0]),
+        "Cmaj7" => (1, [-1, 3, 2, 0, 0, 0]),
+        "Cadd9" => (1, [-1, 3, 2, 0, 3, 0]),
+        "D" => (1, [-1, -1, 0, 2, 3, 2]),
+        "Dm" => (1, [-1, -1, 0, 2, 3, 1]),
+        "D7" => (1, [-1, -1, 0, 2, 1, 2]),
+        "Dmaj7" => (1, [-1, -1, 0, 2, 2, 2]),
+        "Dm7" => (1, [-1, -1, 0, 2, 1, 1]),
+        "Dsus4" => (1, [-1, -1, 0, 2, 3, 3]),
+        "E" => (1, [0, 2, 2, 1, 0, 0]),
+        "Em" => (1, [0, 2, 2, 0, 0, 0]),
+        "E7" => (1, [0, 2, 0, 1, 0, 0]),
+        "Em7" => (1, [0, 2, 2, 0, 3, 0]),
+        "Esus4" => (1, [0, 2, 2, 2, 0, 0]),
+        "F" => (1, [1, 3, 3, 2, 1, 1]),
+        "Fm" => (1, [1, 3, 3, 1, 1, 1]),
+        "Fmaj7" => (1, [-1, -1, 3, 2, 1, 0]),
+        "F#m" => (2, [1, 3, 3, 1, 1, 1]),
+        "G" => (1, [3, 2, 0, 0, 0, 3]),
+        "Gm" => (3, [1, 3, 3, 1, 1, 1]),
+        "G7" => (1, [3, 2, 0, 0, 0, 1]),
+        "A" => (1, [-1, 0, 2, 2, 2, 0]),
+        "Am" => (1, [-1, 0, 2, 2, 1, 0]),
+        "A7" => (1, [-1, 0, 2, 0, 2, 0]),
+        "Amaj7" => (1, [-1, 0, 2, 1, 2, 0]),
+        "Am7" => (1, [-1, 0, 2, 0, 1, 0]),
+        "Asus2" => (1, [-1, 0, 2, 2, 0, 0]),
+        "Asus4" => (1, [-1, 0, 2, 2, 3, 0]),
+        "B" => (2, [-1, 1, 3, 3, 3, 1]),
+        "Bm" => (2, [-1, 1, 3, 3, 2, 1]),
+        "B7" => (1, [-1, 2, 1, 2, 0, 2]),
+        "Bm7" => (2, [-1, 1, 3, 1, 2, 1]),
+        _ => return None,
+    };
+    Some(ChordFretboard::new(first_fret, frets.to_vec()))
+}
+
 /// Chord symbol anchored at a beat offset (in whole-note fractions from measure start).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnchoredChordSymbol {
     pub beat_offset: MusicalDuration,
     pub text: String,
+    pub fretboard: Option<ChordFretboard>,
+}
+
+impl AnchoredChordSymbol {
+    pub fn new(beat_offset: MusicalDuration, text: impl Into<String>) -> Self {
+        Self {
+            beat_offset,
+            text: text.into(),
+            fretboard: None,
+        }
+    }
+
+    pub fn with_fretboard(
+        beat_offset: MusicalDuration,
+        text: impl Into<String>,
+        fretboard: ChordFretboard,
+    ) -> Self {
+        Self {
+            beat_offset,
+            text: text.into(),
+            fretboard: Some(fretboard),
+        }
+    }
 }
 
 fn default_verse_one() -> u8 {
@@ -543,6 +733,15 @@ pub struct Part {
     pub muted: bool,
     /// Playback solo flag (when any part is soloed, only soloed parts play).
     pub solo: bool,
+    /// Optional fretted-instrument open-string MIDI pitches ordered String 1 (highest) .. String N (lowest).
+    /// Supports 4..=8 strings (e.g., 4-string Bass `[43, 38, 33, 28]`, Drop D, DADGAD, 7-string).
+    pub string_tuning: Option<Vec<u8>>,
+    /// Capo fret position (`0` = open nut, `1..=12` = Capo I..XII).
+    pub capo_fret: u8,
+    /// When `true`, renders guitar fretboard chord box diagrams above chord symbols on this part.
+    pub show_chord_diagrams: bool,
+    /// Optional staff-line count override (e.g. `Some(1)` for 1-line percussion staves).
+    pub staff_lines_override: Option<u8>,
     pub measures: Vec<Measure>,
 }
 
@@ -578,6 +777,19 @@ impl Part {
                 0
             }
         })
+    }
+
+    /// Returns the effective open-string tuning slice (String 1 highest .. String N lowest).
+    pub fn effective_string_tuning(&self) -> &[u8] {
+        match self.string_tuning.as_deref() {
+            Some(t) if !t.is_empty() && t.len() <= 8 => t,
+            _ => &STANDARD_GUITAR_TUNING_MIDI,
+        }
+    }
+
+    /// Returns the effective TAB string count (`4..=8`, defaulting to `6`).
+    pub fn effective_string_count(&self) -> usize {
+        self.effective_string_tuning().len().clamp(4, 8)
     }
 }
 
@@ -798,6 +1010,10 @@ impl ScoreDocument {
             transposition_semitones: 0,
             muted: false,
             solo: false,
+            string_tuning: None,
+            capo_fret: 0,
+            show_chord_diagrams: false,
+            staff_lines_override: None,
             measures: Vec::new(),
         });
         self.parts.len() - 1
@@ -905,6 +1121,10 @@ impl ScoreDocument {
         out.parts[dst_p].midi_channel = src_part.midi_channel;
         out.parts[dst_p].gm_program = src_part.gm_program;
         out.parts[dst_p].transposition_semitones = src_part.transposition_semitones;
+        out.parts[dst_p].string_tuning = src_part.string_tuning.clone();
+        out.parts[dst_p].capo_fret = src_part.capo_fret;
+        out.parts[dst_p].show_chord_diagrams = src_part.show_chord_diagrams;
+        out.parts[dst_p].staff_lines_override = src_part.staff_lines_override;
 
         let mut measure_map = std::collections::HashMap::new();
         for (m_idx, src_m) in src_part.measures.iter().enumerate() {
@@ -1201,6 +1421,10 @@ impl ScoreDocument {
             part.transposition_semitones.hash(&mut h);
             part.muted.hash(&mut h);
             part.solo.hash(&mut h);
+            part.string_tuning.hash(&mut h);
+            part.capo_fret.hash(&mut h);
+            part.show_chord_diagrams.hash(&mut h);
+            part.staff_lines_override.hash(&mut h);
             part.measures.len().hash(&mut h);
             for m in &part.measures {
                 hash_measure_structure(m, &mut h);
@@ -1226,6 +1450,10 @@ impl ScoreDocument {
             part.name.hash(&mut h);
             part.initial_clef.hash(&mut h);
             part.transposition_semitones.hash(&mut h);
+            part.string_tuning.hash(&mut h);
+            part.capo_fret.hash(&mut h);
+            part.show_chord_diagrams.hash(&mut h);
+            part.staff_lines_override.hash(&mut h);
             part.measures.len().hash(&mut h);
             for m in &part.measures {
                 hash_measure_structure(m, &mut h);
@@ -1293,6 +1521,7 @@ fn hash_measure_content(m: &Measure, events: &SlotMap<EventId, TimedEvent>, h: &
         ch.beat_offset.numer().hash(h);
         ch.beat_offset.denom().hash(h);
         ch.text.hash(h);
+        ch.fretboard.hash(h);
     }
     m.lyrics.len().hash(h);
     for lyr in &m.lyrics {

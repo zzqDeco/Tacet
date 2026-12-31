@@ -4,10 +4,10 @@ use num_rational::Ratio;
 use serde::{Deserialize, Serialize};
 use tacet_ir::{
     decompose_duration, format_duration_token, parse_duration_token, AnchoredChordSymbol,
-    ArticulationSet, Clef, DynamicMark, EventKind, GraceNote, KeySignature, LyricToken,
-    MeasureAttributes, MeasureRepeat, MusicalDuration, NavigationMark, NoteData, OrnamentSet,
-    Pitch, ScoreDocument, ScoreMetadata, ScoreSpanner, SlurRole, SpannerKind, TimeSignature,
-    TimedEvent,
+    ArticulationSet, ChordFretboard, Clef, DynamicMark, EventKind, GraceNote, GuitarHarmonicKind,
+    GuitarSlideKind, GuitarTechnique, KeySignature, LyricToken, MeasureAttributes, MeasureRepeat,
+    MusicalDuration, NavigationMark, NoteData, OrnamentSet, Pitch, ScoreDocument, ScoreMetadata,
+    ScoreSpanner, SlurRole, SpannerKind, TimeSignature, TimedEvent,
 };
 
 use crate::FormatError;
@@ -36,6 +36,10 @@ fn is_zero_i8(v: &i8) -> bool {
     *v == 0
 }
 
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct PartSection {
     id: String,
@@ -51,6 +55,14 @@ struct PartSection {
     muted: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     solo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    string_tuning: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    capo_fret: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    show_chord_diagrams: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    staff_lines_override: Option<u8>,
     #[serde(default)]
     measures: BTreeMap<String, MeasureSection>,
 }
@@ -118,12 +130,19 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
                     .chords
                     .iter()
                     .map(|c| {
-                        format!(
+                        let base = format!(
                             "{}/{}:{}",
                             c.beat_offset.numer(),
                             c.beat_offset.denom(),
                             escape_inline_field(&c.text, false)
-                        )
+                        );
+                        if let Some(fb) = &c.fretboard {
+                            let frets: Vec<String> =
+                                fb.string_frets.iter().map(|f| f.to_string()).collect();
+                            format!("{base}[{}:{}]", fb.first_fret, frets.join(","))
+                        } else {
+                            base
+                        }
                     })
                     .collect();
                 Some(encoded.join(" "))
@@ -207,6 +226,10 @@ pub fn to_tacet_string(doc: &ScoreDocument) -> Result<String, FormatError> {
             transpose_semitones: part.transposition_semitones,
             muted: part.muted,
             solo: part.solo,
+            string_tuning: part.string_tuning.clone(),
+            capo_fret: part.capo_fret,
+            show_chord_diagrams: part.show_chord_diagrams,
+            staff_lines_override: part.staff_lines_override,
             measures,
         });
     }
@@ -270,6 +293,12 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
         doc.parts[p_idx].transposition_semitones = part_sec.transpose_semitones.clamp(-36, 36);
         doc.parts[p_idx].muted = part_sec.muted;
         doc.parts[p_idx].solo = part_sec.solo;
+        doc.parts[p_idx].string_tuning = part_sec
+            .string_tuning
+            .filter(|t| !t.is_empty() && t.len() <= 8);
+        doc.parts[p_idx].capo_fret = part_sec.capo_fret.min(12);
+        doc.parts[p_idx].show_chord_diagrams = part_sec.show_chord_diagrams;
+        doc.parts[p_idx].staff_lines_override = part_sec.staff_lines_override;
 
         let mut ordered_measures: Vec<(u32, MeasureSection)> = part_sec
             .measures
@@ -340,13 +369,31 @@ pub fn from_tacet_str(input: &str) -> Result<ScoreDocument, FormatError> {
             if let Some(chords_str) = m_sec.chords {
                 let mut chords = Vec::new();
                 for tok in chords_str.split_whitespace() {
-                    if let Some((offset_str, label)) = tok.split_once(':') {
+                    if let Some((offset_str, raw_label)) = tok.split_once(':') {
                         let offset =
                             parse_ratio_offset(offset_str).unwrap_or_else(|| Ratio::new(0, 1));
-                        let (unescaped, _) = unescape_inline_field(label);
+                        let (label_part, fretboard) = if let Some(b_start) = raw_label.rfind('[') {
+                            if let Some(inner) = raw_label[b_start + 1..].strip_suffix(']') {
+                                let fb = inner.split_once(':').and_then(|(ff_s, frets_s)| {
+                                    let ff = ff_s.parse::<u8>().ok()?;
+                                    let frets: Vec<i8> = frets_s
+                                        .split(',')
+                                        .filter_map(|s| s.parse::<i8>().ok())
+                                        .collect();
+                                    (!frets.is_empty()).then(|| ChordFretboard::new(ff, frets))
+                                });
+                                (&raw_label[..b_start], fb)
+                            } else {
+                                (raw_label, None)
+                            }
+                        } else {
+                            (raw_label, None)
+                        };
+                        let (unescaped, _) = unescape_inline_field(label_part);
                         chords.push(AnchoredChordSymbol {
                             beat_offset: offset,
                             text: unescaped,
+                            fretboard,
                         });
                     }
                 }
@@ -480,7 +527,7 @@ fn parse_ratio_offset(s: &str) -> Option<MusicalDuration> {
 }
 
 fn encode_note_head(n: &NoteData) -> String {
-    match n.fretted {
+    let mut out = match n.fretted {
         Some(fp) => format!(
             "{}:{}:{}",
             n.pitch.to_canonical_string(),
@@ -488,17 +535,65 @@ fn encode_note_head(n: &NoteData) -> String {
             fp.fret
         ),
         None => n.pitch.to_canonical_string(),
+    };
+    if !n.technique.is_empty() {
+        let mut flags: Vec<String> = Vec::new();
+        if n.technique.bend_quarter_tones > 0 {
+            if n.technique.bend_release {
+                flags.push(format!("br{}", n.technique.bend_quarter_tones));
+            } else {
+                flags.push(format!("b{}", n.technique.bend_quarter_tones));
+            }
+        }
+        if let Some(sl) = n.technique.slide {
+            flags.push(
+                match sl {
+                    GuitarSlideKind::ShiftUp => "su",
+                    GuitarSlideKind::ShiftDown => "sd",
+                    GuitarSlideKind::LegatoUp => "lu",
+                    GuitarSlideKind::LegatoDown => "ld",
+                }
+                .to_owned(),
+            );
+        }
+        if let Some(hm) = n.technique.harmonic {
+            flags.push(
+                match hm {
+                    GuitarHarmonicKind::Natural => "hn",
+                    GuitarHarmonicKind::Artificial => "ha",
+                }
+                .to_owned(),
+            );
+        }
+        if n.technique.dead_note {
+            flags.push("x".to_owned());
+        }
+        if n.technique.hammer_pull {
+            flags.push("hp".to_owned());
+        }
+        if n.technique.palm_mute {
+            flags.push("pm".to_owned());
+        }
+        if !flags.is_empty() {
+            out.push('|');
+            out.push_str(&flags.join(";"));
+        }
     }
+    out
 }
 
 fn decode_note_head(raw: &str, tie_to_next: bool) -> Result<NoteData, FormatError> {
-    let mut parts = raw.split(':');
+    let (base_raw, tech_raw) = match raw.split_once('|') {
+        Some((b, t)) => (b, Some(t)),
+        None => (raw, None),
+    };
+    let mut parts = base_raw.split(':');
     let p_str = parts
         .next()
         .ok_or_else(|| FormatError::Parse(format!("empty note head: {raw}")))?;
     let pitch = Pitch::from_canonical_str(p_str).map_err(|e| FormatError::Parse(e.to_string()))?;
-    match (parts.next(), parts.next(), parts.next()) {
-        (None, _, _) => Ok(NoteData::with_tie(pitch, tie_to_next)),
+    let mut nd = match (parts.next(), parts.next(), parts.next()) {
+        (None, _, _) => NoteData::with_tie(pitch, tie_to_next),
         (Some(s_str), Some(f_str), None) => {
             let string: u8 = s_str
                 .parse()
@@ -506,17 +601,49 @@ fn decode_note_head(raw: &str, tie_to_next: bool) -> Result<NoteData, FormatErro
             let fret: u8 = f_str
                 .parse()
                 .map_err(|_| FormatError::Parse(format!("invalid TAB fret in '{raw}'")))?;
-            if !(1..=6).contains(&string) || fret > 29 {
+            if !(1..=8).contains(&string) || fret > 29 {
                 return Err(FormatError::Parse(format!(
                     "out-of-range TAB string:fret in '{raw}'"
                 )));
             }
-            Ok(NoteData::with_fret(pitch, string, fret, tie_to_next))
+            NoteData::with_fret(pitch, string, fret, tie_to_next)
         }
-        _ => Err(FormatError::Parse(format!(
-            "invalid fretted note head '{raw}'"
-        ))),
+        _ => {
+            return Err(FormatError::Parse(format!(
+                "invalid fretted note head '{raw}'"
+            )))
+        }
+    };
+    if let Some(flags_str) = tech_raw {
+        let mut tech = GuitarTechnique::default();
+        for tok in flags_str.split(';').filter(|s| !s.is_empty()) {
+            if let Some(num) = tok.strip_prefix("br") {
+                if let Ok(q) = num.parse::<u8>() {
+                    tech.bend_quarter_tones = q.min(12);
+                    tech.bend_release = true;
+                }
+            } else if let Some(num) = tok.strip_prefix('b') {
+                if let Ok(q) = num.parse::<u8>() {
+                    tech.bend_quarter_tones = q.min(12);
+                }
+            } else {
+                match tok {
+                    "su" => tech.slide = Some(GuitarSlideKind::ShiftUp),
+                    "sd" => tech.slide = Some(GuitarSlideKind::ShiftDown),
+                    "lu" => tech.slide = Some(GuitarSlideKind::LegatoUp),
+                    "ld" => tech.slide = Some(GuitarSlideKind::LegatoDown),
+                    "hn" => tech.harmonic = Some(GuitarHarmonicKind::Natural),
+                    "ha" => tech.harmonic = Some(GuitarHarmonicKind::Artificial),
+                    "x" => tech.dead_note = true,
+                    "hp" => tech.hammer_pull = true,
+                    "pm" => tech.palm_mute = true,
+                    _ => {}
+                }
+            }
+        }
+        nd.technique = tech;
     }
+    Ok(nd)
 }
 
 /// Canonical token encoding:

@@ -2574,10 +2574,10 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                                 tacet_ir::LyricToken::new(0, "Autumn", false, 1),
                             );
                             tab.document.parts[0].measures[5].chords.push(
-                                tacet_ir::AnchoredChordSymbol {
-                                    beat_offset: num_rational::Ratio::new(0, 1),
-                                    text: "Cmaj7".to_owned(),
-                                },
+                                tacet_ir::AnchoredChordSymbol::new(
+                                    num_rational::Ratio::new(0, 1),
+                                    "Cmaj7",
+                                ),
                             );
                             tab.bump_revision();
                         }
@@ -3454,8 +3454,193 @@ pub fn spawn_ui_self_test(studio: Entity<TacetStudio>, window: &mut Window, cx: 
                     "stage 27C Drum Kit playback must stop cleanly",
                 );
 
+                // Stage 28: Direct Canvas Guitar TAB Fret Entry (`0`–`29`, `↑`/`↓` string cursor,
+                // chord stacking, single-key `b`/`o`/`m`/`x` techniques, per-string `Backspace`)
+                // + Native `.gp5` & `.gp` Guitar Pro multi-track loading & live CoreText audit.
+                dispatch_studio_action(&studio, &OpenTemplateGuitarTabAction, window, cx);
+                let make_key = |k: &str, shift: bool| gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke {
+                        modifiers: Modifiers {
+                            shift,
+                            ..Modifiers::default()
+                        },
+                        key: k.to_owned(),
+                        key_char: None,
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                studio.update(cx, |s, cx| {
+                    s.ribbon_open = false;
+                    s.active_tab_mut().selection = tacet_authoring_api::ScoreSelection {
+                        part_idx: 0,
+                        measure_idx: 0,
+                        voice_idx: 0,
+                        event_idx: Some(0),
+                    };
+                    s.active_tab_string = 1;
+                    s.tab_digit_accumulator = None;
+                    window.focus(&s.canvas_focus, cx);
+
+                    // Type two-digit fret `1` then `2` within 380ms -> fret 12 on String 1!
+                    s.handle_canvas_key_down(&make_key("1", false), window, cx);
+                    s.handle_canvas_key_down(&make_key("2", false), window, cx);
+                });
+                {
+                    let doc = &studio.read(cx).active_tab().document;
+                    let ev0_id = doc.parts[0].measures[0].voices[0].events[0];
+                    let ev0 = doc.events.get(ev0_id).expect("stage 28 ev0");
+                    let has_1_12 = match &ev0.kind {
+                        tacet_ir::EventKind::Note(n) => {
+                            n.fretted == Some(tacet_ir::FretPosition::new(1, 12))
+                        }
+                        tacet_ir::EventKind::Chord(ns) => ns
+                            .iter()
+                            .any(|n| n.fretted == Some(tacet_ir::FretPosition::new(1, 12))),
+                        tacet_ir::EventKind::Rest => false,
+                    };
+                    assert_cond(
+                        has_1_12,
+                        format!("stage 28A typing '1' then '2' on String 1 must set fret 12, got {:?}", ev0.kind),
+                    );
+                }
+
+                // Move down to String 2, type `1` + `3` -> stack chord `{1:12, 2:13}`, then toggle b/o/m/x
+                studio.update(cx, |s, cx| {
+                    s.handle_canvas_key_down(&make_key("down", false), window, cx);
+                    assert_cond(
+                        s.active_tab_string == 2,
+                        format!("stage 28B 'down' must arm String 2, got {}", s.active_tab_string),
+                    );
+                    s.handle_canvas_key_down(&make_key("1", false), window, cx);
+                    s.handle_canvas_key_down(&make_key("3", false), window, cx);
+                    s.handle_canvas_key_down(&make_key("b", false), window, cx);
+                    s.handle_canvas_key_down(&make_key("o", false), window, cx);
+                    s.handle_canvas_key_down(&make_key("m", false), window, cx);
+                    s.handle_canvas_key_down(&make_key("x", false), window, cx);
+                });
+                {
+                    let doc = &studio.read(cx).active_tab().document;
+                    let ev0_id = doc.parts[0].measures[0].voices[0].events[0];
+                    let ev0 = doc.events.get(ev0_id).expect("stage 28B ev0");
+                    let ok_28b = match &ev0.kind {
+                        tacet_ir::EventKind::Chord(ns) => {
+                            let s1 = ns
+                                .iter()
+                                .any(|n| n.fretted == Some(tacet_ir::FretPosition::new(1, 12)));
+                            let s2 = ns.iter().find(|n| {
+                                n.fretted == Some(tacet_ir::FretPosition::new(2, 13))
+                            });
+                            s1 && s2.is_some_and(|n| {
+                                n.technique.bend_quarter_tones == 2
+                                    && n.technique.harmonic
+                                        == Some(tacet_ir::GuitarHarmonicKind::Natural)
+                                    && n.technique.palm_mute
+                                    && n.technique.dead_note
+                            })
+                        }
+                        _ => false,
+                    };
+                    assert_cond(
+                        ok_28b,
+                        format!(
+                            "stage 28B String 2 fret 13 + b/o/m/x must produce annotated chord, got {:?}",
+                            ev0.kind
+                        ),
+                    );
+                }
+
+                // Per-string Backspace removes ONLY String 2, preserving String 1 (`1:12`), and Undo restores String 2!
+                studio.update(cx, |s, cx| {
+                    s.handle_canvas_key_down(&make_key("backspace", false), window, cx);
+                });
+                {
+                    let doc = &studio.read(cx).active_tab().document;
+                    let ev0_id = doc.parts[0].measures[0].voices[0].events[0];
+                    let ev0 = doc.events.get(ev0_id).expect("stage 28C ev0");
+                    let ok_28c = match &ev0.kind {
+                        tacet_ir::EventKind::Note(n) => {
+                            n.fretted == Some(tacet_ir::FretPosition::new(1, 12))
+                        }
+                        tacet_ir::EventKind::Chord(ns) => {
+                            ns.iter()
+                                .any(|n| n.fretted == Some(tacet_ir::FretPosition::new(1, 12)))
+                                && !ns
+                                    .iter()
+                                    .any(|n| n.fretted.is_some_and(|fp| fp.string == 2))
+                        }
+                        tacet_ir::EventKind::Rest => false,
+                    };
+                    assert_cond(
+                        ok_28c,
+                        format!(
+                            "stage 28C per-string Backspace on String 2 must leave String 1 (1:12) intact, got {:?}",
+                            ev0.kind
+                        ),
+                    );
+                }
+                dispatch_studio_action(&studio, &UndoAction, window, cx);
+                {
+                    let doc = &studio.read(cx).active_tab().document;
+                    let ev0_id = doc.parts[0].measures[0].voices[0].events[0];
+                    let has_s2_back = match &doc.events[ev0_id].kind {
+                        tacet_ir::EventKind::Chord(ns) => ns
+                            .iter()
+                            .any(|n| n.fretted == Some(tacet_ir::FretPosition::new(2, 13))),
+                        _ => false,
+                    };
+                    assert_cond(
+                        has_s2_back,
+                        "stage 28C Undo must restore deleted String 2 chord note",
+                    );
+                }
+                assert_systems_fit_inside_paper(&studio, window, cx, "stage28-direct-tab-edit");
+
+                // 28D: Native `.gp5` and `.gp` Guitar Pro multi-track loading + CoreText paper audit
+                let gt_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/ground_truth");
+                let gp5_path = gt_dir.join("144_blues_bends_slides_lead_tab.gp5");
+                let gp7_path = gt_dir.join("151_full_band_lead_rhythm_bass_drums.gp");
+                if gp5_path.exists() {
+                    studio
+                        .update(cx, |s, cx| s.open_path_in_tab(gp5_path.clone(), window, cx))
+                        .unwrap_or_else(|e| fail(format!("stage 28D open .gp5 failed: {e}")));
+                    {
+                        let s = studio.read(cx);
+                        let doc = &s.active_tab().document;
+                        assert_cond(
+                            doc.measure_count() == 12
+                                && doc.parts[0].initial_clef == tacet_ir::Clef::Tab
+                                && doc.parts[0].show_chord_diagrams
+                                && s.authoring_mode
+                                    == AuthoringMode::ExternalWasm("guitar-tab-wasm".to_owned()),
+                            "stage 28D .gp5 must load 12-bar Guitar TAB with chord diagrams & guitar-tab-wasm",
+                        );
+                    }
+                    assert_systems_fit_inside_paper(&studio, window, cx, "stage28d-gp5-blues");
+                }
+                if gp7_path.exists() {
+                    studio
+                        .update(cx, |s, cx| s.open_path_in_tab(gp7_path.clone(), window, cx))
+                        .unwrap_or_else(|e| fail(format!("stage 28D open .gp failed: {e}")));
+                    {
+                        let doc = &studio.read(cx).active_tab().document;
+                        assert_cond(
+                            doc.parts.len() == 4
+                                && doc.measure_count() == 12
+                                && doc.parts[2].effective_string_count() == 4
+                                && doc.parts[3].initial_clef == tacet_ir::Clef::Percussion,
+                            format!(
+                                "stage 28D .gp full band must load 4 parts (incl. 4-string bass + drums), got {} parts",
+                                doc.parts.len()
+                            ),
+                        );
+                    }
+                    assert_systems_fit_inside_paper(&studio, window, cx, "stage28d-gp7-full-band");
+                }
+
                 println!(
-                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher + Stage 25 Live Tab Drag-Reorder + Stage 26 300-DPI PNG, A-B Loop, Count-in, Speed, Live Seek & Mid-Score Measures + Stage 27 Guitar TAB, Staff+TAB Dual & Percussion Drum Kit verified",
+                    "tacet {} ui-self-test OK: NSWindow/NSTextInputClient + live paper bounds & 2D collision audit + long-input scroll + lyrics/drag UX + multi-tab + 6-lang i18n + A/B/C/D + Dual-Workflow UX + playback auto-scroll + workspace session persistence + Stage 21 tabs + Stage 22 Quick Open/Breadcrumbs/Find + Stage 23 Split Panes + Stage 24 Workspace Folder & Disk Watcher + Stage 25 Live Tab Drag-Reorder + Stage 26 300-DPI PNG, A-B Loop, Count-in, Speed, Live Seek & Mid-Score Measures + Stage 27 Guitar TAB, Staff+TAB Dual & Percussion Drum Kit + Stage 28 Direct Canvas TAB Entry & Native Guitar Pro (.gp5/.gp) verified",
                     env!("CARGO_PKG_VERSION")
                 );
                 cx.quit();

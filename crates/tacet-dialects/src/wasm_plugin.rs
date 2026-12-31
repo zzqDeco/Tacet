@@ -24,7 +24,8 @@ use tacet_authoring_api::{
 };
 use tacet_ir::{
     decompose_duration, duration_from_denom_and_dots, quarter, DiatonicStep, EventId, EventKind,
-    FretPosition, KeySignature, Measure, NoteData, Pitch, ScoreDocument, SlurRole,
+    FretPosition, GuitarHarmonicKind, GuitarSlideKind, KeySignature, Measure, NoteData, Pitch,
+    ScoreDocument, SlurRole,
 };
 use wasmi::{Caller, Config, Engine, Linker, Module, Store};
 
@@ -71,6 +72,8 @@ struct InputNoteSnapshot {
     octave: i32,
     string: i32,
     fret: i32,
+    tech_bits: i32,
+    bend_q: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -194,7 +197,7 @@ pub fn seed_default_plugins_in_dir(dir: &Path) -> std::io::Result<()> {
         let should_upgrade_stock = if let Ok(existing) = fs::read_to_string(&wat_path) {
             (stem == "guitar-tab"
                 && existing.contains("(func $open_midi")
-                && !existing.contains("emit_fretted_event"))
+                && !existing.contains("set_last_note_technique"))
                 || (stem == "drum-grid"
                     && existing.contains(";; bd -> C2 (36)")
                     && !existing.contains("append_chord_note"))
@@ -390,7 +393,7 @@ impl WasmDialectPlugin {
                  span_start: i32,
                  span_end: i32| {
                     let st = caller.data_mut();
-                    let s = string.clamp(1, 6) as u8;
+                    let s = string.clamp(1, 8) as u8;
                     let f = fret.clamp(0, 29) as u8;
                     let fp = FretPosition::new(s, f);
                     let key = KeySignature::new(st.key_fifths.clamp(-7, 7) as i8);
@@ -433,7 +436,7 @@ impl WasmDialectPlugin {
                  tie: i32| {
                     let st = caller.data_mut();
                     let key = KeySignature::new(st.key_fifths.clamp(-7, 7) as i8);
-                    let note = if (1..=6).contains(&string) && fret >= 0 {
+                    let note = if (1..=8).contains(&string) && fret >= 0 {
                         let s = string as u8;
                         let f = fret.clamp(0, 29) as u8;
                         let fp = FretPosition::new(s, f);
@@ -461,6 +464,85 @@ impl WasmDialectPlugin {
                             last.tie_to_next = true;
                         }
                     }
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap(
+                "tacet_host",
+                "set_last_note_technique",
+                |mut caller: Caller<'_, HostState>, tech_bits: i32, bend_q: i32| {
+                    let st = caller.data_mut();
+                    if let Some(last) = st.emitted_events.last_mut() {
+                        let apply = |nd: &mut NoteData| {
+                            if (tech_bits & 1) != 0 {
+                                nd.technique.dead_note = true;
+                            }
+                            if (tech_bits & 2) != 0 {
+                                nd.technique.harmonic = Some(GuitarHarmonicKind::Natural);
+                            }
+                            if (tech_bits & 4) != 0 {
+                                nd.technique.slide = Some(GuitarSlideKind::LegatoUp);
+                            } else if (tech_bits & 8) != 0 {
+                                nd.technique.slide = Some(GuitarSlideKind::LegatoDown);
+                            }
+                            if (tech_bits & 16) != 0 {
+                                nd.technique.hammer_pull = true;
+                            }
+                            if (tech_bits & 32) != 0 {
+                                nd.technique.palm_mute = true;
+                            }
+                            if bend_q > 0 {
+                                nd.technique.bend_quarter_tones = bend_q.clamp(1, 12) as u8;
+                                nd.technique.bend_release = (tech_bits & 64) != 0;
+                            }
+                        };
+                        match &mut last.kind {
+                            EventKind::Note(n) => apply(n),
+                            EventKind::Chord(ns) => {
+                                if let Some(n) = ns.last_mut() {
+                                    apply(n);
+                                }
+                            }
+                            EventKind::Rest => {}
+                        }
+                        if (tech_bits & 16) != 0 {
+                            last.slur = match last.slur {
+                                SlurRole::End | SlurRole::StartAndEnd => SlurRole::StartAndEnd,
+                                _ => SlurRole::Start,
+                            };
+                        }
+                    }
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap(
+                "tacet_host",
+                "input_note_tech_bits",
+                |caller: Caller<'_, HostState>, idx: i32, n_idx: i32| {
+                    caller
+                        .data()
+                        .input_events
+                        .get(idx as usize)
+                        .and_then(|e| e.notes.get(n_idx as usize))
+                        .map(|n| n.tech_bits)
+                        .unwrap_or(0)
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap(
+                "tacet_host",
+                "input_note_bend_q",
+                |caller: Caller<'_, HostState>, idx: i32, n_idx: i32| {
+                    caller
+                        .data()
+                        .input_events
+                        .get(idx as usize)
+                        .and_then(|e| e.notes.get(n_idx as usize))
+                        .map(|n| n.bend_q)
+                        .unwrap_or(0)
                 },
             )
             .map_err(|e| e.to_string())?;
@@ -784,23 +866,59 @@ impl TextDialect for WasmDialectPlugin {
             for &ev_id in &voice.events {
                 if let Some(ev) = doc.events.get(ev_id) {
                     let (denom, dots) = decompose_duration(ev.duration).unwrap_or((4, ev.dots));
+                    let encode_tech = |n: &NoteData| -> (i32, i32) {
+                        let mut bits = 0i32;
+                        if n.technique.dead_note {
+                            bits |= 1;
+                        }
+                        if n.technique.harmonic.is_some() {
+                            bits |= 2;
+                        }
+                        if let Some(sl) = n.technique.slide {
+                            if sl.is_up() {
+                                bits |= 4;
+                            } else {
+                                bits |= 8;
+                            }
+                        }
+                        if n.technique.hammer_pull {
+                            bits |= 16;
+                        }
+                        if n.technique.palm_mute {
+                            bits |= 32;
+                        }
+                        if n.technique.bend_release {
+                            bits |= 64;
+                        }
+                        (bits, i32::from(n.technique.bend_quarter_tones))
+                    };
                     let notes_vec: Vec<InputNoteSnapshot> = match &ev.kind {
                         EventKind::Rest => Vec::new(),
-                        EventKind::Note(n) => vec![InputNoteSnapshot {
-                            step: n.pitch.step as i32,
-                            alter: i32::from(n.pitch.alter),
-                            octave: i32::from(n.pitch.octave),
-                            string: n.fretted.map(|fp| i32::from(fp.string)).unwrap_or(0),
-                            fret: n.fretted.map(|fp| i32::from(fp.fret)).unwrap_or(-1),
-                        }],
-                        EventKind::Chord(notes) => notes
-                            .iter()
-                            .map(|n| InputNoteSnapshot {
+                        EventKind::Note(n) => {
+                            let (tech_bits, bend_q) = encode_tech(n);
+                            vec![InputNoteSnapshot {
                                 step: n.pitch.step as i32,
                                 alter: i32::from(n.pitch.alter),
                                 octave: i32::from(n.pitch.octave),
                                 string: n.fretted.map(|fp| i32::from(fp.string)).unwrap_or(0),
                                 fret: n.fretted.map(|fp| i32::from(fp.fret)).unwrap_or(-1),
+                                tech_bits,
+                                bend_q,
+                            }]
+                        }
+                        EventKind::Chord(notes) => notes
+                            .iter()
+                            .map(|n| {
+                                let (tech_bits, bend_q) = encode_tech(n);
+                                InputNoteSnapshot {
+                                    step: n.pitch.step as i32,
+                                    alter: i32::from(n.pitch.alter),
+                                    octave: i32::from(n.pitch.octave),
+                                    string: n.fretted.map(|fp| i32::from(fp.string)).unwrap_or(0),
+                                    fret: n.fretted.map(|fp| i32::from(fp.fret)).unwrap_or(-1),
+                                    tech_bits,
+                                    bend_q,
+                                }
                             })
                             .collect(),
                     };
@@ -939,7 +1057,21 @@ impl TextDialect for WasmDialectPlugin {
                 };
             }
             let st = store.data();
-            let events = st.emitted_events.clone();
+            let mut events = st.emitted_events.clone();
+            // Auto-close Hammer-On / Pull-Off slurs onto the immediately following pitched event.
+            for idx in 0..events.len().saturating_sub(1) {
+                let starts_hp = match &events[idx].kind {
+                    EventKind::Note(n) => n.technique.hammer_pull,
+                    EventKind::Chord(ns) => ns.iter().any(|n| n.technique.hammer_pull),
+                    EventKind::Rest => false,
+                };
+                if starts_hp && !matches!(events[idx + 1].kind, EventKind::Rest) {
+                    events[idx + 1].slur = match events[idx + 1].slur {
+                        SlurRole::Start | SlurRole::StartAndEnd => SlurRole::StartAndEnd,
+                        _ => SlurRole::End,
+                    };
+                }
+            }
             let total_duration = events.iter().map(|e| e.duration).sum();
             let mut diagnostics = st.diagnostics.clone();
             if let Some(m_diag) =

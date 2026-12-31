@@ -37,6 +37,7 @@ pub struct ScoreSystemElement {
     pub active_measure_frame: Option<RectSp>,
     pub selected_measure_frames: Vec<RectSp>,
     pub active_note_id: Option<EventId>,
+    pub active_tab_cursor: Option<RectSp>,
     pub playback_cursor_sp: Option<RectSp>,
     pub ghost_note: Option<GhostNotePreview>,
     pub drag_pitch_badge: Option<(EventId, String)>,
@@ -229,6 +230,18 @@ impl Element for ScoreSystemElement {
                     Default::default(),
                 ));
             }
+        }
+        // 2b. Subtle armed-string pill on TAB staves so direct 0–29 fret typing is unmistakable.
+        if let Some(tab_cursor_sp) = self.active_tab_cursor {
+            let b = self.sp_to_bounds(origin, tab_cursor_sp);
+            window.paint_quad(quad(
+                b,
+                Corners::all(px(RadiusTokens::XS)),
+                self.colors.score.note_halo_bg,
+                Edges::all(px(1.5)),
+                self.colors.score.note_halo_border,
+                Default::default(),
+            ));
         }
 
         // 3. Paint all display primitives in deterministic engraving order.

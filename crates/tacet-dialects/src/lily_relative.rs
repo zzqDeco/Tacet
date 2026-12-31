@@ -467,10 +467,7 @@ impl TextDialect for LilyRelativeDialect {
             if tok.starts_with('[') && tok.ends_with(']') && tok.len() >= 2 {
                 let chord_label = tok[1..tok.len() - 1].trim();
                 if !chord_label.is_empty() {
-                    chords.push(AnchoredChordSymbol {
-                        beat_offset: total_duration,
-                        text: chord_label.to_owned(),
-                    });
+                    chords.push(AnchoredChordSymbol::new(total_duration, chord_label));
                 }
                 continue;
             }

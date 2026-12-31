@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 
 use crate::duration::{decompose_duration, duration_from_denom_and_dots, MusicalDuration};
 use crate::model::{
-    AnchoredChordSymbol, ArticulationSet, DynamicMark, EventId, EventKind, GraceNote, LyricToken,
-    MeasureAttributes, MeasureId, MeasureRepeat, NavigationMark, OrnamentSet, ScoreDocument,
-    ScoreMetadata, ScoreSpanner, SlurRole, TimedEvent, Voice,
+    AnchoredChordSymbol, ArticulationSet, DynamicMark, EventId, EventKind, GraceNote,
+    GuitarTechnique, LyricToken, MeasureAttributes, MeasureId, MeasureRepeat, NavigationMark,
+    OrnamentSet, ScoreDocument, ScoreMetadata, ScoreSpanner, SlurRole, TimedEvent, Voice,
 };
 use crate::pitch::{IrError, Pitch};
 use crate::theory::{transpose_chord_symbol, Clef, KeySignature};
@@ -76,6 +76,28 @@ pub enum ScoreOp {
         event: EventId,
         note_idx: usize,
         new_pitch: Pitch,
+    },
+    MutateEventKind {
+        measure: MeasureId,
+        event: EventId,
+        new_kind: EventKind,
+    },
+    SetNoteGuitarTechnique {
+        measure: MeasureId,
+        event: EventId,
+        note_idx: usize,
+        technique: GuitarTechnique,
+    },
+    SetEventSlur {
+        measure: MeasureId,
+        event: EventId,
+        slur: SlurRole,
+    },
+    SetPartGuitarConfig {
+        part_idx: usize,
+        string_tuning: Option<Vec<u8>>,
+        capo_fret: u8,
+        show_chord_diagrams: bool,
     },
     MutateDuration {
         measure: MeasureId,
@@ -505,6 +527,54 @@ fn apply_single_op(
             note_idx,
             new_pitch,
         } => {
+            let (p_idx, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let tuning = doc.parts[p_idx].effective_string_tuning().to_vec();
+            let capo = doc.parts[p_idx].capo_fret;
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            match &mut ev.kind {
+                EventKind::Note(note) => {
+                    note.pitch = new_pitch;
+                    note.accidental_override = None;
+                    note.sync_fret_after_pitch_change_with_tuning(&tuning, capo);
+                }
+                EventKind::Chord(notes) => {
+                    if let Some(note) = notes.get_mut(note_idx) {
+                        note.pitch = new_pitch;
+                        note.accidental_override = None;
+                        note.sync_fret_after_pitch_change_with_tuning(&tuning, capo);
+                    }
+                }
+                EventKind::Rest => {
+                    ev.kind = EventKind::Note(crate::model::NoteData::new(new_pitch));
+                }
+            }
+        }
+        ScoreOp::MutateEventKind {
+            measure,
+            event,
+            new_kind,
+        } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            ev.kind = new_kind;
+            ev.tie_to_next = match &ev.kind {
+                EventKind::Rest => false,
+                EventKind::Note(n) => n.tie_to_next,
+                EventKind::Chord(notes) => notes.iter().any(|n| n.tie_to_next),
+            };
+        }
+        ScoreOp::SetNoteGuitarTechnique {
+            measure,
+            event,
+            note_idx,
+            technique,
+        } => {
             let (_, m_idx) = doc
                 .locate_measure(measure)
                 .ok_or(IrError::MeasureNotFound)?;
@@ -512,21 +582,42 @@ fn apply_single_op(
             let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
             match &mut ev.kind {
                 EventKind::Note(note) => {
-                    note.pitch = new_pitch;
-                    note.accidental_override = None;
-                    note.sync_fret_after_pitch_change();
+                    note.technique = technique;
                 }
                 EventKind::Chord(notes) => {
                     if let Some(note) = notes.get_mut(note_idx) {
-                        note.pitch = new_pitch;
-                        note.accidental_override = None;
-                        note.sync_fret_after_pitch_change();
+                        note.technique = technique;
                     }
                 }
-                EventKind::Rest => {
-                    ev.kind = EventKind::Note(crate::model::NoteData::new(new_pitch));
-                }
+                EventKind::Rest => {}
             }
+        }
+        ScoreOp::SetEventSlur {
+            measure,
+            event,
+            slur,
+        } => {
+            let (_, m_idx) = doc
+                .locate_measure(measure)
+                .ok_or(IrError::MeasureNotFound)?;
+            dirty.dirty_measure_indices.insert(m_idx);
+            let ev = doc.events.get_mut(event).ok_or(IrError::EventNotFound)?;
+            ev.slur = slur;
+        }
+        ScoreOp::SetPartGuitarConfig {
+            part_idx,
+            string_tuning,
+            capo_fret,
+            show_chord_diagrams,
+        } => {
+            let part = doc
+                .parts
+                .get_mut(part_idx)
+                .ok_or(IrError::PartOutOfBounds(part_idx))?;
+            part.string_tuning = string_tuning.filter(|t| !t.is_empty() && t.len() <= 8);
+            part.capo_fret = capo_fret.min(12);
+            part.show_chord_diagrams = show_chord_diagrams;
+            dirty.structure_changed = true;
         }
         ScoreOp::MutateDuration {
             measure,

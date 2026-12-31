@@ -567,6 +567,45 @@ mod tests {
         let tab_proj = tab.project_measure(&ctx, &doc.parts[0].measures[0], &doc, 0);
         assert_eq!(tab_proj.text, "1:0 1:0 1:1 1:3");
 
+        // Verify guitar-tab.wat parses & projects dead notes, harmonics, bends, slides, H/P, palm mute.
+        let tech_res = tab.parse_measure(&ctx, "1:x 1:<12> 2:8b4 3:5h");
+        assert!(
+            tech_res.diagnostics.is_empty(),
+            "{:?}",
+            tech_res.diagnostics
+        );
+        assert_eq!(tech_res.events.len(), 4);
+        if let tacet_ir::EventKind::Note(n0) = &tech_res.events[0].kind {
+            assert!(n0.technique.dead_note);
+        } else {
+            panic!("expected dead note");
+        }
+        if let tacet_ir::EventKind::Note(n1) = &tech_res.events[1].kind {
+            assert!(n1.technique.harmonic.is_some());
+            assert_eq!(n1.fretted, Some(tacet_ir::FretPosition::new(1, 12)));
+        } else {
+            panic!("expected harmonic note");
+        }
+        if let tacet_ir::EventKind::Note(n2) = &tech_res.events[2].kind {
+            assert_eq!(n2.technique.bend_quarter_tones, 4);
+        } else {
+            panic!("expected bend note");
+        }
+        if let tacet_ir::EventKind::Note(n3) = &tech_res.events[3].kind {
+            assert!(n3.technique.hammer_pull);
+        } else {
+            panic!("expected hammer-on note");
+        }
+        let tech_tx = tacet_authoring_api::build_measure_patch_transaction(
+            tab.capabilities(),
+            &doc.parts[0].measures[0],
+            0,
+            &tech_res,
+        );
+        DocumentHistory::default().apply(&mut doc, tech_tx).unwrap();
+        let tech_proj = tab.project_measure(&ctx, &doc.parts[0].measures[0], &doc, 0);
+        assert_eq!(tech_proj.text, "1:x 1:<12> 2:8b4 3:5h");
+
         let drums = WasmDialectPlugin::bundled_drum_grid().expect("compile drum-grid.wat");
         let d_res = drums.parse_measure(&ctx, "bd sn hh oh");
         assert!(d_res.diagnostics.is_empty(), "{:?}", d_res.diagnostics);

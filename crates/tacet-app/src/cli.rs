@@ -14,8 +14,8 @@ use tacet_engraving::{
     render_to_svg, MusicFontTheme, NotationViewMode, PageLayoutConfig, PointSp,
 };
 use tacet_format::{
-    export_abc, export_midi, export_musicxml, export_mxl, from_tacet_str, import_abc, import_midi,
-    import_musicxml, import_mxl, to_tacet_string,
+    export_abc, export_midi, export_musicxml, export_mxl, from_tacet_str, import_abc,
+    import_guitar_pro, import_midi, import_musicxml, import_mxl, to_tacet_string,
 };
 use tacet_i18n::Locale;
 use tacet_ir::{
@@ -455,7 +455,17 @@ fn batch_convert_dir(in_dir: &Path, out_dir: &Path, fmt: &str) -> Result<()> {
             .to_ascii_lowercase();
         if !matches!(
             ext.as_str(),
-            "tacet" | "abc" | "musicxml" | "xml" | "mxl" | "mid" | "midi"
+            "tacet"
+                | "abc"
+                | "musicxml"
+                | "xml"
+                | "mxl"
+                | "mid"
+                | "midi"
+                | "gp"
+                | "gp3"
+                | "gp4"
+                | "gp5"
         ) {
             continue;
         }
@@ -582,7 +592,7 @@ fn dump_visual_regression_suite(out_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Loads a `.tacet`, `.abc`, `.musicxml`/`.xml`, `.mxl`, or `.mid`/`.midi` score from disk.
+/// Loads a `.tacet`, `.abc`, `.musicxml`/`.xml`, `.mxl`, `.mid`/`.midi`, or `.gp`/`.gp3`/`.gp4`/`.gp5` score from disk.
 pub fn load_score_from_path(path: &Path) -> Result<ScoreDocument> {
     let ext = path
         .extension()
@@ -590,6 +600,11 @@ pub fn load_score_from_path(path: &Path) -> Result<ScoreDocument> {
         .unwrap_or("")
         .to_ascii_lowercase();
     match ext.as_str() {
+        "gp" | "gp3" | "gp4" | "gp5" => {
+            let bytes =
+                fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+            Ok(import_guitar_pro(&bytes)?)
+        }
         "mxl" => {
             let bytes =
                 fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;

@@ -564,6 +564,20 @@ table = [
 ]
 
 [[manual.sections]]
+heading = "Saisie directe en tablature guitare et Guitar Pro"
+table = [
+    ["↑ / ↓", "Déplacer le curseur de corde active sur la tablature (4–8 cordes)"],
+    ["0 – 9 (2 chiffres 0–29)", "Saisir directement la case (fenêtre 380 ms ; remplace un silence ou empile un accord)"],
+    ["⇧↑ / ⇧↓", "Décaler la case sur la corde active de +1 / −1 demi-ton"],
+    ["⌫ / Suppr", "Effacer la note sur la corde active uniquement (silence si dernière corde)"],
+    ["B / ⇧B", "Faire défiler le bend (1/2 → full → 1½ → aucun) / basculer le relâchement"],
+    ["S / H", "Faire défiler le slide (montant / descendant / legato) / basculer Hammer-On & Pull-Off"],
+    ["X / O / M", "Basculer note étouffée (✕) / harmonique (<12> nat.→art.) / palm mute (P.M.)"],
+    ["⌥1 / ⌥2 / ⌥4 / ⌥8 / ⌥6", "Choisir la durée (ronde / blanche / noire / croche / double-croche)"],
+    ["⌘O Importer Guitar Pro", "Import natif .gp (GP7/GP8) et .gp3/.gp4/.gp5 (accordages, capo, diagrammes et batterie)"],
+]
+
+[[manual.sections]]
 heading = "Palette de commandes, double vue, parties et MIDI (v0.5–v0.6)"
 paragraphs = [
     "Appuyez sur ⌘K (ou / sur la partition) pour ouvrir la palette de commandes : soufflets, pédale, lignes d'octave, ornements (trémolo, glissando), repères de répétition, anacrouse, D.C./D.S./Coda, paroles multi-couplets, instruments GM et transposition intelligente.",

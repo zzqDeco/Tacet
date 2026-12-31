@@ -232,6 +232,15 @@ def select_stratified_corpus(all_files: list[str], fast_ci: bool) -> list[str]:
         "10_w3c_33d_spanners_octave_shifts.musicxml",
         "114_w3c_61a_lyrics.musicxml",
         "115_w3c_71a_chords.musicxml",
+        "120_w3c_71c_chords_frets.musicxml",
+        "122_w3c_71e_tab_staves.musicxml",
+        "125_w3c_73a_percussion.musicxml",
+        "129_tarrega_lagrima_prelude_tab.musicxml",
+        "141_greensleeves_capo3_chord_frames.gp",
+        "144_blues_bends_slides_lead_tab.gp5",
+        "146_bach_cello_suite1_4str_bass_tab.musicxml",
+        "148_rock_pop_halftime_drum_kit.musicxml",
+        "151_full_band_lead_rhythm_bass_drums.gp",
         "09_nottingham_ashover_reels.abc",
         "098_ryan_42dhighlandregimentstrathspey.abc",
         "108_essen_altdeu10_das_hildebrandslied.abc",
@@ -245,7 +254,7 @@ def run_track1_ground_truth(probe: TacetProbe, fast_ci: bool) -> dict:
     t0 = time.perf_counter()
     all_files = sorted(
         f for f in os.listdir(CORPUS_DIR)
-        if f.endswith((".mxl", ".musicxml", ".xml", ".abc"))
+        if f.endswith((".mxl", ".musicxml", ".xml", ".abc", ".gp", ".gp3", ".gp4", ".gp5"))
     )
     selected = select_stratified_corpus(all_files, fast_ci)
     tk = verovio.toolkit()
@@ -256,7 +265,14 @@ def run_track1_ground_truth(probe: TacetProbe, fast_ci: bool) -> dict:
 
     for fname in selected:
         path = CORPUS_DIR / fname
-        fmt = "mxl" if fname.endswith(".mxl") else ("abc" if fname.endswith(".abc") else "musicxml")
+        if fname.endswith(".mxl"):
+            fmt = "mxl"
+        elif fname.endswith(".abc"):
+            fmt = "abc"
+        elif fname.endswith((".gp", ".gp3", ".gp4", ".gp5")):
+            fmt = "gp"
+        else:
+            fmt = "musicxml"
         resp = probe.call({
             "op": "analyze_score",
             "format": fmt,
@@ -274,6 +290,7 @@ def run_track1_ground_truth(probe: TacetProbe, fast_ci: bool) -> dict:
         xml_str = resp["exported_musicxml"]
         tacet_notes = extract_tacet_notes(resp)
         verified_notes += len(tacet_notes)
+        has_unpitched = "<unpitched>" in xml_str
 
         # 1. Verovio validation of Tacet's exported MusicXML
         v_ok, v_err, _ = verovio_validate_musicxml(tk, xml_str)
@@ -283,8 +300,32 @@ def run_track1_ground_truth(probe: TacetProbe, fast_ci: bool) -> dict:
             verovio_ok += 1
 
         # 2. music21 strict parse + note-for-note comparison of Tacet's exported MusicXML
+        #    (for scores exporting <unpitched> percussion staves, music21 parses them as
+        #    Unpitched/PercussionChord rather than pitched Note, so verify pitched staves only.)
         try:
             m21_score = music21.converter.parseData(xml_str, format="musicxml")
+            if has_unpitched:
+                pitched_tacet = []
+                for part in resp["parts"]:
+                    if part["measures"] and part["measures"][0]["clef"] == "percussion":
+                        continue
+                    for m in part["measures"]:
+                        for ev in m["events"]:
+                            if ev["is_rest"]:
+                                continue
+                            ql = Fraction(ev["dur_q"][0], ev["dur_q"][1]).limit_denominator(10080)
+                            for n in ev["notes"]:
+                                pitched_tacet.append((n["step"], int(n["alter"]), int(n["octave"]), int(n["midi"]), ql))
+                pitched_tacet.sort()
+                m21_notes = extract_m21_notes(m21_score)
+                if pitched_tacet == m21_notes:
+                    m21_roundtrip_ok += 1
+                else:
+                    failures.append(
+                        f"[Track1] {fname}: music21 pitched-staves mismatch "
+                        f"(Tacet={len(pitched_tacet)} vs music21={len(m21_notes)})"
+                    )
+                continue
             m21_notes = extract_m21_notes(m21_score)
             if len(m21_notes) != len(tacet_notes):
                 failures.append(

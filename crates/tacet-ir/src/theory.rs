@@ -79,8 +79,24 @@ impl Clef {
 
 /// Standard 6-string guitar open-string MIDI pitches (`String 1 = e4 (64)` .. `String 6 = E2 (40)`).
 pub const STANDARD_GUITAR_TUNING_MIDI: [u8; 6] = [64, 59, 55, 50, 45, 40];
+/// Drop-D 6-string guitar tuning (`e4 B3 G3 D3 A2 D2`).
+pub const DROP_D_GUITAR_TUNING_MIDI: [u8; 6] = [64, 59, 55, 50, 45, 38];
+/// DADGAD 6-string guitar tuning (`d4 A3 G3 D3 A2 D2`).
+pub const DADGAD_GUITAR_TUNING_MIDI: [u8; 6] = [62, 57, 55, 50, 45, 38];
+/// Half-step-down Eb Standard 6-string guitar tuning (`eb4 Bb3 Gb3 Db3 Ab2 Eb2`).
+pub const EB_STANDARD_GUITAR_TUNING_MIDI: [u8; 6] = [63, 58, 54, 49, 44, 39];
+/// Open-G 6-string guitar tuning (`d4 B3 G3 D3 G2 D2`).
+pub const OPEN_G_GUITAR_TUNING_MIDI: [u8; 6] = [62, 59, 55, 50, 43, 38];
+/// Standard 7-string guitar tuning (`e4 B3 G3 D3 A2 E2 B1`).
+pub const SEVEN_STRING_GUITAR_TUNING_MIDI: [u8; 7] = [64, 59, 55, 50, 45, 40, 35];
+/// Standard 4-string electric bass tuning (`G2 D2 A1 E1`).
+pub const BASS_4_STRING_TUNING_MIDI: [u8; 4] = [43, 38, 33, 28];
+/// Standard 5-string electric bass tuning (`G2 D2 A1 E1 B0`).
+pub const BASS_5_STRING_TUNING_MIDI: [u8; 5] = [43, 38, 33, 28, 23];
+/// Standard 4-string soprano/concert ukulele tuning (`A4 E4 C4 G4`).
+pub const UKULELE_4_STRING_TUNING_MIDI: [u8; 4] = [69, 64, 60, 67];
 
-/// Explicit guitar / fretted-instrument string (`1..=6`, 1 = highest string `e4`) and fret (`0..=29`).
+/// Explicit guitar / fretted-instrument string (`1..=8`, 1 = highest string) and fret (`0..=29`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FretPosition {
     pub string: u8,
@@ -91,8 +107,8 @@ impl FretPosition {
     pub const fn new(string: u8, fret: u8) -> Self {
         let s = if string < 1 {
             1
-        } else if string > 6 {
-            6
+        } else if string > 8 {
+            8
         } else {
             string
         };
@@ -101,34 +117,89 @@ impl FretPosition {
     }
 
     pub fn to_midi_standard(self) -> u8 {
-        let open = STANDARD_GUITAR_TUNING_MIDI[(self.string.clamp(1, 6) - 1) as usize];
-        open.saturating_add(self.fret).min(127)
+        self.midi_pitch_with_tuning(&STANDARD_GUITAR_TUNING_MIDI, 0)
+    }
+
+    pub fn midi_pitch_with_tuning(self, open_tuning: &[u8], capo_fret: u8) -> u8 {
+        let tuning = if open_tuning.is_empty() {
+            &STANDARD_GUITAR_TUNING_MIDI[..]
+        } else {
+            open_tuning
+        };
+        let idx = (self.string.saturating_sub(1) as usize).min(tuning.len() - 1);
+        tuning[idx]
+            .saturating_add(capo_fret)
+            .saturating_add(self.fret)
+            .min(127)
     }
 
     pub fn pitch_in_key(self, key: KeySignature) -> Pitch {
         Pitch::from_midi_with_key(self.to_midi_standard(), key)
+    }
+
+    pub fn pitch_in_key_with_tuning(
+        self,
+        key: KeySignature,
+        open_tuning: &[u8],
+        capo_fret: u8,
+    ) -> Pitch {
+        Pitch::from_midi_with_key(self.midi_pitch_with_tuning(open_tuning, capo_fret), key)
     }
 }
 
 /// Chord-aware EADGBE string/fret solver guaranteeing distinct physical strings across simultaneous
 /// notes while respecting explicit `NoteData::fretted` annotations whenever valid and non-colliding.
 pub fn resolve_guitar_tab_frets(notes: &[crate::model::NoteData]) -> Vec<FretPosition> {
+    resolve_guitar_tab_frets_for_tuning(notes, &STANDARD_GUITAR_TUNING_MIDI, 0)
+}
+
+/// Generalized `N`-string (`1..=8`) chord-aware string/fret solver supporting alternate tunings
+/// and capos. Explicit `NoteData::fretted` annotations are preserved whenever their string index
+/// is in bounds and non-colliding (or matches the sounding MIDI pitch under `open_tuning + capo`).
+pub fn resolve_guitar_tab_frets_for_tuning(
+    notes: &[crate::model::NoteData],
+    open_tuning: &[u8],
+    capo_fret: u8,
+) -> Vec<FretPosition> {
+    let tuning: &[u8] = if open_tuning.is_empty() {
+        &STANDARD_GUITAR_TUNING_MIDI
+    } else {
+        &open_tuning[..open_tuning.len().min(8)]
+    };
+    let n_strings = tuning.len();
     let mut resolved: Vec<Option<FretPosition>> = vec![None; notes.len()];
-    let mut used_strings = [false; 6];
+    let mut used_strings = vec![false; n_strings];
 
     // Pass 1: Lock in valid, non-colliding explicit `(string, fret)` annotations.
     for (idx, note) in notes.iter().enumerate() {
         if let Some(fp) = note.fretted {
-            if (1..=6).contains(&fp.string) {
+            if fp.string >= 1 && (fp.string as usize) <= n_strings {
                 let s_idx = (fp.string - 1) as usize;
-                let expected_midi = fp.to_midi_standard();
-                if !used_strings[s_idx] && expected_midi == note.pitch.to_midi() {
+                let expected_midi = fp.midi_pitch_with_tuning(tuning, capo_fret);
+                if !used_strings[s_idx]
+                    && (expected_midi == note.pitch.to_midi() || note.technique.dead_note)
+                {
                     used_strings[s_idx] = true;
                     resolved[idx] = Some(fp);
                 }
             }
         }
     }
+
+    let min_open = tuning
+        .iter()
+        .copied()
+        .min()
+        .unwrap_or(40)
+        .saturating_add(capo_fret);
+    let max_playable = tuning
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(64)
+        .saturating_add(capo_fret)
+        .saturating_add(24)
+        .min(127);
 
     // Pass 2: Assign remaining notes (ordered low-to-high so bass strings stay in low register).
     let mut pending: Vec<(usize, u8)> = notes
@@ -138,26 +209,28 @@ pub fn resolve_guitar_tab_frets(notes: &[crate::model::NoteData]) -> Vec<FretPos
         .collect();
     pending.sort_by_key(|&(_, m)| m);
 
+    let mid_pitch = (min_open as u16 + tuning.iter().copied().max().unwrap_or(64) as u16) / 2;
+
     for (idx, raw_midi) in pending {
         let mut midi = raw_midi;
-        while midi < 40 {
+        while midi < min_open && midi.saturating_add(12) <= max_playable {
             midi = midi.saturating_add(12);
         }
-        while midi > 88 {
+        while midi > max_playable && midi >= min_open.saturating_add(12) {
             midi = midi.saturating_sub(12);
         }
 
         let mut best: Option<(i32, usize, u8)> = None;
-        for (s_idx, &open) in STANDARD_GUITAR_TUNING_MIDI.iter().enumerate() {
+        for (s_idx, &open_raw) in tuning.iter().enumerate() {
             if used_strings[s_idx] {
                 continue;
             }
+            let open = open_raw.saturating_add(capo_fret);
             if midi >= open && midi - open <= 24 {
                 let fret = midi - open;
                 let high_penalty = if fret <= 5 { 0 } else { (fret as i32 - 5) * 2 };
-                // Slight tie-breaker favoring lower-numbered strings for higher pitches and higher-numbered for bass.
-                let register_bias = if midi < 55 {
-                    (5 - s_idx as i32).max(0)
+                let register_bias = if (midi as u16) < mid_pitch {
+                    ((n_strings - 1) as i32 - s_idx as i32).max(0)
                 } else {
                     s_idx as i32
                 };
@@ -172,9 +245,9 @@ pub fn resolve_guitar_tab_frets(notes: &[crate::model::NoteData]) -> Vec<FretPos
             used_strings[s_idx] = true;
             resolved[idx] = Some(FretPosition::new((s_idx + 1) as u8, fret));
         } else {
-            // Fallback when >6 simultaneous notes or extreme spacing occurs (e.g. piano cluster in StaffTab).
             let mut fb_best: Option<(i32, usize, u8)> = None;
-            for (s_idx, &open) in STANDARD_GUITAR_TUNING_MIDI.iter().enumerate() {
+            for (s_idx, &open_raw) in tuning.iter().enumerate() {
+                let open = open_raw.saturating_add(capo_fret);
                 let occupied_pen = if used_strings[s_idx] { 1000 } else { 0 };
                 let diff = (midi as i32) - (open as i32);
                 let fret = diff.clamp(0, 24) as u8;

@@ -1,10 +1,12 @@
 use smufl::Glyph;
-use tacet_ir::{ArticulationSet, Clef, DrumHeadStyle, EventId, KeySignature, TimeSignature};
+use tacet_ir::{
+    ArticulationSet, ChordFretboard, Clef, DrumHeadStyle, EventId, KeySignature, TimeSignature,
+};
 
 use crate::fonts::{smufl_glyph_bbox, smufl_metadata, time_sig_digit_glyph, EngravingMetrics};
 use crate::types::{ColorRole, DrawPrimitive, MusicFontTheme, PathCmdSp, PointSp, RectSp};
 
-use super::sizing::{staff_pos_to_y, STAFF_HEIGHT_SP, TAB_FRET_GLYPH_SCALE, TAB_STAFF_HEIGHT_SP};
+use super::sizing::{staff_pos_to_y, tab_staff_height_sp, STAFF_HEIGHT_SP, TAB_FRET_GLYPH_SCALE};
 
 /// Builds a tapered cubic-Bézier ribbon for musical ties and slurs (thick at midpoint, pointed at tips).
 pub(crate) fn build_tapered_arc(
@@ -105,9 +107,10 @@ pub(crate) fn build_ensemble_bracket(x: f32, top_y: f32, bot_y: f32) -> DrawPrim
     }
 }
 
-pub(super) fn draw_clef(
+pub(super) fn draw_clef_for_strings(
     primitives: &mut Vec<DrawPrimitive>,
     clef: Clef,
+    tab_strings: usize,
     x: f32,
     staff_top_y: f32,
     scale: f32,
@@ -121,11 +124,16 @@ pub(super) fn draw_clef(
             staff_pos_to_y(staff_top_y, 4),
             scale,
         ),
-        Clef::Tab => (
-            Glyph::_6StringTabClef,
-            staff_top_y + TAB_STAFF_HEIGHT_SP * 0.5,
-            scale * 1.04,
-        ),
+        Clef::Tab => {
+            let tab_h = tab_staff_height_sp(tab_strings);
+            let center_y = staff_top_y + tab_h * 0.5;
+            if tab_strings <= 4 {
+                (Glyph::_4StringTabClef, center_y, scale * 1.02)
+            } else {
+                let ratio = (tab_h / 6.75).clamp(0.84, 1.24);
+                (Glyph::_6StringTabClef, center_y, scale * 1.04 * ratio)
+            }
+        }
     };
     primitives.push(DrawPrimitive::SmuflGlyph {
         pos_sp: PointSp::new(x, y),
@@ -215,6 +223,403 @@ pub(super) fn emit_tab_fret_numeral(
     (ink_l, ink_l + total_w)
 }
 
+/// Emits an optically centered `✕` dead-note glyph (`Glyph::NoteheadXBlack`) on TAB string `sy`,
+/// returning its exact horizontal ink span `(ink_l, ink_r)`.
+pub(super) fn emit_tab_dead_note_glyph(
+    primitives: &mut Vec<DrawPrimitive>,
+    font_theme: MusicFontTheme,
+    col_cx: f32,
+    sy: f32,
+    event_id: EventId,
+) -> (f32, f32) {
+    let glyph = Glyph::NoteheadXBlack;
+    let scale = 0.88f32;
+    let bb = smufl_glyph_bbox(font_theme, glyph.codepoint(), PointSp::new(0.0, 0.0), scale)
+        .unwrap_or(RectSp::new(0.0, -0.45, 0.9, 0.9));
+    let gx = col_cx - (bb.x + bb.w * 0.5);
+    let gy = sy - (bb.y + bb.h * 0.5);
+    primitives.push(DrawPrimitive::SmuflGlyph {
+        pos_sp: PointSp::new(gx, gy),
+        glyph,
+        codepoint: glyph.codepoint(),
+        scale,
+        role: ColorRole::Ink,
+        event_id: Some(event_id),
+    });
+    (gx + bb.x, gx + bb.x + bb.w)
+}
+
+/// Emits crisp vector `<` and `>` natural/artificial harmonic chevrons flanking `(digit_l, digit_r)`
+/// with a strict `0.18 sp` clearance so they never overlap fret numeral pixels.
+/// Returns the expanded outer horizontal ink span `(outer_l, outer_r)`.
+pub(super) fn emit_tab_harmonic_chevrons(
+    primitives: &mut Vec<DrawPrimitive>,
+    digit_l: f32,
+    digit_r: f32,
+    sy: f32,
+    event_id: EventId,
+) -> (f32, f32) {
+    let gap = 0.18f32;
+    let w = 0.28f32;
+    let half_h = 0.38f32;
+    let thick = 0.095f32;
+
+    // Left chevron `<`: apex at `(digit_l - gap - w, sy)`, tips at `(digit_l - gap, sy ± half_h)`
+    let lx_tip = digit_l - gap;
+    let lx_apex = lx_tip - w;
+    primitives.push(DrawPrimitive::FilledPath {
+        commands: vec![
+            PathCmdSp::MoveTo(PointSp::new(lx_tip, sy - half_h)),
+            PathCmdSp::LineTo(PointSp::new(lx_tip, sy - half_h + thick)),
+            PathCmdSp::LineTo(PointSp::new(lx_apex + thick, sy)),
+            PathCmdSp::LineTo(PointSp::new(lx_tip, sy + half_h - thick)),
+            PathCmdSp::LineTo(PointSp::new(lx_tip, sy + half_h)),
+            PathCmdSp::LineTo(PointSp::new(lx_apex, sy)),
+            PathCmdSp::Close,
+        ],
+        role: ColorRole::Ink,
+        event_id: Some(event_id),
+    });
+
+    // Right chevron `>`: apex at `(digit_r + gap + w, sy)`, tips at `(digit_r + gap, sy ± half_h)`
+    let rx_tip = digit_r + gap;
+    let rx_apex = rx_tip + w;
+    primitives.push(DrawPrimitive::FilledPath {
+        commands: vec![
+            PathCmdSp::MoveTo(PointSp::new(rx_tip, sy - half_h)),
+            PathCmdSp::LineTo(PointSp::new(rx_apex, sy)),
+            PathCmdSp::LineTo(PointSp::new(rx_tip, sy + half_h)),
+            PathCmdSp::LineTo(PointSp::new(rx_tip, sy + half_h - thick)),
+            PathCmdSp::LineTo(PointSp::new(rx_apex - thick, sy)),
+            PathCmdSp::LineTo(PointSp::new(rx_tip, sy - half_h + thick)),
+            PathCmdSp::Close,
+        ],
+        role: ColorRole::Ink,
+        event_id: Some(event_id),
+    });
+
+    (lx_apex, rx_apex)
+}
+
+/// Emits a thick slanted vector stroke between two endpoints `(x0, y0) -> (x1, y1)`.
+pub(super) fn build_slanted_ribbon(
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    event_id: Option<EventId>,
+) -> DrawPrimitive {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+    let nx = -dy / len * (thickness * 0.5);
+    let ny = dx / len * (thickness * 0.5);
+    DrawPrimitive::FilledPath {
+        commands: vec![
+            PathCmdSp::MoveTo(PointSp::new(x0 + nx, y0 + ny)),
+            PathCmdSp::LineTo(PointSp::new(x1 + nx, y1 + ny)),
+            PathCmdSp::LineTo(PointSp::new(x1 - nx, y1 - ny)),
+            PathCmdSp::LineTo(PointSp::new(x0 - nx, y0 - ny)),
+            PathCmdSp::Close,
+        ],
+        role: ColorRole::Ink,
+        event_id,
+    }
+}
+
+/// Formats bend interval in quarter-tones into standard Hal Leonard / Guitar Pro label text.
+pub(super) fn format_bend_label(quarter_tones: u8) -> &'static str {
+    match quarter_tones {
+        1 => "1/4",
+        2 => "1/2",
+        3 => "3/4",
+        4 => "full",
+        5 => "1¼",
+        6 => "1½",
+        7 => "1¾",
+        _ => "2",
+    }
+}
+
+/// Formats Capo fret (`1..=12`) into Roman numerals (`I` .. `XII`).
+pub(super) fn format_capo_roman(capo: u8) -> String {
+    match capo {
+        1 => "I".to_owned(),
+        2 => "II".to_owned(),
+        3 => "III".to_owned(),
+        4 => "IV".to_owned(),
+        5 => "V".to_owned(),
+        6 => "VI".to_owned(),
+        7 => "VII".to_owned(),
+        8 => "VIII".to_owned(),
+        9 => "IX".to_owned(),
+        10 => "X".to_owned(),
+        11 => "XI".to_owned(),
+        12 => "XII".to_owned(),
+        n => n.to_string(),
+    }
+}
+
+/// Emits a curved upward TAB pitch-bend arrow (and optional release curve) arching cleanly
+/// above String 1, returning the bend label's top Y and registering cutouts on every crossed string.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_tab_bend_arrow(
+    primitives: &mut Vec<DrawPrimitive>,
+    outer_r: f32,
+    string_1_to_n: u8,
+    sy: f32,
+    quarter_tones: u8,
+    release: bool,
+    event_id: EventId,
+    cutouts: &mut [Vec<(f32, f32)>],
+) {
+    let x0 = outer_r + 0.22;
+    let y0 = sy - 0.14;
+    let tip_x = outer_r + 0.74;
+    let tip_y = -0.88;
+    let half_w = 0.052f32;
+
+    // Curved upward shaft via cubic Bezier ribbon (`x0,y0` curving horizontally then vertically to `tip_x,tip_y`).
+    let c1 = PointSp::new(x0 + (tip_x - x0) * 0.78, y0);
+    let c2 = PointSp::new(tip_x, y0 - (y0 - tip_y) * 0.35);
+    let shaft_end_y = tip_y + 0.22;
+    primitives.push(DrawPrimitive::FilledPath {
+        commands: vec![
+            PathCmdSp::MoveTo(PointSp::new(x0, y0 - half_w)),
+            PathCmdSp::CubicTo {
+                ctrl1: PointSp::new(c1.x - half_w, c1.y - half_w),
+                ctrl2: PointSp::new(c2.x - half_w, c2.y),
+                to: PointSp::new(tip_x - half_w, shaft_end_y),
+            },
+            PathCmdSp::LineTo(PointSp::new(tip_x + half_w, shaft_end_y)),
+            PathCmdSp::CubicTo {
+                ctrl1: PointSp::new(c2.x + half_w, c2.y),
+                ctrl2: PointSp::new(c1.x + half_w, c1.y + half_w),
+                to: PointSp::new(x0, y0 + half_w),
+            },
+            PathCmdSp::Close,
+        ],
+        role: ColorRole::Ink,
+        event_id: Some(event_id),
+    });
+
+    // Crisp upward arrowhead triangle.
+    primitives.push(DrawPrimitive::FilledPath {
+        commands: vec![
+            PathCmdSp::MoveTo(PointSp::new(tip_x, tip_y - 0.06)),
+            PathCmdSp::LineTo(PointSp::new(tip_x + 0.21, tip_y + 0.28)),
+            PathCmdSp::LineTo(PointSp::new(tip_x - 0.21, tip_y + 0.28)),
+            PathCmdSp::Close,
+        ],
+        role: ColorRole::Ink,
+        event_id: Some(event_id),
+    });
+
+    // Bend interval label (`1/2`, `full`, `1½`, ...) centered above the arrowhead.
+    let lbl = format_bend_label(quarter_tones);
+    let lbl_w = super::sizing::estimate_text_width_sp(lbl, 0.78);
+    primitives.push(DrawPrimitive::TextLabel {
+        pos_sp: PointSp::new(tip_x - lbl_w * 0.5, tip_y - 0.30),
+        text: lbl.to_owned(),
+        size_sp: 0.78,
+        bold: true,
+        italic: false,
+        role: ColorRole::Ink,
+    });
+
+    // Register string cutouts on every TAB string crossed by the upward bend shaft.
+    let s_max = (string_1_to_n as usize).min(cutouts.len());
+    for slot in cutouts.iter_mut().take(s_max) {
+        slot.push((outer_r + 0.10, tip_x + 0.18));
+    }
+
+    // Optional symmetric downward release curve (`bend + release`).
+    if release {
+        let rx0 = tip_x + 0.14;
+        let ry0 = tip_y + 0.08;
+        let rx1 = tip_x + 0.58;
+        let ry1 = (sy - 0.18).min(0.45);
+        let rc1 = PointSp::new(rx1, ry0 + (ry1 - ry0) * 0.25);
+        let rc2 = PointSp::new(rx1, ry1 - (ry1 - ry0) * 0.25);
+        primitives.push(DrawPrimitive::FilledPath {
+            commands: vec![
+                PathCmdSp::MoveTo(PointSp::new(rx0, ry0 - half_w)),
+                PathCmdSp::CubicTo {
+                    ctrl1: PointSp::new(rc1.x + half_w, rc1.y),
+                    ctrl2: PointSp::new(rc2.x + half_w, rc2.y),
+                    to: PointSp::new(rx1 + half_w, ry1 - 0.20),
+                },
+                PathCmdSp::LineTo(PointSp::new(rx1 - half_w, ry1 - 0.20)),
+                PathCmdSp::CubicTo {
+                    ctrl1: PointSp::new(rc2.x - half_w, rc2.y),
+                    ctrl2: PointSp::new(rc1.x - half_w, rc1.y),
+                    to: PointSp::new(rx0, ry0 + half_w),
+                },
+                PathCmdSp::Close,
+            ],
+            role: ColorRole::Ink,
+            event_id: Some(event_id),
+        });
+        primitives.push(DrawPrimitive::FilledPath {
+            commands: vec![
+                PathCmdSp::MoveTo(PointSp::new(rx1, ry1 + 0.04)),
+                PathCmdSp::LineTo(PointSp::new(rx1 - 0.19, ry1 - 0.26)),
+                PathCmdSp::LineTo(PointSp::new(rx1 + 0.19, ry1 - 0.26)),
+                PathCmdSp::Close,
+            ],
+            role: ColorRole::Ink,
+            event_id: Some(event_id),
+        });
+        if let Some(slot0) = cutouts.first_mut() {
+            slot0.push((rx0 - 0.08, rx1 + 0.24));
+        }
+    }
+}
+
+/// Emits a crisp 16-segment filled vector circle centered at `(cx, cy)` with radius `r`.
+fn build_filled_dot(cx: f32, cy: f32, r: f32, role: ColorRole) -> DrawPrimitive {
+    const N: usize = 12;
+    let mut cmds = Vec::with_capacity(N + 2);
+    for i in 0..N {
+        let a = (i as f32) * std::f32::consts::TAU / (N as f32);
+        let pt = PointSp::new(cx + r * a.cos(), cy + r * a.sin());
+        if i == 0 {
+            cmds.push(PathCmdSp::MoveTo(pt));
+        } else {
+            cmds.push(PathCmdSp::LineTo(pt));
+        }
+    }
+    cmds.push(PathCmdSp::Close);
+    DrawPrimitive::FilledPath {
+        commands: cmds,
+        role,
+        event_id: None,
+    }
+}
+
+/// Emits a hollow vector ring (`○`) using NonZero winding (outer CW + inner CCW).
+fn build_hollow_ring(cx: f32, cy: f32, r_out: f32, r_in: f32, role: ColorRole) -> DrawPrimitive {
+    const N: usize = 12;
+    let mut cmds = Vec::with_capacity(N * 2 + 4);
+    for i in 0..N {
+        let a = (i as f32) * std::f32::consts::TAU / (N as f32);
+        let pt = PointSp::new(cx + r_out * a.cos(), cy + r_out * a.sin());
+        if i == 0 {
+            cmds.push(PathCmdSp::MoveTo(pt));
+        } else {
+            cmds.push(PathCmdSp::LineTo(pt));
+        }
+    }
+    cmds.push(PathCmdSp::Close);
+    for i in (0..N).rev() {
+        let a = (i as f32) * std::f32::consts::TAU / (N as f32);
+        let pt = PointSp::new(cx + r_in * a.cos(), cy + r_in * a.sin());
+        if i == N - 1 {
+            cmds.push(PathCmdSp::MoveTo(pt));
+        } else {
+            cmds.push(PathCmdSp::LineTo(pt));
+        }
+    }
+    cmds.push(PathCmdSp::Close);
+    DrawPrimitive::FilledPath {
+        commands: cmds,
+        role,
+        event_id: None,
+    }
+}
+
+/// Renders a publication-grade vector Guitar Chord Fretboard Diagram directly above a chord symbol.
+/// Returns the topmost Y coordinate (`top_y`) used by the diagram + muted/open markers.
+pub(super) fn draw_chord_fretboard_diagram(
+    primitives: &mut Vec<DrawPrimitive>,
+    fb: &ChordFretboard,
+    left_x: f32,
+    bottom_y: f32,
+) -> f32 {
+    let n_str = fb.string_frets.len().clamp(4, 6);
+    let str_step = 0.36f32;
+    let fret_step = 0.42f32;
+    let line_t = 0.055f32;
+    let grid_w = (n_str - 1) as f32 * str_step;
+    let grid_h = 4.0 * fret_step;
+    let gx = left_x + 0.10;
+    let grid_top = bottom_y - grid_h;
+
+    // Top nut bar (thick when `first_fret <= 1`, thin regular fret bar otherwise + `"Nfr"` label).
+    let nut_h = if fb.first_fret <= 1 { 0.15 } else { line_t };
+    primitives.push(DrawPrimitive::Rect {
+        rect_sp: RectSp::new(gx, grid_top, grid_w + line_t, nut_h),
+        role: ColorRole::Ink,
+        pixel_snap_y: true,
+    });
+    if fb.first_fret > 1 {
+        primitives.push(DrawPrimitive::TextLabel {
+            pos_sp: PointSp::new(gx + grid_w + 0.20, grid_top + 0.56),
+            text: format!("{}fr", fb.first_fret),
+            size_sp: 0.68,
+            bold: false,
+            italic: false,
+            role: ColorRole::MeasureNumber,
+        });
+    }
+
+    // 4 horizontal fret lines below nut.
+    for f in 1..=4 {
+        let fy = grid_top + (f as f32) * fret_step;
+        primitives.push(DrawPrimitive::Rect {
+            rect_sp: RectSp::new(gx, fy, grid_w + line_t, line_t),
+            role: ColorRole::StaffLine,
+            pixel_snap_y: true,
+        });
+    }
+
+    // Vertical string lines + muted (`×`), open (`○`), or fretted (`●`) markers.
+    let marker_y = grid_top - 0.25;
+    for (i, &fret_val) in fb.string_frets.iter().take(n_str).enumerate() {
+        let sx = gx + (i as f32) * str_step;
+        let scx = sx + line_t * 0.5;
+        primitives.push(DrawPrimitive::Rect {
+            rect_sp: RectSp::new(sx, grid_top, line_t, grid_h + line_t),
+            role: ColorRole::StaffLine,
+            pixel_snap_y: false,
+        });
+        if fret_val < 0 {
+            let r = 0.095f32;
+            primitives.push(build_slanted_ribbon(
+                scx - r,
+                marker_y - r,
+                scx + r,
+                marker_y + r,
+                0.055,
+                None,
+            ));
+            primitives.push(build_slanted_ribbon(
+                scx - r,
+                marker_y + r,
+                scx + r,
+                marker_y - r,
+                0.055,
+                None,
+            ));
+        } else if fret_val == 0 {
+            primitives.push(build_hollow_ring(
+                scx,
+                marker_y,
+                0.11,
+                0.058,
+                ColorRole::Ink,
+            ));
+        } else {
+            let f_row = (fret_val as f32).clamp(1.0, 4.0);
+            let dot_y = grid_top + (f_row - 0.5) * fret_step + 0.03;
+            primitives.push(build_filled_dot(scx, dot_y, 0.125, ColorRole::Ink));
+        }
+    }
+
+    marker_y - 0.22
+}
+
 pub(super) fn draw_key_signature(
     primitives: &mut Vec<DrawPrimitive>,
     key: KeySignature,
@@ -260,11 +665,23 @@ pub(super) fn draw_time_signature_for_clef(
     primitives: &mut Vec<DrawPrimitive>,
     ts: TimeSignature,
     clef: Clef,
+    tab_strings: usize,
     x: f32,
     staff_top_y: f32,
 ) {
     let (scale, col_step, y_num, y_den) = if clef.is_tab() {
-        (1.28, 1.45, staff_top_y + 2.05, staff_top_y + 4.70)
+        if tab_strings == 6 {
+            (1.28, 1.45, staff_top_y + 2.05, staff_top_y + 4.70)
+        } else {
+            let tab_h = tab_staff_height_sp(tab_strings);
+            let s = (tab_h / 5.27).clamp(0.94, 1.38);
+            (
+                s,
+                s * 1.14,
+                staff_top_y + tab_h * 0.28,
+                staff_top_y + tab_h * 0.72,
+            )
+        }
     } else {
         (1.0, 1.15, staff_top_y + 1.0, staff_top_y + 3.0)
     };

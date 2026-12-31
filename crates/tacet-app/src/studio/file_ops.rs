@@ -301,10 +301,28 @@ impl TacetStudio {
         };
         let id = self.next_tab_id;
         self.next_tab_id += 1;
+        let primary_clef = doc.parts.first().map(|p| p.initial_clef);
         let mut new_tab = EditorTab::from_document(id, doc, Some(canonical.clone()), None);
         new_tab.is_preview = mode == OpenTabMode::Preview;
         new_tab.pane_idx = pane_idx;
         new_tab.view = self.default_new_tab_view_config();
+        match primary_clef {
+            Some(tacet_ir::Clef::Tab) => {
+                new_tab.view.notation_view = tacet_engraving::NotationViewMode::Staff;
+                if self.registry.get_text_dialect("guitar-tab-wasm").is_some() {
+                    new_tab.view.authoring_mode =
+                        AuthoringMode::ExternalWasm("guitar-tab-wasm".to_owned());
+                }
+            }
+            Some(tacet_ir::Clef::Percussion) => {
+                new_tab.view.notation_view = tacet_engraving::NotationViewMode::Staff;
+                if self.registry.get_text_dialect("drum-grid-wasm").is_some() {
+                    new_tab.view.authoring_mode =
+                        AuthoringMode::ExternalWasm("drum-grid-wasm".to_owned());
+                }
+            }
+            _ => {}
+        }
 
         let idx = if mode == OpenTabMode::Preview {
             if let Some(preview_idx) = self.tabs.iter().position(|t| {

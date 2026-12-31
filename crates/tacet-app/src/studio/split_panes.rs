@@ -522,6 +522,41 @@ impl TacetStudio {
                     None
                 };
 
+                let active_tab_cursor = if is_focused && contains_selected {
+                    active_event_id.and_then(|aid| {
+                        sys.hit_regions
+                            .iter()
+                            .find_map(|(rect, target)| match *target {
+                                tacet_engraving::HitTarget::Note {
+                                    event_id,
+                                    part_idx,
+                                    clef: tacet_ir::Clef::Tab,
+                                    staff_top_y_sp,
+                                    ..
+                                } if event_id == aid => {
+                                    let n_str = tab
+                                        .document
+                                        .parts
+                                        .get(part_idx)
+                                        .map(|p| p.effective_string_count())
+                                        .unwrap_or(6);
+                                    let s = self.active_tab_string.clamp(1, n_str as u8);
+                                    let cx = rect.x + rect.w * 0.5;
+                                    let sy = staff_top_y_sp + (s - 1) as f32 * 1.35;
+                                    Some(tacet_engraving::RectSp::new(
+                                        cx - 0.62,
+                                        sy - 0.54,
+                                        1.24,
+                                        1.08,
+                                    ))
+                                }
+                                _ => None,
+                            })
+                    })
+                } else {
+                    None
+                };
+
                 let sys_elem = ScoreSystemElement {
                     system: sys_arc,
                     font_theme: self.theme.music_font_theme(),
@@ -534,6 +569,7 @@ impl TacetStudio {
                     } else {
                         None
                     },
+                    active_tab_cursor,
                     playback_cursor_sp: sys_cursor,
                     ghost_note: sys_ghost,
                     drag_pitch_badge: drag_badge,
