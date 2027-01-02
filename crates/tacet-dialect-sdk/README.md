@@ -2,13 +2,13 @@
 
 Zero-dependency Rust SDK for authoring sandboxed WebAssembly (`wasm32-unknown-unknown`) music notation dialects for **[Tacet](https://github.com/zzqDeco/Tacet)**.
 
-## Highlights
+## Overview
 
-- **Zero dependencies**: Compiles to compact `.wasm` binaries targeting Tacet's `"tacet_host"` host-import ABI without requiring a JSON serializer or allocator inside the guest module.
-- **Native `cargo test` stub host**: Includes an in-memory `tacet_dialect_sdk::stub` harness on non-`wasm32` targets so you can unit-test `parse` and `project` functions with standard `cargo test`.
-- **Fuel-metered sandbox safety**: Plugins run inside Tacet's pure-Rust `wasmi` runtime with zero filesystem/network access and a strict fuel cap.
+- **Zero external dependencies**: Compiles to compact `.wasm` binaries targeting Tacet's `"tacet_host"` host-import ABI without requiring a JSON serializer or dynamic allocator inside the guest module.
+- **Native `cargo test` stub host**: Provides an in-memory `tacet_dialect_sdk::stub` harness on non-`wasm32` targets, enabling unit testing of `parse` and `project` implementations with standard `cargo test`.
+- **Fuel-metered sandbox isolation**: Plugins execute inside Tacet's pure-Rust `wasmi` runtime with no filesystem or network access and a strict execution-fuel budget.
 
-## Quickstart
+## Quick Start
 
 ```rust
 use tacet_dialect_sdk::{
