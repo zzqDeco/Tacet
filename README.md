@@ -1,41 +1,70 @@
 # Tacet
 
-> **Live WYSIWYM sheet music studio** — a native 120 FPS Rust + GPUI score editor with an IME-style pluggable authoring layer.
+> **A native, GPU-accelerated music engraving, authoring, and playback studio written in Rust and GPUI.**
 
-Tacet decouples **how you like to write music** from **what the score means** and **how it is engraved**. Just as writers choose Pinyin, Shuangpin, or Wubi while every document stores canonical Unicode, Tacet lets musicians write using **anchored LilyPond-style relative pitch**, **movable-do Jianpu numbers (首调简谱)**, or **Vim / MIDI step input** on top of the exact same lossless, Git-diff-friendly `.tacet` score file.
-
----
-
-## Key Highlights (`v0.6.0`)
-
-- **Publication Engraving, Part Extraction & 6-Language Polish**: Multi-voice rest separation and simultaneous notehead 2nd/unison collision avoidance, boxed **Rehearsal Marks** (`[A]`/`[B]`), **Tremolo** slashes & **Glissando** strokes, **Part Extraction** (`⌥⌘E` / `--export-parts-pdf`) with automatic H-bar **multi-measure rest collapsing**, native **Jianpu** & synchronized **Staff + Jianpu Dual View** (`⌥⌘J`), and 100% localized 6-language UI (`zh-CN`, `en-US`, `ja-JP`, `ko-KR`, `fr-FR`, `de-DE`) + updated 7-chapter User Manual.
-- **Unified Command Palette (`⌘K` / `/`), Live MIDI Recording & Mixer**: Searchable palette for hairpins, sustain pedal, `8va`/`8vb`, grace notes, ornaments, pickups, D.C./D.S./Fine/Coda, multi-verse lyrics, smart transposition, and GM instruments. Real-time hardware **MIDI In/Out** (with virtual MIDI source for DAWs), **live MIDI recording & quantization** (`⇧⌘R`), per-part **Mute / Solo** & Rehearsal jump list inside the File Drawer (`⌘B`), atomic **20s autosave & crash recovery**, and **system-level incremental engraving** (`--benchmark`).
-- **Official Zero-Dependency WASM Dialect SDK (`tacet-dialect-sdk`)**: Ergonomic Rust SDK wrapping Tacet's fuel-metered `"tacet_host"` WASM ABI (`export_tacet_dialect!`, native stub tests, `--check-plugins` diagnostics), shipping **three** real WebAssembly dialects out of the box: **`fixed-do-wasm`**, **`guitar-tab-wasm`** (`1:0`..`6:24` EADGBE), and **`drum-grid-wasm`** (`bd`/`sn`/`hh`/`oh`/`cr`/`rd`).
-- **Three-Platform Releases & CLI Utilities**: Native builds and verified archives for **macOS (arm64 `.dmg` + Homebrew Cask `tacet.rb`)**, **Windows (x86_64 `.zip`)**, and **Linux (x86_64 `.tar.gz` with PNG icon & `install-linux.sh`)**, plus CJK PDF vector font fallback and `--batch-convert`.
-
-- **Paper-First Minimalist Multi-Tab Editor**: Clean document tab strip with content-hash dirty tracking (`●`, automatically cleared when undoing back to the saved state), native macOS Open / Save / Save As / unsaved-close dialogs, optional File Drawer (`Cmd+B`), and distraction-free Focus Mode (`Shift+Cmd+F`) with zero editing toolbar clutter.
-- **Zero-Layout-Shift Live WYSIWYM & Direct Score Interactions**:
-  - Engraved five-line staves never collapse into raw text lines when focused. Clicking any measure or note reveals a compact single-line inline input beneath that system while the staff above re-engraves live at 120 FPS.
-  - **Direct Mouse Gestures on the Score**: Drag noteheads vertically for live diatonic pitch scrubbing with piano preview; **Right-click** a note to cycle rhythmic duration; **Double-click** a note to toggle dotted duration; **`Option+Click`** a note to toggle ties; click **Title / Composer / Tempo / Key / Meter** directly on the score header to edit or cycle in place; click surrounding paper margin to dismiss inline editing.
-- **IME-Style Pluggable Authoring Architecture**:
-  - **`Lily-Relative` (`Ctrl+1`)**: Nearest-fourth relative pitch (`c d e f g a b c`), inline absolute anchors (`c5`, `e4/4`), sticky durations, chord symbols (`[Cmaj7]`), ties/slurs, **and automatic downstream octave compensation (`Shift+Cmd+G`)** so editing `g4 c d e` → `e4 c' d e` mid-stream never cascades an octave shift through downstream notes.
-  - **`Jianpu (首调简谱)` (`Ctrl+2`)**: Movable-do `1..7` scale degrees automatically transposed against the measure's `KeySignature` (`1=G` maps `1` → `G4`, `#4` → `C#5`), supporting `_` (`/8`), `__` (`/16`), `-` sustain dashes, `'`/`, ` octave markers, and `[Chord]` symbols.
-  - **`Vim / Step Mode` (`Ctrl+3`)**: Keyboard-first modal canvas navigation (`h/l` move, `[`/`]` bar jump, `j/k` diatonic step transpose, `1/2/4/8/6` duration, `.` dot, `t` tie, `a..g` step entry) + hardware MIDI keyboard step input (`midir`).
-- **Non-Destructive Lens Merging**: Simple authoring dialects declare a `LensMask` and preserve `EventId` identities so unprojected articulations (`staccato`, `tenuto`, `accent`, `fermata`), dynamics (`pp..ff`), lyrics, and secondary voices remain untouched.
-- **Pure-Rust SMuFL Engraving (`Bravura` & `Petaluma`)**: Resolution-independent `StaffSpaces` layout engine with logarithmic spring-rod spacing, adaptive system breaking, intra-measure accidental state machines, beat-grouped damped-slope beams, tapered cubic-Bézier ties/slurs, Grand Staff bracing, pixel-snapped staves, and standalone vector **SVG export** (`Cmd+E`).
-- **Built-in Real-Time Piano Audio & Animated Playback Cursor**: Lock-free `cpal` 24-voice physical-harmonic acoustic piano synthesizer (plus hot-swappable `rustysynth` `.sf2` SoundFont support), instant note scrubbing, and `Cmd+Enter` / `Space` score playback with a smooth 120 FPS cursor.
-- **Decoupled 6-Language i18n (`tacet-i18n`), Themes & Built-in User Manual**: Headless, data-driven TOML localization crate supporting **简体中文 (`zh-CN`)**, **English (`en-US`)**, **日本語 (`ja-JP`)**, **한국어 (`ko-KR`)**, **Français (`fr-FR`)**, and **Deutsch (`de-DE`)**—covering every macOS menu, dialog, semantic parser diagnostic (`DiagnosticKind`), and all 7 chapters of the built-in **User Manual** (`Tacet → About Tacet (User Manual)…`, `Cmd+?` / `F1`). Auto-detects macOS system preferred language, switches live via Menu Bar `Tacet → Language`, `Shift+Cmd+L`, or `--lang <locale>`, and pairs three paper-and-ink themes (`Opt+Cmd+T`: **Classic Bravura**, **Real Book Petaluma**, **Midnight Studio**).
+Tacet is a cross-platform music notation application designed around strict separation between **authoring input modalities**, **canonical musical semantics**, and **typographic engraving**. Modeled on Input Method Editor (IME) architecture, Tacet allows musicians to author scores using relative-pitch text notation, movable-do numbered notation, modal keyboard entry, direct canvas manipulation, hardware MIDI keyboards, or sandboxed WebAssembly dialects while reading from and writing to a single lossless, version-control-friendly `.tacet` intermediate representation.
 
 ---
 
-## Same Measure, Three Authoring Habits, One Canonical File
+## Architectural Principles
 
-| Layer / Habit | Measure Representation (Key of G major, 4/4) |
+- **Input-Method Decoupling**: Core notation (`tacet-ir`), file codecs (`tacet-format`), engraving (`tacet-engraving`), and real-time audio (`tacet-audio`) have no dependency on any authoring frontend or UI toolkit. Every authoring dialect communicates exclusively through `tacet-authoring-api` and emits atomic `ScoreTransaction` operations against the canonical `ScoreDocument` intermediate representation.
+- **Zero-Layout-Shift WYSIWYM Editing**: Engraved staves remain continuously rendered at 120 FPS and never collapse into raw text upon cursor focus. Textual measure editing takes place inside a fixed-height inline measure ribbon anchored beneath the active system while the engraved notation above updates in real time.
+- **Non-Destructive Lens Merging**: Textual authoring dialects declare a `LensMask` and preserve stable `EventId` identities when patching a measure. Unprojected metadata—such as articulations, dynamics, ornaments, lyrics, and secondary voices—remains intact across edits.
+- **Anchored Relative-Pitch Stability**: Relative-pitch dialects support inline absolute octave anchors (e.g., `c5`, `e4/4`) together with automatic downstream octave compensation so mid-stream pitch modifications do not cascade unintended octave shifts into subsequent measures.
+
+### Canonical Representation Across Authoring Modalities
+
+All authoring frontends operate over the same canonical score representation. The table below illustrates an identical measure in G major (`4/4`):
+
+| Representation / Input Modality | Measure Encoding (G major, 4/4) |
 | :--- | :--- |
-| **Canonical `.tacet` on disk** | `[part.measures."0001"]` `voices = ["g4/4 b4/8 c#5/8 d5/2"]`, `chords = "0/1:G"` |
-| **`Lily-Relative` Inline Input** | `[G] g4/4 b8 c# d2` *(with automatic downstream octave guard)* |
-| **`Jianpu (首调简谱)` Inline Input** | `[G] 1 3_ #4_ 5 -` *(auto-mapped to G major tonic)* |
-| **`Vim / Step` Canvas** | `g` → `8` `b` `c` → `2` `d` *(or play notes on a USB MIDI keyboard)* |
+| **Canonical `.tacet` IR (on disk)** | `[part.measures."0001"]` `voices = ["g4/4 b4/8 c#5/8 d5/2"]`, `chords = "0/1:G"` |
+| **`lily-relative` (Inline Ribbon)** | `[G] g4/4 b8 c# d2` *(with automatic downstream octave compensation)* |
+| **`jianpu-movable-do` (Inline Ribbon)** | `[G] 1 3_ #4_ 5 -` *(automatically resolved against the active key signature)* |
+| **`guitar-tab-wasm` (WASM Dialect)** | `[G] 3:0/4 2:0/8 2:2/8 2:3/2` *(explicit string:fret mapping with tuning & capo)* |
+| **`vim-step` / MIDI Input** | Modal canvas entry (`g` → `8` `b` `c` → `2` `d`) or real-time USB MIDI keyboard input |
+
+---
+
+## Core Capabilities
+
+### SMuFL Engraving & Multi-Notation Typography (`tacet-engraving`)
+
+- **Resolution-Independent Layout Engine**: Pure-Rust engraving operating strictly in `StaffSpaces` (`1.0 sp` equals the vertical distance between adjacent staff lines) with zero windowing or GPU dependency, producing deterministic `DisplayList`, `HitMap`, vector SVG, 300-DPI PNG, and paginated A4 vector PDF outputs.
+- **Publication Typography**: Bundled SIL OFL 1.1 `Bravura` and `Petaluma` SMuFL fonts, logarithmic spring-rod horizontal spacing, adaptive system breaking, intra-measure accidental state machines, polyphonic voice collision resolution, damped-slope beaming, tapered cubic-Bézier ties and slurs, tuplets, ornaments (trills, mordents, turns, arpeggios, tremolos, glissandi), hairpins, sustain pedals, ottava lines (`8va`/`8vb`), repeats and volta brackets, rehearsal marks, and structural navigation marks (`D.C.`, `D.S.`, `To Coda`, `Fine`).
+- **Four Synchronized Notation Views**: Switch instantaneously across **Five-Line Staff**, **Numbered Notation (Jianpu)**, **Staff + Jianpu Dual View**, and **Staff + Tablature Dual View** (`Opt+Cmd+J`) with synchronized rendering across the interactive canvas, A4 print preview, SVG, PNG, and PDF exports.
+- **Fretted Instruments & Percussion**: 4-to-8-string guitar, bass, and ukulele tablature with 9 built-in tuning presets, capo transposition (`0`–`12`), automatic chord fretboard diagrams, pitch bends with release curves, slides, natural and artificial harmonics, hammer-ons and pull-offs, vibrato waves, tapping badges, directional brush arrows, `let ring` and `P.M.` spanners, parenthesized ghost notes, and SMuFL drum-kit notation.
+- **Part Extraction & Transposing Instruments**: Individual part extraction (`Opt+Cmd+E` / `--export-parts-pdf`) with automatic H-bar multi-measure rest consolidation and live toggling between concert pitch and transposed written notation (`Ctrl+Opt+T`).
+
+### Authoring Modalities & WebAssembly Dialect SDK (`tacet-dialects`, `tacet-dialect-sdk`)
+
+- **Built-In Authoring Frontends**: Includes `lily-relative` (`Ctrl+1`), `jianpu-movable-do` (`Ctrl+2`), and modal `vim-step` (`Ctrl+3`), alongside direct canvas mouse gestures (vertical pitch scrubbing, duration cycling, dotted-note and tie toggles, inline header editing).
+- **Direct Single-Key Tablature & Percussion Canvas Entry**: Dedicated canvas workflows on tablature staves (string cursor navigation, two-digit fret entry `0`–`29`, single-key technique toggles for bends, slides, harmonics, dead notes, hammer-ons/pull-offs, palm muting, vibrato, tapping, let ring, ghost notes, and brush strokes) and percussion staves (single-key drum voice toggling, ghost notes, and accents).
+- **Sandboxed WebAssembly Dialect Plugins**: Powered by a fuel-metered `wasmi` runtime exposing the `"tacet_host"` ABI with no filesystem or network privileges. Ships with three bundled WebAssembly dialects (`fixed-do-wasm`, `guitar-tab-wasm`, and `drum-grid-wasm`) and the zero-dependency Rust guest SDK (`tacet-dialect-sdk`).
+
+### Real-Time Audio, Practice Mixer & Synthesizer Protocol (`tacet-audio`, `tacet-synth-protocol`)
+
+- **Real-Time Safe Audio Kernel**: Lock-free, allocation-free `cpal` rendering thread with built-in physical-modeling synthesis for acoustic piano, nylon/steel/clean/overdrive electric guitars, electric bass, and General MIDI percussion. Automatically degrades to a headless silent playback clock in environments without audio hardware.
+- **Live Multi-Track Practice Mixer**: Per-part `Mute`, `Solo`, `Volume` (`CC 7`), and stereo `Pan` (`CC 10`) with lock-free mid-playback timeline hot-swapping, A–B measure range looping (`Opt+Cmd+L`), 1-bar metronome count-in (`Ctrl+Opt+K`), non-destructive practice tempo scaling (`50%`–`150%`), seamless live measure seeking, and music-stand automatic page-turn scrolling.
+- **MIDI I/O & External Synthesizer Hosting (`TSP v1`)**: Hardware MIDI input/output (`midir`), virtual MIDI output port for DAW routing, quantized live MIDI recording (`Shift+Cmd+R`), and the shared-memory **Tacet Synth Protocol (`TSP v1`)** for out-of-process SoundFont (`.sf2`), WebAssembly DSP, and native plug-in synthesizer adapters with sample-accurate 14-bit pitch bend support.
+
+### Format Interoperability (`tacet-format`)
+
+| Format | Direction | Scope |
+| :--- | :--- | :--- |
+| **Tacet (`.tacet`)** | Bidirectional | Canonical, lossless, diff-friendly TOML representation |
+| **MusicXML 4.0 (`.musicxml`, `.mxl`)** | Bidirectional | Full multi-part notation, tablature, percussion, mixer, and metadata |
+| **Guitar Pro (`.gp`, `.gp5`, `.gp3`, `.gp4`)** | Bidirectional (`.gp`/`.gp5`); Import (`.gp3`/`.gp4`) | Multi-track tablature, tunings, capo, chord diagrams, techniques, and drums |
+| **Standard MIDI (`.mid`)** | Bidirectional | Multi-channel tracks, tempo maps, programs, volume/pan, and percussion |
+| **ABC Notation (`.abc`)** | Bidirectional | Lead sheets, melodies, chord symbols, and standard headers |
+| **PDF / SVG / PNG / WAV** | Export | Paginated A4 vector PDF, full-part PDFs, vector SVG, 300-DPI PNG, 16-bit PCM WAV |
+
+### Workbench, Design System & Internationalization (`tacet-app`, `tacet-ui`, `tacet-i18n`)
+
+- **Multi-Pane Desktop Workbench**: Drag-reorderable multi-tab strip, horizontal and vertical split panes (`Cmd+\` / `Shift+Cmd+\`), Quick Open (`Cmd+P`), searchable Command Palette (`Cmd+K`), Go to Measure (`Cmd+G`), Go to Symbol (`Shift+Cmd+O`), Find in Score (`Cmd+F`), workspace directory explorer with external disk-change detection, and crash-safe hot-exit session persistence.
+- **Tokenized Design System**: Shared `tacet-ui` component and token layer enforcing concentric border-radius geometry and WCAG contrast standards across three visual themes (*Classic Engraving*, *Real Book Jazz*, and *Midnight Studio*).
+- **Six-Locale Internationalization**: Data-driven TOML localization across English (`en-US`), Simplified Chinese (`zh-CN`), Japanese (`ja-JP`), Korean (`ko-KR`), French (`fr-FR`), and German (`de-DE`), covering native menus, dialogs, parser diagnostics, command palette entries, and the built-in seven-chapter User Manual (`Cmd+?` / `F1`).
 
 ---
 
@@ -43,77 +72,118 @@ Tacet decouples **how you like to write music** from **what the score means** an
 
 ```text
 Tacet/
-├── assets/                   # Bundled SIL OFL 1.1 Bravura & Petaluma SMuFL fonts + metadata
-├── docs/ARCHITECTURE.md      # Detailed engineering specification
+├── assets/                       # Bundled SIL OFL 1.1 Bravura & Petaluma SMuFL fonts and metadata
+├── docs/ARCHITECTURE.md          # Engineering specification and subsystem design notes
+├── tests/                        # 152-work ground-truth corpus and Golden PNG visual baselines
 └── crates/
-    ├── tacet-ir              # Canonical ScoreDocument IR, Ratio durations, ScoreTransaction, Undo/Redo
-    ├── tacet-format          # Lossless .tacet TOML format + ABC, MusicXML 4.0 / .mxl, and MIDI codecs
-    ├── tacet-engraving       # Pure-Rust SMuFL layout engine, Alto clef, tuplets, repeats, SVG, A4 pagination & vector PDF
-    ├── tacet-authoring-api   # TextDialect, ModalInputController, LensMask, InlineSessionState
-    ├── tacet-dialect-sdk     # Zero-dependency Rust SDK for authoring sandboxed WASM dialects
-    ├── tacet-dialects        # Built-in authoring frontends + wasmi plugins (fixed-do, guitar-tab, drum-grid)
-    ├── tacet-i18n            # Decoupled TOML resource bundles (zh-CN, en-US, ja-JP, ko-KR, fr-FR, de-DE) & localized diagnostics
-    ├── tacet-audio           # Lock-free cpal acoustic piano DSP + metronome + rustysynth SF2 + offline WAV + midir + atomic clock
-    └── tacet-app             # GPUI 0.3 native multi-tab studio, .icns rasterizer & CLI (--export-svg/pdf/musicxml/mxl/midi/wav)
+    ├── tacet-ir                  # Canonical ScoreDocument IR, exact Ratio durations, ScoreTransaction, Undo/Redo
+    ├── tacet-format              # Codecs for .tacet, MusicXML 4.0 / .mxl, Guitar Pro (.gp/.gp5), MIDI, and ABC
+    ├── tacet-engraving           # Pure-Rust SMuFL layout engine, multi-notation views, SVG, PNG, A4 pagination & PDF
+    ├── tacet-authoring-api       # TextDialect, ModalInputController, LensMask, and InlineSessionState contracts
+    ├── tacet-dialect-sdk         # Zero-dependency Rust SDK for authoring sandboxed WASM notation dialects
+    ├── tacet-dialects            # Built-in authoring dialects and fuel-metered wasmi plugin host
+    ├── tacet-synth-protocol      # TSP v1 shared-memory IPC wire protocol and external adapter discovery
+    ├── tacet-audio               # Lock-free cpal synthesis kernel, live mixer hot-swap, WAV renderer, and MIDI I/O
+    ├── tacet-i18n                # Headless 6-locale TOML translation bundles, diagnostics, and user manual
+    ├── tacet-ui                  # Tokenized GPUI design system, color palettes, typography, and reusable components
+    └── tacet-app                 # Native GPUI desktop workbench, macOS/Windows/Linux packaging hooks, and CLI
 ```
 
 ---
 
-## Quick Start
+## Installation & Usage
 
-### Launch the Desktop Studio (macOS / Rust 1.85+)
+### Prebuilt Binaries
+
+Signed and verified release packages are published on the [GitHub Releases](https://github.com/zzqDeco/Tacet/releases) page:
+
+- **macOS (Apple Silicon)**: Developer-ID signed and Apple-notarized `.dmg` installer, `.tar.gz` archive, and Homebrew Cask (`tacet.rb`)
+- **Linux (`x86_64`)**: `.tar.gz` archive with application icon and `install-linux.sh`
+- **Windows (`x86_64`)**: `.zip` portable archive
+
+### Building from Source
+
+Requires **Rust 1.89 or later**:
 
 ```sh
-cargo run -p tacet-app
-cargo run -p tacet-app -- --lang zh-CN   # zh-CN | en-US | ja-JP | ko-KR | fr-FR | de-DE
+cargo run --release -p tacet-app
+cargo run --release -p tacet-app -- --lang en-US   # en-US | zh-CN | ja-JP | ko-KR | fr-FR | de-DE
 ```
 
-### Open an Existing `.tacet` or `.abc` Score, or Export Vector SVG from CLI
+### Command-Line Interface
+
+Tacet exposes headless export, batch conversion, and diagnostic commands directly from the desktop binary:
 
 ```sh
-cargo run -p tacet-app -- path/to/score.tacet
-cargo run -p tacet-app -- --export-svg score.abc score.svg
-cargo run -p tacet-app -- --smoke-test
-cargo run -p tacet-app -- --ui-self-test
-cargo run -p tacet-app -- --version
+# Open a score in the desktop studio
+tacet path/to/score.tacet
+
+# Export notation and audio artifacts
+tacet --export-pdf score.tacet score.pdf --view staff         # staff | jianpu | dual | staff-tab
+tacet --export-parts-pdf score.tacet ./parts-pdf
+tacet --export-png score.tacet score.png --view staff-tab
+tacet --export-svg score.tacet score.svg
+tacet --export-musicxml score.tacet score.musicxml
+tacet --export-mxl score.tacet score.mxl
+tacet --export-gp score.tacet score.gp
+tacet --export-gp5 score.tacet score.gp5
+tacet --export-midi score.tacet score.mid
+tacet --export-wav score.tacet score.wav
+
+# Batch conversion and runtime diagnostics
+tacet --batch-convert ./in_dir ./out_dir --to pdf             # pdf | svg | musicxml | mid | tacet | gp | gp5
+tacet --check-plugins
+tacet --benchmark
+tacet --smoke-test
+tacet --ui-self-test
+tacet --version
 ```
 
 ### Essential Keyboard Shortcuts
 
-Full chapter-by-chapter gesture and shortcut documentation is built into the app under **Menu Bar → `Tacet → About Tacet (User Manual)…`** (`Cmd+?` / `F1`).
+Comprehensive gesture and shortcut documentation is available inside the application under **Menu Bar → `Tacet → About Tacet (User Manual)…`** (`Cmd+?` / `F1`).
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Cmd+N` / `Cmd+T` / `Cmd+W` | New blank score tab / Close active tab |
-| `Cmd+O` / `Cmd+S` / `Shift+Cmd+S` | Open `.tacet`/`.abc` / Save / Save As |
-| `Cmd+E` / `Shift+Cmd+E` | Export vector `.svg` / Export `.abc` |
-| `Ctrl+Tab` / `Cmd+1..9` | Switch open tabs |
-| `Cmd+D` / `Ctrl+1` `Ctrl+2` `Ctrl+3` | Cycle or jump to `Lily-Relative` / `Jianpu 首调` / `Vim Step` |
-| `Cmd+/` / `Shift+Cmd+F` / `Cmd+B` | Projected Source View / Focus Mode / File Drawer |
-| `Cmd+Enter` / `Space` / `Shift+Cmd+Enter` | Play / Stop from active measure / Play from Measure 1 |
-| `Tab` / `Shift+Tab` / `\|` | Move to next / previous measure (auto-appends bar at end) |
-| `Alt+↑` / `Alt+↓` / `Cmd+↑` / `Cmd+↓` | Diatonic step or octave transpose |
-| `Alt+D` / `Alt+.` / `Alt+T` | Cycle note duration / Toggle dot / Toggle tie |
-| `Cmd+I` / `Ctrl+Alt+↑↓` / `Ctrl+Alt+M` / `Ctrl+Alt+=-` | Edit title & tempo / Shift key / Cycle meter / Step BPM |
-| `Opt+Cmd+T` / `Shift+Cmd+L` | Cycle theme / Cycle UI language (`zh/en/ja/ko/fr/de`) |
-| `Cmd+Z` / `Shift+Cmd+Z` | Undo / Redo across all dialects and direct score gestures |
-| `Cmd+=` / `Cmd+-` / `Cmd+0` | Zoom staff scale in / out / reset 100% |
-| `Cmd+?` / `F1` | Open About Tacet & 7-Chapter User Manual |
+| `Cmd+N` / `Cmd+O` / `Cmd+S` / `Cmd+W` | New score tab / Open score / Save / Close active tab |
+| `Cmd+P` / `Cmd+K` / `Cmd+F` | Quick Open / Command Palette / Find in Score |
+| `Cmd+G` / `Shift+Cmd+O` | Go to Measure / Go to Symbol (Parts & Rehearsal Marks) |
+| `Cmd+\` / `Shift+Cmd+\` / `Cmd+B` | Split pane right / Split pane down / Toggle File Drawer |
+| `Cmd+D` / `Ctrl+1` `Ctrl+2` `Ctrl+3` | Cycle or select `lily-relative` / `jianpu-movable-do` / `vim-step` |
+| `Opt+Cmd+J` / `Opt+Cmd+E` / `Ctrl+Opt+T` | Cycle notation view / Cycle extracted part / Toggle concert pitch |
+| `Cmd+Enter` / `Space` / `Opt+Cmd+L` | Play or stop / Toggle A–B range or full-score loop |
+| `Ctrl+Opt+S` / `Ctrl+Opt+U` / `Ctrl+Opt+Shift+U` | Live mixer: toggle Part Solo / toggle Part Mute / clear all |
+| `Ctrl+Opt+G` / `Ctrl+Opt+Shift+G` / `Ctrl+Opt+F` | Export `.gp` / Export `.gp5` / Toggle chord fretboard diagrams |
+| `Cmd+E` / `Opt+Cmd+G` / `Ctrl+Cmd+P` / `Opt+Cmd+W` | Export SVG / 300-DPI PNG / Vector PDF / 16-bit WAV |
+| `Cmd+Z` / `Shift+Cmd+Z` | Undo / Redo across all dialects and canvas gestures |
+| `Opt+Cmd+T` / `Shift+Cmd+L` / `Cmd+?` | Cycle visual theme / Cycle UI locale / Open User Manual |
 
 ---
 
-## Development, Testing & Release Governance
+## Verification & Quality Assurance
 
-Tacet follows a trunk-based GitButler PR workflow and immutable semantic releases (`release/vX.Y.Z` permanent archive branches cut strictly from verified `main`). See [`AGENTS.md`](AGENTS.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Every pull request is validated across macOS, Linux, and Windows by a multi-tier verification suite:
+
+- **Static Analysis & Supply Chain**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo deny check`.
+- **Automated Visual & Typographic Auditing**: Deterministic 2D bounding-box geometry checks, multi-layer pixel alpha-mask collision auditing (`resvg` + `tiny-skia`), and SSIM Golden PNG visual regression tests.
+- **Cross-Engine Differential Verification**: Automated differential testing comparing Tacet's notation semantics, accidental state machines, transposition, and engraving output against **Verovio**, **music21**, and **GNU LilyPond** across a 152-work ground-truth corpus.
+- **End-to-End Runtime Self-Tests**: Headless codec/audio/engraving smoke tests (`--smoke-test`) and live native window UI integration tests (`--ui-self-test`).
 
 ```sh
 cargo fmt --all -- --check
+cargo deny check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p tacet-app -- --smoke-test
 cargo run -p tacet-app -- --ui-self-test
 ```
 
+---
+
+## Governance & Contributing
+
+Tacet follows a trunk-based GitButler pull-request workflow targeting `main` and immutable semantic release branches (`release/vX.Y.Z` cut strictly from verified `main`). Architectural invariants and contribution guidelines are documented in [`AGENTS.md`](AGENTS.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
 ## License
 
-Apache License 2.0 ([LICENSE](LICENSE)). Bundled `Bravura` and `Petaluma` SMuFL music fonts are licensed under the SIL Open Font License 1.1 (`assets/fonts/OFL-*.txt`).
+Licensed under the [Apache License, Version 2.0](LICENSE). Bundled `Bravura` and `Petaluma` SMuFL music fonts are distributed under the SIL Open Font License 1.1 (`assets/fonts/OFL-*.txt`).
