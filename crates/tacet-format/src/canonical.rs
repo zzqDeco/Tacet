@@ -666,33 +666,33 @@ fn decode_note_head(raw: &str, tie_to_next: bool) -> Result<NoteData, FormatErro
     if let Some(flags_str) = tech_raw {
         let mut tech = GuitarTechnique::default();
         for tok in flags_str.split(';').filter(|s| !s.is_empty()) {
-            if let Some(num) = tok.strip_prefix("br") {
-                if let Ok(q) = num.parse::<u8>() {
-                    tech.bend_quarter_tones = q.min(12);
-                    tech.bend_release = true;
-                }
-            } else if let Some(num) = tok.strip_prefix('b') {
-                if let Ok(q) = num.parse::<u8>() {
-                    tech.bend_quarter_tones = q.min(12);
-                }
-            } else {
-                match tok {
-                    "su" => tech.slide = Some(GuitarSlideKind::ShiftUp),
-                    "sd" => tech.slide = Some(GuitarSlideKind::ShiftDown),
-                    "lu" => tech.slide = Some(GuitarSlideKind::LegatoUp),
-                    "ld" => tech.slide = Some(GuitarSlideKind::LegatoDown),
-                    "hn" => tech.harmonic = Some(GuitarHarmonicKind::Natural),
-                    "ha" => tech.harmonic = Some(GuitarHarmonicKind::Artificial),
-                    "x" => tech.dead_note = true,
-                    "hp" => tech.hammer_pull = true,
-                    "pm" => tech.palm_mute = true,
-                    "vib" => tech.vibrato = true,
-                    "tap" => tech.tap = true,
-                    "lr" => tech.let_ring = true,
-                    "gh" => tech.ghost_note = true,
-                    "bd" => tech.brush = Some(GuitarBrushDirection::Down),
-                    "bu" => tech.brush = Some(GuitarBrushDirection::Up),
-                    _ => {}
+            match tok {
+                "su" => tech.slide = Some(GuitarSlideKind::ShiftUp),
+                "sd" => tech.slide = Some(GuitarSlideKind::ShiftDown),
+                "lu" => tech.slide = Some(GuitarSlideKind::LegatoUp),
+                "ld" => tech.slide = Some(GuitarSlideKind::LegatoDown),
+                "hn" => tech.harmonic = Some(GuitarHarmonicKind::Natural),
+                "ha" => tech.harmonic = Some(GuitarHarmonicKind::Artificial),
+                "x" => tech.dead_note = true,
+                "hp" => tech.hammer_pull = true,
+                "pm" => tech.palm_mute = true,
+                "vib" => tech.vibrato = true,
+                "tap" => tech.tap = true,
+                "lr" => tech.let_ring = true,
+                "gh" => tech.ghost_note = true,
+                "bd" => tech.brush = Some(GuitarBrushDirection::Down),
+                "bu" => tech.brush = Some(GuitarBrushDirection::Up),
+                _ => {
+                    if let Some(num) = tok.strip_prefix("br") {
+                        if let Ok(q) = num.parse::<u8>() {
+                            tech.bend_quarter_tones = q.min(12);
+                            tech.bend_release = true;
+                        }
+                    } else if let Some(num) = tok.strip_prefix('b') {
+                        if let Ok(q) = num.parse::<u8>() {
+                            tech.bend_quarter_tones = q.min(12);
+                        }
+                    }
                 }
             }
         }

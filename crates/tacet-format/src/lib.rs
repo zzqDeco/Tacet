@@ -1339,6 +1339,54 @@ K:G
         assert_eq!(rt_tacet.parts[0].pan, 32);
         assert_eq!(rt_tacet.spanners.len(), 1);
         assert_eq!(rt_tacet.spanners[0].kind, SpannerKind::LetRing);
+        let tc_e0 = &rt_tacet.events[rt_tacet.parts[0].measures[0].voices[0].events[0]];
+        let tc_e1 = &rt_tacet.events[rt_tacet.parts[0].measures[0].voices[0].events[1]];
+        let tc_e2 = &rt_tacet.events[rt_tacet.parts[0].measures[0].voices[0].events[2]];
+        let tc_e3 = &rt_tacet.events[rt_tacet.parts[0].measures[0].voices[0].events[3]];
+        let tc_drum = &rt_tacet.events[rt_tacet.parts[1].measures[0].voices[0].events[0]];
+        assert!(matches!(&tc_e0.kind, EventKind::Note(n) if n.technique.vibrato));
+        assert!(
+            matches!(&tc_e1.kind, EventKind::Note(n) if n.technique.tap && n.technique.let_ring)
+        );
+        assert!(matches!(&tc_e2.kind, EventKind::Note(n) if n.technique.ghost_note));
+        assert!(
+            matches!(&tc_e3.kind, EventKind::Chord(ns) if ns.iter().all(|n| n.technique.brush == Some(GuitarBrushDirection::Down)))
+        );
+        assert!(matches!(&tc_drum.kind, EventKind::Note(n) if n.technique.ghost_note));
+
+        // Regression: `bd` / `bu` brush tokens must never be shadowed by `b<u8>` / `br<u8>` bend prefixes.
+        let combo_tacet = r#"
+[score]
+version = 1
+title = "Brush Bend Combo"
+key = "C"
+time = "4/4"
+tempo = 120
+
+[[part]]
+id = "g1"
+name = "Guitar"
+clef = "tab"
+
+[part.measures."0001"]
+voices = ["e4:1:0|b4;bd/2 e4:1:0|br2;bu/2"]
+"#;
+        let combo_doc = from_tacet_str(combo_tacet).expect("parse brush+bend combo .tacet");
+        let combo_evs = &combo_doc.parts[0].measures[0].voices[0].events;
+        assert!(matches!(
+            &combo_doc.events[combo_evs[0]].kind,
+            EventKind::Note(n)
+                if n.technique.bend_quarter_tones == 4
+                    && !n.technique.bend_release
+                    && n.technique.brush == Some(GuitarBrushDirection::Down)
+        ));
+        assert!(matches!(
+            &combo_doc.events[combo_evs[1]].kind,
+            EventKind::Note(n)
+                if n.technique.bend_quarter_tones == 2
+                    && n.technique.bend_release
+                    && n.technique.brush == Some(GuitarBrushDirection::Up)
+        ));
 
         // 2. MusicXML 4.0 round-trip
         let xml = export_musicxml(&doc);
