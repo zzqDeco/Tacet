@@ -20,7 +20,7 @@
 
 ---
 
-## 2. Workspace Crate Topology (9 Crates)
+## 2. Workspace Crate Topology (11 Crates)
 
 ```text
 Tacet/
@@ -28,18 +28,21 @@ Tacet/
 │   ├── fonts/          # Bravura.otf, Petaluma.otf (SIL OFL 1.1)
 │   ├── metadata/       # bravura_metadata.json, petaluma_metadata.json (SMuFL)
 │   ├── macos/          # entitlements.plist (Hardened Runtime, zero JIT exceptions)
+│   ├── readme/         # Logo and high-DPI engraving showcase plates
 │   └── windows/        # tacet.ico, tacet.rc (Win32 icon & VERSIONINFO)
-├── scripts/            # package-{macos,linux}.sh, package-windows.ps1, generate-homebrew-cask.sh, setup-apple-signing.sh
+├── scripts/            # package-{macos,linux}.sh, package-windows.ps1, generate-homebrew-cask.sh, run_differential_oracle.py
 └── crates/
     ├── tacet-ir             # Canonical ScoreDocument, Pitch, Ratio durations, ScoreSpanner, ScoreTransaction, part extraction
     ├── tacet-authoring-api  # TextDialect, ModalInputController, LensMask, InlineSessionState, EventId-preserving patching
     ├── tacet-dialect-sdk    # Zero-dependency Rust SDK for external wasm32-unknown-unknown dialects + native test stub host
     ├── tacet-dialects       # Built-in frontends (lily-relative, jianpu-movable-do, vim-step) + wasmi plugin runtime + plugins/*.wat
     ├── tacet-i18n           # Decoupled 6-language TOML bundles (zh-CN, en-US, ja-JP, ko-KR, fr-FR, de-DE) + 7-chapter manual
-    ├── tacet-format         # Lossless .tacet TOML + ABC, MusicXML 4.0 / .mxl ZIP, and MIDI Format 0/1 (channel/GM/CC64) codecs
-    ├── tacet-engraving      # Modular SMuFL layout/{mod,sizing,multirest,beaming,glyphs}, jianpu_layout, IncrementalEngraveCache, SVG/PDF
-    ├── tacet-audio          # Lock-free cpal piano DSP + SF2 (rustysynth) + offline WAV + MidiRecorder + MidiOutputBridge + clock
-    └── tacet-app            # GPUI 0.3 120 FPS desktop studio, AutosaveManager, macos_guard, icon_gen, CLI & --ui-self-test
+    ├── tacet-format         # Lossless .tacet TOML + ABC, MusicXML 4.0 / .mxl, Guitar Pro (.gp/.gp5/.gp3/.gp4), and MIDI codecs
+    ├── tacet-engraving      # Modular SMuFL layout engine, Jianpu & Staff+TAB Dual views, IncrementalEngraveCache, SVG/PNG/PDF
+    ├── tacet-synth-protocol # TSP v1 shared-memory IPC wire protocol (incl. 14-bit pitch bend) and external adapter discovery
+    ├── tacet-audio          # Lock-free cpal piano/guitar/bass/drum DSP + TSP v1 host + live mixer hot-swap + WAV + MIDI I/O
+    ├── tacet-ui             # Tokenized GPUI design system, WCAG-verified themes, concentric geometry & reusable components
+    └── tacet-app            # GPUI 0.3 120 FPS multi-pane studio, AutosaveManager, macos_guard, icon_gen, CLI & --ui-self-test
 ```
 
 ---
@@ -84,9 +87,9 @@ Additional engraving modules:
 
 ---
 
-## 6. Audio, Real-Time MIDI & Desktop Studio (`tacet-audio`, `tacet-i18n`, `tacet-app`)
+## 6. Audio, Real-Time MIDI & Desktop Studio (`tacet-synth-protocol`, `tacet-audio`, `tacet-i18n`, `tacet-ui`, `tacet-app`)
 
-- **Real-Time Audio (`tacet-audio`)**: Lock-free `cpal` callback driving a 24-voice piano synthesizer or hot-swappable `rustysynth` `.sf2` SoundFont, per-part solo-first mute/solo filtering, offline WAV rendering, live hardware MIDI beat quantizer (`MidiRecorder`, `⇧⌘R`), and `MidiOutputBridge` (hardware + `"Tacet Virtual MIDI"` DAW routing). Headless CI runners degrade cleanly to a silent playback clock.
+- **Real-Time Audio & External Synthesizer Host (`tacet-audio`, `tacet-synth-protocol`)**: Lock-free, zero-allocation `cpal` callback driving physical-modeling synthesis (acoustic piano, nylon/steel/clean/overdrive guitars, electric bass, and GM percussion) or out-of-process `TSP v1` shared-memory adapters (SoundFont `.sf2`, WebAssembly DSP, native plug-ins) with 14-bit pitch bend, mid-playback live mixer hot-swapping (`Mute`/`Solo`/`Volume`/`Pan`), offline WAV rendering, live hardware MIDI beat quantizer (`MidiRecorder`, `⇧⌘R`), and `MidiOutputBridge` (hardware + `"Tacet Virtual MIDI"` DAW routing). Headless CI runners degrade cleanly to a silent playback clock.
 - **Complete 6-Language Localization (`tacet-i18n`)**: All menus, actions, sidebar labels, 62 `⌘K` Command Palette entries (with bilingual search), semantic parser `DiagnosticKind` messages, and the 7-chapter User Manual live in declarative TOML bundles (`zh-CN`, `en-US`, `ja-JP`, `ko-KR`, `fr-FR`, `de-DE`).
 - **Desktop Packaging & Platform Hygiene (`tacet-app` + `scripts/`)**:
   - **macOS**: `macos_guard` AppKit `NSTextInputClient` safety wrapper, `AutosaveManager` (20s atomic crash recovery), Bravura G-clef `.icns`, `dev.tacet.score` exported UTI, Hardened Runtime (`assets/macos/entitlements.plist`), Developer ID signing, Apple Notarization + Stapling (`scripts/package-macos.sh`, `scripts/setup-apple-signing.sh`), and Homebrew Cask (`tacet.rb`).

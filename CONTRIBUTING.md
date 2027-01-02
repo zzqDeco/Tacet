@@ -2,32 +2,35 @@
 
 Before modifying architecture or core contracts, read:
 - [`AGENTS.md`](AGENTS.md) — non-negotiable engineering and product invariants
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — full 9-crate system design, authoring protocol, engraving pipeline, and desktop packaging
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — full 11-crate system design, authoring protocol, engraving pipeline, TSP v1 audio host, and desktop packaging
 - [`SECURITY.md`](SECURITY.md) — security reporting and sandbox guarantees
 
 ---
 
-## 1. Workspace Crate Boundaries (9 Crates)
+## 1. Workspace Crate Boundaries (11 Crates)
 
 ```text
 tacet-app (GPUI 120 FPS Studio & CLI)
+ ├── tacet-ui ───────────────────────────────► gpui
  ├── tacet-dialects ──► tacet-authoring-api ──► tacet-ir
  │     └── (external WASM plugins build against tacet-dialect-sdk)
  ├── tacet-engraving ─────────────────────────► tacet-ir
  ├── tacet-format ────────────────────────────► tacet-ir
- ├── tacet-audio ─────────────────────────────► tacet-ir
+ ├── tacet-audio ──► tacet-synth-protocol ────► tacet-ir
  └── tacet-i18n ──────► tacet-authoring-api
 ```
 
-- `tacet-ir`: Zero UI/IO dependencies. Canonical `ScoreDocument`, `Pitch`, `MusicalDuration` (`Ratio<u32>`), `ScoreSpanner`, `ScoreTransaction`, `DocumentHistory`, and `extract_part`.
+- `tacet-ir`: Zero UI/IO dependencies. Canonical `ScoreDocument`, `Pitch`, `MusicalDuration` (`Ratio<u32>`), `ScoreSpanner`, `ScoreTransaction`, `DocumentHistory`, guitar/drum techniques, part mixer state, and `extract_part`.
 - `tacet-authoring-api`: Extension traits (`TextDialect`, `ModalInputController`), `LensMask`, `Cow<'static, str>` `DialectCapabilities`, `InlineSessionState`, and `EventId`-preserving patching.
 - `tacet-dialect-sdk`: Zero-dependency Rust SDK (`wasm32-unknown-unknown` + native test stub host) for external WebAssembly dialect authors.
 - `tacet-dialects`: Built-in authoring frontends (`lily-relative`, `jianpu-movable-do`, `vim-step`) and sandboxed `wasmi` plugin runtime with bundled `plugins/{fixed-do,guitar-tab,drum-grid}.wat`.
-- `tacet-i18n`: Declarative 6-language TOML localization bundles (`zh-CN`, `en-US`, `ja-JP`, `ko-KR`, `fr-FR`, `de-DE`) covering all UI copy, 62 Command Palette actions, semantic diagnostics, and the 7-chapter User Manual.
-- `tacet-format`: Lossless `.tacet` TOML format plus ABC, MusicXML 4.0 / `.mxl` ZIP, and Standard MIDI File (Format 0/1, channel/GM/CC64) codecs.
-- `tacet-engraving`: Headless pure-Rust SMuFL layout engine (`layout/{mod,sizing,multirest,beaming,glyphs}`), `jianpu_layout` Dual View, `IncrementalEngraveCache`, SVG, paginated vector PDF, and deterministic `visual_digest` regression suite.
-- `tacet-audio`: Lock-free `cpal` piano DSP, `rustysynth` SoundFont renderer, offline WAV export, live `MidiRecorder`, `MidiOutputBridge`, and atomic playback clock.
-- `tacet-app`: GPUI `0.3` native 120 FPS desktop application, `AutosaveManager`, `macos_guard`, pure-Rust `.iconset`/`.ico` generator, and headless CLI utilities.
+- `tacet-i18n`: Declarative 6-language TOML localization bundles (`zh-CN`, `en-US`, `ja-JP`, `ko-KR`, `fr-FR`, `de-DE`) covering all UI copy, Command Palette actions, semantic diagnostics, and the 7-chapter User Manual.
+- `tacet-format`: Lossless `.tacet` TOML format plus ABC, MusicXML 4.0 / `.mxl` ZIP, Guitar Pro (`.gp` GP7/GP8 & `.gp5` bidirectional; `.gp3`/`.gp4` import), and Standard MIDI File codecs.
+- `tacet-engraving`: Headless pure-Rust SMuFL layout engine (`layout/{mod,sizing,multirest,beaming,glyphs}`), Jianpu & Staff+TAB Dual views, `IncrementalEngraveCache`, SVG, 300-DPI PNG, paginated vector PDF, and pixel-layer / SSIM golden regression suite.
+- `tacet-synth-protocol`: Shared-memory IPC wire protocol (`TSP v1`, including 14-bit pitch bend) and external synthesizer adapter discovery.
+- `tacet-audio`: Lock-free `cpal` physical-modeling DSP (piano, guitars, bass, drums), `TSP v1` external adapter host, live mixer timeline hot-swap, offline WAV export, live `MidiRecorder`, `MidiOutputBridge`, and atomic playback clock.
+- `tacet-ui`: Tokenized GPUI visual design system, WCAG-verified color palettes, concentric corner geometry, and reusable studio components.
+- `tacet-app`: GPUI `0.3` native 120 FPS multi-pane desktop application, `AutosaveManager`, `macos_guard`, pure-Rust `.iconset`/`.ico` generator, and headless CLI utilities.
 
 ---
 
@@ -59,8 +62,9 @@ Workspace crates enforce `[workspace.lints]`: `unsafe_op_in_unsafe_fn = "deny"`,
 ## 3. Branching, Pull Requests & Immutable Releases (GitButler Workflow)
 
 1. **Trunk-Based Development (`main` protected by GitHub Rulesets)**:
-   - `main` requires Pull Requests, linear squash-merge history, and green checks across all 4 required CI jobs:
+   - `main` requires Pull Requests, linear squash-merge history, and green checks across all 5 required CI jobs:
      - `Supply-Chain & License Audit`
+     - `Multi-Engine Differential Verification`
      - `Full Studio Workspace (Ubuntu)`
      - `Full Studio Workspace (Windows)`
      - `Full Studio Workspace (macOS)`
